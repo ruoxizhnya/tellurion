@@ -23,6 +23,10 @@ verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节�
 - [TASKS.md](TASKS.md) — 活跃任务台账（随代码演进）
 - [guides/recon.md](guides/recon.md) — 表级 writer 对拍工具 `cmd/recon`（QT-81：G3 停写判据的可执行载体）
 - [live-trading.md](live-trading.md) — 实盘 / paper 定位
+- [runbook.md](runbook.md) — 起停与「起不来 / `readyz` 503 / 装配期拒起」的唯一固定排查入口
+- [result-retention.md](result-retention.md) — 回测结果与 provenance 保留期口径（`CORE-RESULT-RETENTION`）
+- [STACK-TEST-PREREQ.md](STACK-TEST-PREREQ.md) — 综合测试前的起栈验收记录与一键重建命令
+- `COMPREHENSIVE-TEST-PLAN-2026-11-13.md` — 综合测试计划（按需读；被 `tellurion-docs:docs/guides/03-testing.md` 引用，不重复进入口）
 - 系统 v2.0 目标架构与九段门禁（**目标，非现状**；唯一真相在 docs 仓）— `tellurion-docs:docs/design/v2-0-target-architecture.md`
 
 其它不在入口的目录：

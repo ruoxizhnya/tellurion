@@ -1,3 +1,9 @@
+---
+status: active
+last-verified: 2026-11-30
+verified-by: 2026-11-30 文档治理：仅补 R1 frontmatter 并纳入入口索引，未重验代码现状
+---
+
 # 回测结果与 provenance 保留期口径
 
 > 任务：`CORE-RESULT-RETENTION`。本文是保留期判据的唯一口径说明，实现见

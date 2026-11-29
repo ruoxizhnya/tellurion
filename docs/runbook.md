@@ -1,3 +1,9 @@
+---
+status: active
+last-verified: 2026-11-30
+verified-by: 2026-11-30 文档治理：仅补 R1 frontmatter 并纳入入口索引，未重验文中命令与路径
+---
+
 # Runbook — tellurion（core）
 
 > 本文件是 core 起停与「起不来 / `readyz` 503 / 装配期拒起」的**唯一固定排查入口**。
