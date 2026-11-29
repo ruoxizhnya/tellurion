@@ -1,7 +1,7 @@
 ---
 status: evergreen
 last-verified: 2026-11-30
-verified-by: 2026-11-30 文档复核（factor_cache 历史 DDL / 因子归属 / 空态语义标注；仅文档复核，未重验代码现状）；此前：AUD-30 定位校准 + AUD-41 `## Configuration` 整段订正（2026-09-22）；其余段落沿用 2026-09-16 代码审查；QT-05 B3 契约迁移路径对拍（2026-10-23）
+verified-by: 2026-11-30 文档复核（1.x 退役口径清理：factor_cache 历史 DDL 与同名澄清 / pkg-data·pkg-tools·pkg-validation 改指现 owner / research 与 k8s 退役标注；仅文档复核，未重验代码现状）；此前：factor_cache 历史 DDL / 因子归属 / 空态语义标注（2026-11-30）；AUD-30 定位校准 + AUD-41 `## Configuration` 整段订正（2026-09-22）；其余段落沿用 2026-09-16 代码审查；QT-05 B3 契约迁移路径对拍（2026-10-23）
 ---
 
 # Quant Trading System - System Specification
@@ -70,6 +70,18 @@ verified-by: 2026-11-30 文档复核（factor_cache 历史 DDL / 因子归属 / 
 > - 新增 Evidence API 规格草案（`GET /api/evidence/{content_hash}`，Proposed 未实现）
 > - 顶层定位变更：Quant Lab 降维为共享底座，EquityDeep 升级为工作面 1 — 见 [PRODUCT.md](PRODUCT.md)
 > - 关联文档新增 [PRODUCT.md](PRODUCT.md)（顶层 canonical，优先级高于本文件）
+
+> **Changelog v1.6.2（1.x 退役口径清理，2026-11-30；仅文档）：**
+> - 逐处标注 v2.0 下已退役对象的旧口径，历史记录保留但显式标「历史 / 历史取证口径」：
+>   `public.factor_cache`（`CORE-FACTOR-CACHE-RETIRE` / Migration 066，含 D5 步骤 9 与
+>   `pkg/backtest/cache/factor_cache.go` 同名澄清）、`pkg/data` / `cmd/data`
+>   （`SVC-CORE-DATA-RETIRE`，2026-11-08）、`pkg/validation` / `pkg/tools`
+>   （2026-10-09 AI 拆仓）、`research.*` schema（数据归属 E 行）、compose ↔ k8s 检查
+>   （`CORE-K8S-EXIT`）。
+> - 处置原则：**路径改口径**（指向现 owner，如 `tellurion-agent:pkg/ai/...`）/
+>   **整节加历史 banner**（规范层 / 因子定义 / D4 / D5 / Data Layer / Tools API 六节）/
+>   **行内标历史**（D5 步骤 9、ETL 白名单归零说明）。逐条判定表见该次 commit message。
+> - 未改任何代码；`tools/check_doc_links.py` 与 `internal/repoguard` 文档腿复跑绿。
 
 ---
 
@@ -152,7 +164,7 @@ L1  数据层       行情 | 财务 | 产业链图谱 | 研究洞察 | 实验日
 - **分界线是「能否无人值守」**，不是「静态 vs 动态」。L1/L2 给定输入必有确定输出、
   可自动测试；L3 会失败，必须可监督。
 - **能力层存在的意义是拦住 AI 直接读库/读文件。** 现状仍有违反
-  （`pkg/tools/builtin/research_tool.go` 直接 `os.ReadFile` 读 vault），须收敛。
+  （`tellurion-agent:pkg/ai/tools/builtin/research_tool.go` 直接 `os.ReadFile` 读 vault），须收敛。
 - **编排者只有一个**：禁止 EquityDeep 成为第二个 agent。直接后果是
   **不存在「EquityDeep 自己的工作流端点」** —— 它没有独立编排，只有被调用的查询面。
 - **验证器不是第二个编排者**：它是被调用的（输入一份提案 → 运行一次 → 输出
@@ -166,7 +178,8 @@ L1  数据层       行情 | 财务 | 产业链图谱 | 研究洞察 | 实验日
 | 统计 / 经济 / 稳健 / 偏差 / 冗余 | 确定性 | **L2** | 多重检验校正 / 净收益（费·滑·冲击）/ 参数敏感度与分组 / 前视·幸存者·复权 / 与已有策略相关性 |
 | **因果** | 需语义理解 | **L3** | 讲得出它为什么有效吗 |
 
-> **六个维度里五个是纯计算，不需要 LLM。** 因此验证器实现于 `pkg/validation`，
+> **六个维度里五个是纯计算，不需要 LLM。** 因此验证器实现于
+> `tellurion-agent:pkg/ai/validation`（2026-10-09 起随 AI 层拆仓，**本仓无此包**），
 > 入口 `ValidateProposal`；只有「因果」一项需要模型（`AttachCausal` 事后补）。
 
 **信息隔离（这是 API 契约的一部分）**：
@@ -208,7 +221,7 @@ L1  数据层       行情 | 财务 | 产业链图谱 | 研究洞察 | 实验日
 | B | 规范化数据（OHLCV / 财报 / 日历 / 公司行为） | PG `market.*` | ❌ 只读证据 API |
 | C | 派生计算结果（因子 / 回测 / IC） | PG `quant.*`；因子值按 ADR-037 D2 在 run setup 按需求值、物化到 run 级内存（`public.factor_cache` 已于 `CORE-FACTOR-CACHE-RETIRE` 删除，不得重建） | ❌ 只读计算 API |
 | D | 研究叙事（人的判断） | **Vault markdown**（事实源） | — |
-| E | 研究结构化状态 | PG `research.*`（D 的确定性投影，可 DROP 重建） | 权威在 D |
+| E | 研究结构化状态 | **已退役**：`research.*` schema 不再由本仓建表，结构化状态唯一权威在 D（vault markdown） | — |
 
 > **跨仓只读表依赖清单（QT-82 裁决 ①a，2026-11-10；待主任追认）**
 >
@@ -416,6 +429,13 @@ type Portfolio struct {
 ```
 
 ## 规范层 Schema（Canonical Layer）
+
+> **历史取证口径（2026-11-30 标注）**：本节记录的 connector / 取数 / 归一实现已随
+> `SVC-CORE-DATA-RETIRE`（2026-11-08）整体移出本仓，现由 `tellurion-data` 承接
+> （该仓为 `internal/**` 布局）。文中 `pkg/data/...` 与 `cmd/data/...` 是**当时**
+> 的文件位置，本仓今天已无这两个目录——按现状施工请认 `tellurion-data`，
+> 不要在本仓找回或重建这些包。退役判据与回滚见
+> [`design/qt-decoupling/retire-index-2026-11-07.md`](design/qt-decoupling/retire-index-2026-11-07.md)。
 
 > **定位**（ADR-031 蓝图 §4，2026-10-14 D1 落定）：全系统数据取用只认
 > 一套规范层 schema——三类字段（OHLCV / Fundamental / FactorOutput），
@@ -961,6 +981,12 @@ error 映射成 400。
 
 ## 因子定义 Schema（Factor Definition，D3）
 
+> **历史取证口径（2026-11-30 标注）**：定义库的读写仍在 `tellurion-contracts:domain` +
+> `pkg/storage`，但本节引用的公式求值 / 取数实现（`pkg/data/factor_*.go`）已随
+> `SVC-CORE-DATA-RETIRE` 移出本仓；`public.factor_cache` 亦已于 2026-11-12 删表
+> （`CORE-FACTOR-CACHE-RETIRE` / Migration 066），因子值改 run 级内存物化。
+> 下文涉及 `pkg/data` 的路径按「当时位置」读，不得据此重建表或包。
+
 > ADR-031 蓝图 §5.2/§6 三期①：因子定义从 Go 代码迁入「库里公式」，因子名
 > 注册表从「代码冻结」改「库管理 + fail-closed」。**语义不放松**：名册
 > 本身仍是冻结协议，变的是定义的存放与分派方式。
@@ -1050,7 +1076,8 @@ FactorComputer.ComputeFactorByName(ctx, name, date)
   种子名册的公式型因子均单源；混源并集路径在取数侧已实现，将来名单若
   扩出混源公式因子会一次拉齐多张来源表——成本面见下条。
 - `pkg/backtest/cache/factor_cache.go` 的回测预热清单是存量库外清单
-  （基线登记），收敛到 Registry 读取留待 D6。
+  （基线登记），收敛到 Registry 读取留待 D6。**该文件与已删表 `public.factor_cache`
+  只是同名**：它是一份回测预热名单，不是因子值缓存，不在删表范围内。
 - **公式型因子现算的取数成本形状（REV-02，2026-10-16 登记）**：
   `loadFactorSeries`（`pkg/data/factor_formula.go`）按（计算日 × 因子）
   各自拉取窗口数据，**无跨因子、跨日共享**。来源形状逐类实测
@@ -1111,6 +1138,11 @@ FactorComputer.ComputeFactorByName(ctx, name, date)
 ---
 
 ## 因子注册表治理细则（Factor Registration，D4）
+
+> **历史取证口径（2026-11-30 标注）**：登记协议的**形状**（`domain.FactorDefinition` /
+> `RegistrationBook`）仍是现行契约，但本节引用的 `pkg/data/factor_governance.go`
+> 已随 `SVC-CORE-DATA-RETIRE` 移出本仓（现归 `tellurion-data`）；本仓今天保留的是
+> `pkg/mining` 治理层与 `pkg/storage` 的持久化投影。按路径施工前先确认归属。
 
 > ADR-031 蓝图 §5.2 三条铁律、§6 协议变更纪律、§9 #3（参考外部门户信号
 > `content_hash` 幂等先例）。D3 把因子定义从代码搬进库（「库里公式」），
@@ -1228,6 +1260,12 @@ slice，故自持 `sync.RWMutex` 成为**并发安全类型**：
 
 ## 新数据源样板：挂新数据 → 可挖因子（D5）
 
+> **历史取证口径（2026-11-30 标注）**：本节的落点是**当时**本仓的数据面实现
+> （`pkg/data/...`、`cmd/data/...`）。这些包已随 `SVC-CORE-DATA-RETIRE`（2026-11-08）
+> 移出本仓；新数据源接入今天在 `tellurion-data` 施工，本仓只保留只读消费面
+> （`pkg/marketdata` / `pkg/expression` / `pkg/storage`）。步骤留档可作模板参考，
+> 路径不作现状依据。
+
 **目标口径**（蓝图 §4.4 / §6 三期②）：接入**一个**新数据源，翻译进规范层 +
 按 D2 契约注册 + 写**一个**引用它的公式因子并算出按日分数序列——打样
 「挂新数据 → 可挖因子」全链路；多源接入后续一源一单。
@@ -1244,7 +1282,7 @@ slice，故自持 `sync.RWMutex` 成为**并发安全类型**：
 | 6 | **语言层**：新数据字段进表达式词表（新来源 `activity`） | `pkg/expression/registry.go`（`FieldSourceActivity` + `TableMarketActivity`） | 可用性地图 / 来源声明 / 跨包能力护栏测试绿 |
 | 7 | **因子**：公式因子定义入库 + D4 登记四样 | `tellurion-contracts:domain/factor_def_seed.go` / `tellurion-contracts:domain/factor.go`（名册） | 手算值钉死 / 缺失≠0 / 历史不足 / PIT 不可见测试绿 |
 | 8 | **策略侧供给**：`OHLCVDataProvider` 供应活跃度字段（未注入 → 明确报错） | `pkg/strategy/expression/data_provider.go` | 能力清单双向相等护栏绿 |
-| 9 | **集成测试（真库贯通）**：注册 → 同步 → 因子出分，真 adapter → 真 PostgresStore → 真 `factor_cache` | `pkg/data/source/daily_basic_integration_test.go` | 手算分落真库 / 重放幂等 / 晚于计算日的观测不可见（真 SQL 上界），用例自清且复核归零 |
+| 9 | **集成测试（真库贯通）**：注册 → 同步 → 因子出分，真 adapter → 真 PostgresStore → 真 `factor_cache`（**历史**：该表已于 2026-11-12 删除，判据改为 run 级物化读回） | `pkg/data/source/daily_basic_integration_test.go` | 手算分落真库 / 重放幂等 / 晚于计算日的观测不可见（真 SQL 上界），用例自清且复核归零 |
 
 ### 实测记录（要求①：不实测不动工，2026-10-15）
 
@@ -1476,7 +1514,7 @@ adj = 1 − (1 − raw)^NumTrials  族系误差（试 N 次至少中一次的概
 ```
 
 `adj ≥ alpha(0.05)` ⇒ 判过拟合（拒收）。**`NumTrials` 必须含失败**——只统计成功率
-等于把选择偏差藏起来（先例 `pkg/ai/validation` 的 `StatisticalInput.NumTrials` 教训）；
+等于把选择偏差藏起来（先例 `tellurion-agent:pkg/ai/validation` 的 `StatisticalInput.NumTrials` 教训）；
 失败占比过半额外附因。输入不合法（期数/尝试次数非正、IC NaN/Inf）→ fail-closed 判过拟合
 （「说不清就不放行」）。正例：弱 IC 试 500 次被标记；反例：强信号 IC=0.30×252 期×只试 1 次不误伤。
 
@@ -1882,6 +1920,11 @@ position_size = min(
 
 ## Data Layer
 
+> **历史取证口径（2026-11-30 标注）**：本节是一次性数据补齐 / 缺口实测的**时点记录**
+> （DBT-xx / DATA-xx 系列）。写入链与 connector 已随 `SVC-CORE-DATA-RETIRE`
+> 移出本仓，文中 `pkg/data/...`、`cmd/data/...` 指当时实现；表内行数是**当时读数**，
+> 不随现状更新。需要当前状态时查 `tellurion-data` 与该仓台账，不按本节数字决策。
+
 ### 深财务族数据缺口：实测与处置（DBT-07，2026-10-17）
 
 > 台账 DBT-07：消灭「表已落地、表内无数据」的**静默状态**。处置判据：源可得 →
@@ -2180,6 +2223,12 @@ SELECT create_hypertable('factor_cache', 'date');
 
 ## Tools API (S7-P3-3)
 
+> **历史取证口径（2026-11-30 标注）**：工具注册表与执行体已随 2026-10-09 AI 拆仓迁往
+> `tellurion-agent`（`pkg/ai/tools`）。本仓 `cmd/analysis` 对 `/api/tools*` 只做
+> **纯反代**（`handlers_ai_proxy.go`），`buildToolsRegistry()` 在本仓已不存在
+> （`cmd/analysis/main.go` 只剩说明注释）。本节的工具清单、分组与 handler 细节是
+> 当时形态；**端点面**仍有效（反代），**实现与清单**以 `tellurion-agent` 为准。
+
 > 架构方向：本服务作为对外的工具提供方，外部 agent 通过 HTTP 调用工具。
 
 ### GET /api/tools
@@ -2475,7 +2524,8 @@ GET  /api/datasource/registry/chains    - List configured fallback chains
 > 的判据是「站点必须逐条被批准」，白名单按 **文件 + 形态** 精确匹配（不是文件级
 > 免检）并强制带理由，**死条目同样报红**。QT-40 H4 ① 之后白名单**为空**——core
 > 生产代码里 `NewETLPipeline` 的引用与 `ETLPipeline.Process` 的调用方**双双归零**
-> （实测：非测试文件里只剩 `pkg/data/source/etl.go` 自己的定义）。空名单不是
+> （2026-10-25 实测：非测试文件里只剩 `pkg/data/source/etl.go` 自己的定义；该包已于
+> 2026-11-08 随 `SVC-CORE-DATA-RETIRE` 整体移出本仓，今天**连定义也不在 core**）。空名单不是
 > 「守卫关掉」：同一批补了 `TestETLWiringEmptyAllowlistStillHasTeeth`，
 > 它把「站点 + 空名单 ⇒ 必须红」钉成一条可执行的判据。规则 B（观测面文件出现
 > `.Fetch` 即红）不变：解禁的是作业层，不是把 HTTP 面变成取数面。
@@ -3746,7 +3796,7 @@ agent 仓时，还会比它的 `database.*` 与 compose 的 `ai-service` env。
 | `copilot` | `working_dir` | AI 沙箱（空 = 拒绝构建生成的策略，fail closed） |
 | `trading` | `stamp_tax_rate` / `stamp_tax_rate_before` / `min_commission` / `transfer_fee_rate` / `price_limit.{normal,st,st_before,new}` / `new_stock_days` / `emergency_token` | 回测引擎（`UnmarshalKey("trading")`）+ `cmd/analysis` 实盘费率 |
 | `logging` | `level` / `format` | zerolog 初始化 |
-| `tushare`（仅 data） | `token`（空 = 未配置）/ `base_url` / `max_retries` | `pkg/data` |
+| `tushare`（仅 data） | `token`（空 = 未配置）/ `base_url` / `max_retries` | `tellurion-data`（该仓读取点在 `internal/**`；本仓已无 `pkg/data`） |
 
 **上表是导航，不是 schema —— 以文件和 Go 侧的读取点为准。** 加键前先 grep
 有没有人读它；`pkg/backtest` 的 `TestTradingBlockInServiceConfigHasNoDeadKeys`
@@ -3768,7 +3818,8 @@ agent 仓时，还会比它的 `database.*` 与 compose 的 `ai-service` env。
 - `database.url` 非空且不含 `${` → 原样使用（嵌入方直接给整串 DSN 的逃生口）。
 
 `tools/check_deploy_consistency.py` 的检查 7 钉住「`config/*.yaml` 里不得出现
-`${`」；检查 5 钉住 compose ↔ k8s 的库名 / 用户名 / 密码变量不漂移。
+`${`」；原「检查 5 钉 compose ↔ k8s 变量不漂移」**已随 k8s 清单退役（`CORE-K8S-EXIT`，
+2026-11-12）整段跳过**，该脚本现在只有 compose 单一编排可比。
 
 ### 策略 YAML
 
