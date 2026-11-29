@@ -1944,7 +1944,7 @@ core 的执行器只做取数 + 归一，然后把点投给 `tellurion-data` 的
 **「储备」的操作含义**（免得下一个人再猜）：
 
 - **数据留在表里**。已经花掉的配额是沉没成本，而这两张表还是 DBT-09 / DBT-10 两条链路的**验收载体** —— 删表等于把那两单的取证基础一起丢掉，所以「储备」**不等于**「清掉」。
-- **不建排程、不接读方**。要启用，先回答「服务哪个研究问题」，再走 D3 的因子定义流程 + `factor_cache`（PG，C 类派生计算）归属。
+- **不建排程、不接读方**。要启用，先回答「服务哪个研究问题」，再走 D3 的因子定义流程 + 因子值归属（C 类派生计算，现按 ADR-037 在 run 级内存物化，`public.factor_cache` 已删表）。
 
 ### `ingest.raw` 里只放真归档（DBT-15 裁决：经授权按锚点删除，2026-10-25）
 
@@ -1983,11 +1983,11 @@ end_date / roe / roa / gross_margin）⇒ `roe` 的值 4.8669 被写进 `pe` 列
 **受影响因子的空态语义**（`pkg/data/dbt07_factor_empty_state_test.go` 钉住）：
 
 - `value`（公式型 `1/pe`）与 `quality`（叶子型 `roe`）在 fundamentals 空态下 =
-  **跳过**（不是 fail-loud）：`ComputeFactorByName` 返回 nil 错误、`factor_cache`
+  **跳过**（不是 fail-loud）：`ComputeFactorByName` 返回 nil 错误、run 级因子物化
   **零写入**、服务端 Warn 一条（`saveFormulaFactor` 的 "No factor values computed"
   分支）；有数据时同一条路径产出非空 entries —— 证明「跳过」是数据驱动，
   不是计算路径坏了。
-- 选股/组合侧看到的是 `factor_cache` 里**没有**该因子行 = 缺失，与全局
+- 选股/组合侧看到的是 run 级物化里**没有**该因子 = 缺失，与全局
   「缺失≠0」口径一致：空态既不崩，也不写 0 分污染下游。
 - ⚠️ `GetFundamentalsSnapshot` 带 `AND pe IS NOT NULL`（value 因子语义），而
   `fina_indicator` 对银行股不产 pe ⇒ **快照视角恒 0 行 ≠ 表内没数据**（本单
@@ -2095,7 +2095,7 @@ SELECT create_hypertable('ohlcv_daily', 'date');
 -- 原独立的 fundamentals 表已在 EQD-P3-1（C-8）中并入 stock_fundamentals 并 DROP：
 -- 两表 12 个指标列同名同义，读写路径统一为 stock_fundamentals（见 ODR-056 / migration 025）。
 
--- Factor cache for faster computation
+-- [已废止] public.factor_cache 已于 2026-11-12 随 CORE-FACTOR-CACHE-RETIRE / Migration 066 DROP；因子值改 run 级内存物化。以下 DDL 仅存历史，不得重建。
 CREATE TABLE factor_cache (
     symbol TEXT,
     date TIMESTAMPTZ,
