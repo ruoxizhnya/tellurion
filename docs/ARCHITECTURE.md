@@ -522,8 +522,9 @@ schema / 内核四态 / 版本哈希纪律的文档真相在
 
 > 本节只记**本仓在 v2.0 中会多做什么**，是目标而非现状；现行行为以上文与三份契约为准。v2.0 的唯一目标真相在 `tellurion-docs:docs/design/v2-0-target-architecture.md`，本仓不复制其正文；施工只认本仓 `docs/TASKS.md` 的工单，所需 ADR 未 `Accepted` 前不得当成已批准，未触发不建设。（2026-11-30 增补）
 
-- **本仓增量**：补齐经反例证明的可复现性缺口；保留事件精验、权威指标与最终 `RiskPolicy.CheckOrder`。仅在启动 V2 时增加确定性选包执行、保持 / 防抖与 fail-safe 回 V1。
+- **本仓增量**：补齐经反例证明的可复现性缺口；保留事件精验、权威指标与最终 `risk.RiskEngine.CheckOrder`。仅在启动 V2 时增加确定性选包执行、保持 / 防抖与 fail-safe 回 V1。
 - **门禁关联**：P1a（provenance / 重放 / 未来数据反例 / 拒绝零报送）→ P1d（冻结 V1）→ P2b（challenger 对照）。
+- **目标态待裁决（2026-11-30）**：执行面同步裁决的接线、以及 `dataset_snapshot_hash` 是否纳入数据版本，**均未裁决**——见 `docs/TASKS.md` 的 `CORE-V2-P1A-CHECKORDER-ZERO-BROKER`（C-1）与 `CORE-V2-P1A-REPLAY-BITWISE`（C-2）。本节按目标书写，**不表示现状已具备**（现状：`pkg/risk/interfaces.go:95` 是 panic stub 且零调用者；`pkg/backtest/provenance.go:288` 的 `DataVersion` 为空串）。
 - **不变边界**：继续持有事件引擎、撮合、结算与热路径；指标权威不迁 `analytics`；不恢复 `factor_cache` 写者；不拆逐 bar / 逐笔热路径。
 
 ---
