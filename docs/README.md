@@ -23,6 +23,7 @@ verified-by: 文档拆仓（2026-10-09）+ 2026-10-20 补 qt-decoupling / qt-com
 - [TASKS.md](TASKS.md) — 活跃任务台账（随代码演进）
 - [guides/recon.md](guides/recon.md) — 表级 writer 对拍工具 `cmd/recon`（QT-81：G3 停写判据的可执行载体）
 - [live-trading.md](live-trading.md) — 实盘 / paper 定位
+- 系统 v2.0 目标架构与九段门禁（**目标，非现状**；唯一真相在 docs 仓）— `tellurion-docs:docs/design/v2-0-target-architecture.md`
 
 其它不在入口的目录：
 

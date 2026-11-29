@@ -518,6 +518,14 @@ schema / 内核四态 / 版本哈希纪律的文档真相在
 迁移方向：connector 契约已接入（D2 完成，`validateDeclarations` fail-closed
 闸门生效）→ 消费方逐个切 Router → 棘轮基线逐条销号 → 物理表直连归零。
 
+## 10. v2.0 目标增量（目标，非现状）
+
+> 本节只记**本仓在 v2.0 中会多做什么**，是目标而非现状；现行行为以上文与三份契约为准。v2.0 的唯一目标真相在 `tellurion-docs:docs/design/v2-0-target-architecture.md`，本仓不复制其正文；施工只认本仓 `docs/TASKS.md` 的工单，所需 ADR 未 `Accepted` 前不得当成已批准，未触发不建设。（2026-11-30 增补）
+
+- **本仓增量**：补齐经反例证明的可复现性缺口；保留事件精验、权威指标与最终 `RiskPolicy.CheckOrder`。仅在启动 V2 时增加确定性选包执行、保持 / 防抖与 fail-safe 回 V1。
+- **门禁关联**：P1a（provenance / 重放 / 未来数据反例 / 拒绝零报送）→ P1d（冻结 V1）→ P2b（challenger 对照）。
+- **不变边界**：继续持有事件引擎、撮合、结算与热路径；指标权威不迁 `analytics`；不恢复 `factor_cache` 写者；不拆逐 bar / 逐笔热路径。
+
 ---
 
 _Last updated: 2026-11-10（SVC-CORE-RUN-RETIRE ③：§5 增补回测持久化端口边界——`pkg/backtest` 不 import `pkg/storage`，共用行形状下沉 `pkg/persistence`，装配层编译期自证；此前 2026-10-26（QT-51 / BE-02：§5 增补回测/实盘执行语义边界——`pkg/backtest` 不 import `pkg/trading`，出站契约 `execution.ExecutionPort`，适配层在 `cmd/analysis/wiring`；此前 2026-10-21 system-spec-review 订正：compose 服务计数 4→3、§3 补 market/audit schema 分区并如实登记 3 处模块内自建表、D 编号引用改指数据因子蓝图（ADR-031 本体 D1–D5 另有其义）；REV-14：删掉手抄表数快照，只留 grep 口径；此前 §7 增补新数据源接入样板 ADR-031 D5；§7 增补多频率进策略视野 ADR-031 D6；§9 AI 因子挖掘流水线数据流 ADR-031 D8；2026-10-14 §7 增补 connector 注册契约上游闸门 ADR-031 D2；§7 规范层数据流 ADR-031 D1 + §8 因子定义库数据流 ADR-031 D3）_
