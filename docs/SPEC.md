@@ -1,7 +1,7 @@
 ---
 status: evergreen
-last-verified: 2026-10-23
-verified-by: AUD-30 定位校准 + AUD-41 `## Configuration` 整段订正（2026-09-22）；其余段落沿用 2026-09-16 代码审查；QT-05 B3 契约迁移路径对拍（2026-10-23）
+last-verified: 2026-11-30
+verified-by: 2026-11-30 文档复核（factor_cache 历史 DDL / 因子归属 / 空态语义标注；仅文档复核，未重验代码现状）；此前：AUD-30 定位校准 + AUD-41 `## Configuration` 整段订正（2026-09-22）；其余段落沿用 2026-09-16 代码审查；QT-05 B3 契约迁移路径对拍（2026-10-23）
 ---
 
 # Quant Trading System - System Specification
