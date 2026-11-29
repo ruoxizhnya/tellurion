@@ -1,7 +1,7 @@
 ---
 status: evergreen
-last-verified: 2026-11-11
-verified-by: 2026-11-11 部署形态收敛：本地只留一个 `docker-compose.yml`（默认 4 服务 + `--profile full` 4 服务），撤销 QT-79 的代裁 `D-DEPLOY-1 = A`，跨仓 7 份 `deploy/compose.yaml` 注明为各仓自证资产；2026-11-11 阶段 B core 对齐（B5-1）：服务拓扑按部署形态写实、data/ai 拆仓后的入口与端口、`public` 13 张 / `quant`·`audit` 启用 / `research` 退役、Redis 面退役（保留历史）、TimescaleDB 归 data；口径与实测数据见 `docs/design/cross-repo-architecture-baseline-2026-11-11.md` §5/§6；文档拆仓后重建 core 文档入口（2026-10-12，见 AGENTS.md 尾注 _ARCHITECTURE.md 建文件纳入_）；R1 frontmatter 由 DOCS-02 补齐；QT-05 B3 契约迁移路径对拍（2026-10-23）
+last-verified: 2026-11-30
+verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：2026-11-11 部署形态收敛：本地只留一个 `docker-compose.yml`（默认 4 服务 + `--profile full` 4 服务），撤销 QT-79 的代裁 `D-DEPLOY-1 = A`，跨仓 7 份 `deploy/compose.yaml` 注明为各仓自证资产；2026-11-11 阶段 B core 对齐（B5-1）：服务拓扑按部署形态写实、data/ai 拆仓后的入口与端口、`public` 13 张 / `quant`·`audit` 启用 / `research` 退役、Redis 面退役（保留历史）、TimescaleDB 归 data；口径与实测数据见 `docs/design/cross-repo-architecture-baseline-2026-11-11.md` §5/§6；文档拆仓后重建 core 文档入口（2026-10-12，见 AGENTS.md 尾注 _ARCHITECTURE.md 建文件纳入_）；R1 frontmatter 由 DOCS-02 补齐；QT-05 B3 契约迁移路径对拍（2026-10-23）
 ---
 
 # Quant Lab — 架构总览
@@ -356,7 +356,7 @@ SPEC.md「connector 注册契约」节。
               └─ market_activity 表（Migration 056，(symbol,trade_date,source) 幂等）
                    └─ expression 字段词表新来源 activity（turnover_rate 族）
                         └─ market_activity 因子（公式 turnover_rate / ts_mean(·,20) - 1）
-                             └─ factor_cache（按日分数序列，缺失≠0）
+                             └─ run 级内存物化（ADR-037 D2；public.factor_cache 已删表，缺失≠0）
 ```
 
 PIT 执法点有二：① 声明侧 `after_close`（`TestDailyBasicDeclaration_MustBeAfterClose`
@@ -432,7 +432,7 @@ schema / 内核四态 / 版本哈希纪律的文档真相在
        域外即缺失）          纵向 5 因子               进 Skipped 报告）
               └────────────────────┴───────────┬────────────┘
                                                ▼
-                              factor_cache（PG 单层，按需求值）
+                              run 级内存物化（ADR-037 D2，不写库；public.factor_cache 已于 2026-11-12 删表）
                               产出形状 = D1 FactorOutput（缺失≠0）
 ```
 
