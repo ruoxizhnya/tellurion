@@ -35,6 +35,18 @@ verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节�
 - `openapi.yaml` — 后端 API 契约（被 Go `//go:embed` 嵌进二进制，**不可迁出**）
 - `archive/` — 内核领域的历史档案（其余 archive 已按领域迁到对应仓）
 
+## 跨仓指针（本仓不复制正文）
+
+| 需要什么 | 去哪 |
+|---|---|
+| 顶层产品定义 / 设计原则 | `tellurion-docs:docs/PRODUCT.md` / `tellurion-docs:docs/VISION.md` |
+| ADR / ODR 索引与正文 | `tellurion-docs:docs/ADR.md`、`tellurion-docs:docs/adr/`、`tellurion-docs:docs/archive/odr/` |
+| 测试策略 / 覆盖率目标 / T+1 与涨跌停规格 | `tellurion-docs:docs/TEST.md` |
+| 路线图 / Phase 进度 | `tellurion-docs:docs/ROADMAP.md` |
+| 系统 v2.0 目标架构与门禁（**目标，非现状**） | `tellurion-docs:docs/design/v2-0-target-architecture.md` |
+| 前端设计系统 / 页面 / 组件 / 视觉规范 | `tellurion-ui:docs/design/` |
+| AI 实验员（Hermes / MCP 工具桥 / 验证器链） | `tellurion-agent` 仓的 `AGENTS.md` 与 `docs/` |
+
 ## ⚠️ 跨仓引用
 
 本仓文档仍引用已迁出的文档（如 `adr/`、`ARCHITECTURE.md`、`hermes/`）。这些链接的
