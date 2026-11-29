@@ -524,7 +524,7 @@ schema / 内核四态 / 版本哈希纪律的文档真相在
 
 - **本仓增量**：补齐经反例证明的可复现性缺口；保留事件精验、权威指标与最终 `risk.RiskEngine.CheckOrder`。仅在启动 V2 时增加确定性选包执行、保持 / 防抖与 fail-safe 回 V1。
 - **门禁关联**：P1a（provenance / 重放 / 未来数据反例 / 拒绝零报送）→ P1d（冻结 V1）→ P2b（challenger 对照）。
-- **目标态待裁决（2026-11-30）**：执行面同步裁决的接线、以及 `dataset_snapshot_hash` 是否纳入数据版本，**均未裁决**——见 `docs/TASKS.md` 的 `CORE-V2-P1A-CHECKORDER-ZERO-BROKER`（C-1）与 `CORE-V2-P1A-REPLAY-BITWISE`（C-2）。本节按目标书写，**不表示现状已具备**（现状：`pkg/risk/interfaces.go:95` 是 panic stub 且零调用者；`pkg/backtest/provenance.go:288` 的 `DataVersion` 为空串）。
+- **目标态裁决（2026-11-30，ODR-075）**：执行面同步裁决**已裁定接线**（C-1），`dataset_snapshot_hash` **已裁定纳入数据版本**（C-2）——施工单见 `docs/TASKS.md` 的 `CORE-V2-P1A-CHECKORDER-ZERO-BROKER` 与 `CORE-V2-P1A-REPLAY-BITWISE`。本节按目标书写，**不表示现状已具备**（现状：`pkg/risk/interfaces.go:95` 仍是 panic stub 且零调用者；`pkg/backtest/provenance.go:288` 的 `DataVersion` 仍为空串）。
 - **不变边界**：继续持有事件引擎、撮合、结算与热路径；指标权威不迁 `analytics`；不恢复 `factor_cache` 写者；不拆逐 bar / 逐笔热路径。
 
 ---

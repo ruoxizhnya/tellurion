@@ -26,7 +26,7 @@
 | `tellurion-ui` | Vue 3 前端 | 只消费本仓 HTTP |
 | `tellurion-data` | 数据面唯一入口（connector / aggregator） | 触发后接管 `market` / `ingest`；本仓改为只读 + 反代 |
 | `tellurion-strategy` | 策略**资产**（定义 / 版本 / artifact） | 执行仍在本仓（表达式 / WASM host） |
-| `tellurion-risk` | 规则真相源 + 聚合监控 + 熔断下发 | **同步裁决留本仓**（`risk.RiskEngine.CheckOrder`，零网络；接线状态与待裁决项见 `docs/TASKS.md` → `CORE-V2-P1A-CHECKORDER-ZERO-BROKER`） |
+| `tellurion-risk` | 规则真相源 + 聚合监控 + 熔断下发 | **同步裁决留本仓**（`risk.RiskEngine.CheckOrder`，零网络；接线已裁（ODR-075 D1），施工见 `docs/TASKS.md` → `CORE-V2-P1A-CHECKORDER-ZERO-BROKER`） |
 | `tellurion-analytics` | 指标 / 归因 / 敏感性 / 蒙特卡洛 | 只按 `run_id` 读结果，零 import 本仓引擎 |
 | `tellurion-orchestration` | job / batch / walkforward 排队与状态机 | 任务状态从本仓迁出；本仓 `cmd/worker` 领它的 run |
 | `tellurion-broker` | 交易通道适配（HTTP 入口 + 券商网关） | 本仓 `pkg/brokerhttp` 只是 HTTP 客户端；`pkg/trading` 保留运行域 |
