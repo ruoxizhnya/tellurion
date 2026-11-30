@@ -312,6 +312,16 @@ services:
       AUTH_INSECURE_EXPOSURE: ${AUTH_INSECURE_EXPOSURE:-loopback-published}
       # 密钥优先于 AUTH_INSECURE（bootstrap.DecideAuthStartup 先看密钥）。
       JWT_SECRET: ${JWT_SECRET:-}
+      # 调 analysis-service 的服务间凭证（容器内 explore / 后台作业无人值守时
+      # 的合法通路）。core 的 route policy 已把 `POST /api/backtest` 放进
+      # Service 档（裁-17），所以签一个 role=service 的 access token 即可；
+      # 签法与本文件 analysis 段的 token 同源：
+      #   JWT_SECRET=... go run ./tools/issue_service_token.go -sub service:agent -ttl 720h
+      # 【条件必需】analysis-service 注入了 JWT_SECRET（鉴权姿态）时必须有值：
+      # 空值 = 容器内无入站 JWT 的 explore 在发请求前就被 agent 自己的
+      # fail-closed 拒绝（不静默降权）。第 3 态（AUTH_INSECURE）下公开链路照旧。
+      # 仓库里只留空占位，不得写默认明文。
+      CORE_SERVICE_TOKEN: ${CORE_SERVICE_TOKEN:-}
       SERVER_CORS_ALLOWED_ORIGINS: ${SERVER_CORS_ALLOWED_ORIGINS:-}
       DATABASE_HOST: host.docker.internal
       DATABASE_PORT: 5432
