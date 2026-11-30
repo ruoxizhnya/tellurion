@@ -10,6 +10,7 @@ import (
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 	"github.com/ruoxizhnya/tellurion-kit/clock"
 	"tellurion/pkg/execalgo"
+	"tellurion/pkg/ledger"
 	"tellurion/pkg/marketdata"
 	"tellurion/pkg/strategy"
 )
@@ -59,6 +60,13 @@ type PaperSessionConfig struct {
 	// strategy.LocalSignalProvider 产出的信号做 ReconcileSignals 比对）。
 	// nil = 不收集（零行为变化）。
 	SignalCollector func(date time.Time, signals []domain.Signal)
+	// Ledger 可选（I-V17.P6）；非 nil 时每笔成交写权威账本（订单 + 成交）。
+	// nil 时行为与既有完全一致，只是 Promotable() 会回答「不可晋级」。
+	Ledger *ledger.Book
+	// DecisionFor 把 (回放日, 信号) 解析成已落账的 decision_id。
+	// Ledger 非 nil 时必填；解析失败 ⇒ Run 整段失败（fail-closed），
+	// 不静默丢账、也不伪造决策引用。
+	DecisionFor func(date time.Time, sig domain.Signal) (string, bool)
 }
 
 // PaperSession 是 paper 回放的编排器：把「已落库的日线 bar」按时间回放、
@@ -101,6 +109,19 @@ type PaperSession struct {
 	// signalCollector 是 K5 切片 2 的信号对账钩子（可选）。
 	signalCollector func(date time.Time, signals []domain.Signal)
 
+	// ledgerBook 是 I-V17.P6 的权威账本（可选）。非 nil 时每笔成交必须
+	// 带决策引用入账；decisionFor 负责解析，parentLedger 记住算法父单
+	// 的决策身份与**决策时点 arrival**（子单成交靠 ParentID 回查，
+	// 不能拿子单报送日的价格冒充决策时点价格）。
+	ledgerBook   *ledger.Book
+	decisionFor  func(date time.Time, sig domain.Signal) (string, bool)
+	parentLedger map[string]parentLedgerRef
+	// ledgerSeq 是直接路径订单号的当日序号（确定性派生，不用墙钟/随机数）。
+	ledgerSeq int
+	// ledgerErr 是账本写入的第一处失败（sticky）：一旦非 nil，Promotable
+	// 判不可晋级，Run 在当日收尾处显式返回。
+	ledgerErr error
+
 	// used 是 K17-R2 的一次性回放护栏：Run 的语义是「整段确定性回放恰好
 	// 一次」。重入会撞父单号（EA-日期-symbol-方向 纯函数派生，第二次
 	// Run 全部撞 duplicate）、把两段回放的成交流与 T+1 结算搅在一起，
@@ -121,6 +142,9 @@ func NewPaperSession(cfg PaperSessionConfig) (*PaperSession, error) {
 	if cfg.Trader == nil {
 		return nil, fmt.Errorf("paper session: Trader is required")
 	}
+	if cfg.Ledger != nil && cfg.DecisionFor == nil {
+		return nil, fmt.Errorf("paper session: Ledger 已注入但缺 DecisionFor —— 接账本后每笔成交必须能回溯决策")
+	}
 	feed := cfg.Feed
 	if feed == nil {
 		feed = NewBarReplayFeed(cfg.Provider, cfg.Clock)
@@ -139,6 +163,9 @@ func NewPaperSession(cfg PaperSessionConfig) (*PaperSession, error) {
 		currentBars:     map[string]Quote{},
 		execAlgo:        execalgo.NewDispatcher(),
 		signalCollector: cfg.SignalCollector,
+		ledgerBook:      cfg.Ledger,
+		decisionFor:     cfg.DecisionFor,
+		parentLedger:    map[string]parentLedgerRef{},
 	}, nil
 }
 
@@ -254,9 +281,22 @@ func (s *PaperSession) Run(ctx context.Context, symbols []string, start, end tim
 
 		// 撮合。
 		for _, sig := range domainSignals {
+			// I-V17.P6：接账本后每笔成交必须能回溯决策，解析失败即 fail-closed。
+			decisionID, err := s.resolveDecision(d, sig)
+			if err != nil {
+				return nil, err
+			}
 			// K17：指定了执行算法的信号 → 挂父单拆单（按 bar 到点逐片报送），
 			// 不当场整单报送。未指定 → executeSignal 原路径逐字节不变。
 			if sig.ExecAlgo != "" {
+				// 父单的决策身份先落到映射里：子单成交只带 ParentID，
+				// 没有这张表就回查不到「这笔算法单是哪个决策下的」。
+				if s.ledgerBook != nil {
+					s.parentLedger[execAlgoParentID(d, sig.Symbol, sig.Direction)] = parentLedgerRef{
+						decisionID: decisionID,
+						arrival:    s.arrivalFor(sig.Symbol),
+					}
+				}
 				// K17-R1：挂载失败 fail-loud（与回测侧同一判定同一处置）。
 				// 四类失败全部是调用方静态错误——信号要求的执行方式没能
 				// 落地，交易将从成交流里消失。paper 无「结果/状态」通道，
@@ -270,6 +310,8 @@ func (s *PaperSession) Run(ctx context.Context, symbols []string, start, end tim
 				}
 				continue
 			}
+			// arrival_price 必须在报送**之前**捕获（决策时点的参考价）。
+			arrival := s.arrivalFor(sig.Symbol)
 			fill, err := s.executeSignal(ctx, d, sig)
 			if err != nil {
 				s.logger.Warn().Err(err).
@@ -277,14 +319,24 @@ func (s *PaperSession) Run(ctx context.Context, symbols []string, start, end tim
 					Msg("paper session: order skipped")
 				continue
 			}
-			if fill != nil {
-				fills = append(fills, *fill)
+			if fill == nil {
+				continue
 			}
+			if err := s.recordPaperFill(
+				s.nextPaperOrderID(d, fill.Symbol, fill.Side),
+				decisionID, "", string(sig.OrderType), *fill, arrival,
+			); err != nil {
+				return nil, err
+			}
+			fills = append(fills, *fill)
 		}
 
 		// K17：exec-algo 到点子单报送（在信号之后：新挂父单的首片
 		// SubmitAt = 信号当日，当日到点即发，与回测侧同序）。
 		fills = append(fills, s.dispatchExecAlgoChildren(ctx, d)...)
+		if s.ledgerErr != nil {
+			return nil, s.ledgerErr
+		}
 
 		// T+1 结算滚动（paper 侧通道实现 AdvanceDay；broker HTTP 不实现即跳过）。
 		if adv, ok := s.trader.(interface{ AdvanceDay() }); ok {

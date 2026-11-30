@@ -79,3 +79,47 @@ exit status 1
 ```
 $ go test ./pkg/ledger -run TestDualAudit -count=1        → exit 0
 ```
+
+## 基线（I-V17.P6 paper 写账本）
+
+```
+$ go test ./pkg/trading -run TestPaperLedger -count=1        → exit 0
+$ go test ./pkg/trading -count=1                             → exit 0（既有 K17 用例无回归）
+```
+
+## 破坏 3（I-V17.P6）：`arrivalFor` 永远返回未覆盖（决策时点价不入账）
+
+文件：`pkg/trading/paper_ledger.go`
+原始 SHA256：`D3C56A61FE0975F64A32D8799AB0BC6CF3A7CC78203CB1C83CA612DEDB7337BF`
+
+改坏点：`arrivalFor` 里「当根 bar 存在 → `ledger.CapturePrice(quote.Close)`」改成
+恒返回 `ledger.UncoveredPrice("改坏点：永远不捕获 arrival")`
+（= 有 bar 也记未覆盖，TCA 失去决策时点基准）。
+
+```
+$ go test ./pkg/trading -run TestPaperLedger -count=1        → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestPaperLedger (0.00s)
+    --- FAIL: TestPaperLedger/接账本：成交逐笔入账，decision/arrival/费用口径齐全 (0.00s)
+        paper_ledger_test.go:71:
+            	Error:      	Should be true
+            	Messages:   	当根 bar 存在时必须捕获 arrival
+FAIL
+exit status 1
+```
+
+附记（防御纵深，非改坏点）：把 `resolveDecision` 的「解析不到即报错」去掉时
+本用例**仍然红**——因为 `pkg/ledger` 的 `OrderLedgerEntry.Validate` 会以
+「缺少 decision_id」拒绝入账。两处独立校验互为兜底，符合预期。
+
+还原：逐字节回滚 `paper_ledger.go`
+还原后 SHA256：`D3C56A61FE0975F64A32D8799AB0BC6CF3A7CC78203CB1C83CA612DEDB7337BF`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/trading -run TestPaperLedger -count=1        → exit 0
+```

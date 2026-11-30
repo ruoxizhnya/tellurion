@@ -271,7 +271,7 @@ func (s *PaperSession) submitExecAlgoChild(ctx context.Context, d time.Time, dc 
 	if fillPrice <= 0 {
 		fillPrice = result.Price // 兜底：未回填 FillPrice 的 trader
 	}
-	return &PaperFill{
+	fill := &PaperFill{
 		Date:   d,
 		Symbol: dc.Symbol,
 		Side:   result.Direction,
@@ -279,6 +279,21 @@ func (s *PaperSession) submitExecAlgoChild(ctx context.Context, d time.Time, dc 
 		Price:  fillPrice,
 		Fee:    result.Fee,
 	}
+	// I-V17.P6：算法子单成交同样入账，决策身份与 arrival 取**父单**挂载时的
+	// 快照（子单可能是数日后到点，不能拿当日报送价冒充决策时点价格）。
+	if s.ledgerBook != nil {
+		ref, ok := s.parentLedger[dc.ParentID]
+		if !ok {
+			s.ledgerErr = fmt.Errorf("paper ledger: 子单 %s 找不到父单 %s 的决策引用 —— 拒绝入账",
+				dc.OrderID, dc.ParentID)
+			return nil
+		}
+		if err := s.recordPaperFill(dc.OrderID, ref.decisionID, "", string(dc.OrderType), *fill, ref.arrival); err != nil {
+			s.ledgerErr = err
+			return nil
+		}
+	}
+	return fill
 }
 
 // finalizeExecAlgo 回放结束时的显式裁决：**撤销**未报完父单的剩余子单
