@@ -121,6 +121,15 @@ var shadowContractNameBaseline = map[string]string{
 	// CheckCalendarExists / GetStock / GetTradingDays / BulkLoadOHLCV）
 	// ⇒ 超集关系，且两者之间没有编译期断言钉住。收敛属数据面（X1 / QT-40）。
 	"pkg/marketdata/provider.go:Provider": "取数 Provider 接口，是契约 market.Provider 的**超集**（同名 5 方法签名逐字相同 + 另 6 个）；今天靠实现体同时满足两边，没有 var _ market.Provider = ... 这类断言 —— 已登记缺口，不在本护栏裁",
+
+	// ─── 契约 v0.10.1 新增同名类型后暴露的既有撞名（2026-12-01）────────
+	//
+	// contracts v0.10.1（V-18 事件词汇）导出了 `market.EventType`，与本仓
+	// 进程内行情广播的 `EventType` 同名。两者是**两张不同词表**：契约那张是
+	// 事件内核的 Market/Signal/Order/Fill；这张是 provider 广播面的
+	// ohlcv/fundamental/trade_cal/error/source_switch/batch_done。收敛属数据面
+	// 下沉（V-28.P1 把订阅面搬进契约前后再改名），不在 W0 裁。
+	"pkg/marketdata/eventbus.go:EventType": "进程内行情广播（DataEvent.Type）的数据源通道词表，与契约 market.EventType（事件内核 Market/Signal/Order/Fill）是两张不同词表；改名归 V-28.P1 数据面下沉",
 }
 
 // TestLegacyContractPackagesNotRebuilt 腿 A：旧契约包不得在本仓重建，也不得再
