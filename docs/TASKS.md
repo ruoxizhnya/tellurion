@@ -255,6 +255,17 @@ verified-by: 2026-11-30 v2.0 门禁立单并按 ODR-075 落四条裁决（C-2 �
 - **⑤ 验收**（可机械执行）：① `go test ./cmd/analysis/wiring -run TestDatasetVersionResolver_SendsToken` PASS（httptest 断言 `Authorization` 头带上 token）；② `go test ./cmd/analysis/wiring -run TestDatasetVersionResolver_UnauthorizedIsLoud` PASS（桩返回 401 ⇒ 返回可识别错误，**不是** nil-error 空版本）；③ `go test ./pkg/backtest -run TestDatasetIdentity_AuthFailureIsNotUnregistered` PASS（鉴权错误不再映射成 `unregistered`）；④ 破坏验证：把 token 头去掉 ⇒ ① 红；把 401 也当 `unregistered` ⇒ ②③ 红；⑤ 启动期探针：`go test ./cmd/analysis -run TestKernel_DataServiceAuthProbe`（配了 token 且探针 401 ⇒ 启动失败并点名 `data_service.token`）。
 - **⑥ 边界**：token 配置口径与鉴权实现归 `tellurion-data` 与本仓 `pkg/bootstrap`（既有 `data_service.token` 解析）；本单只改 resolve 取数口与降级策略。
 
+### CORE-V2-P1A-ENGINE-VERSION-STAMP · 执行核版本可钉：发行产物与 `/version` 与留痕一致 [P2] ⬜
+
+> 档 5（v2 门禁）· 来源：`CORE-V2-P1A-REPLAY-BITWISE` 的 `engine_version` 维度（测试侧已去平凡化，见其施工记录补充）· 跨仓：`tellurion-orchestration`（`/version` 汇总）、部署编排（镜像构建参数）· 依赖：无
+
+- **① 目标**：任一 run 的留痕 `engine_version` 能**反查到确实跑起来的那个构建**：发行镜像 / 生产进程带上构建期注入的真实标签，`/version` 回显同一值，门禁能断言「标签非退化且与部署产物一致」。
+- **② 上下文（实测，2026-11-30）**：`pkg/backtest` 的 `engineVersion()` 今天已支持构建期注入（`-ldflags "-X tellurion/pkg/backtest.versionOverride=<commit>"`，优先级高于 `debug.ReadBuildInfo` 的 `vcs.revision`）；`ci.yml` 与 `Makefile` 的 `test` 目标已带该参数，因此**测试内**两 run 的标签相等已是真值。仍缺三块：① 镜像 / 部署编排是否传该 `-ldflags`（未验证、无守护）；② `/version` 是否回显同一标签（未接线）；③ 门禁是否断言「标签非 `devel`/`unknown`」（今天退化只打印日志，不红）。
+- **③ 要求**：① 发行构建（Dockerfile / 部署清单 / `make build`）统一注入 commit（或 tag+commit），并把注入点收成一处（不许多处各写一遍）；② `/version` 回显该标签，且与最近一次 run 留痕的 `engine_version` 可对账；③ 新增门禁断言：v2 门禁 job 里 `engine_version` 为 `devel`/`unknown` 时**红**（而不是只打印「未覆盖」），促使部署侧补齐注入；④ 缺注入时启动日志点名缺的是哪个来源（`versionOverride` / `vcs.revision` / 模块版本）。
+- **④ 约束与非目标**：不改 `engineVersion()` 的派生优先级与 `RunSpecInput` 编码（改就升域标签）；不引入版本服务或新表；不要求本地开发环境注入（本地仍可为 `devel`，但门禁必须红）。
+- **⑤ 验收**（可机械执行）：① `go test ./pkg/backtest -run TestEngineVersion_RejectsDegenerateInGate` PASS（退化标签在门禁模式下报错，本地模式只告警）；② 镜像构建产物内 `go tool buildid`/启动日志显示注入值，`/version` 返回同一值（`cmd/analysis` 的 `/version` 用例）；③ 破坏验证：把注入参数从 Dockerfile 去掉 ⇒ 门禁用例红且日志点名缺注入；④ `ci.yml` 与 `Makefile` 的注入口径仍是同一份（repoguard 或注释守护）。
+- **⑥ 边界**：注入参数与构建产物归本仓（与部署编排）；`/version` 汇总归 `tellurion-orchestration`；本单不重写 `engine_version` 的派生规则。
+
 ### CORE-V2-P1A-REPLAY-BITWISE · P1a② 同一冻结输入两次 run 结果逐位一致 [P1] ✅ 2026-11-30
 
 > 档 5（v2 门禁）· 来源：v2 目标 §6 P1a② · 裁决：ODR-075 D2 · 依赖：`CORE-V2-P1A-DATA-VERSION-WIRING`（否则「冻结输入」不可判定）
@@ -265,7 +276,11 @@ verified-by: 2026-11-30 v2.0 门禁立单并按 ODR-075 落四条裁决（C-2 �
 - **④ 约束与非目标**：不改引擎算法、不改指标口径、不新增结果表；不负责调度编排（那是 `ORCH-V2-P1A-REPLAY-JOB`）；**不把「两次都失败且错误文本一致」当作通过**（失败必须显式排除）。
 - **⑤ 验收**（可机械执行）：① `go test ./cmd/analysis -run TestP1A_ReplayBitwiseIdentical -count=1` PASS，输出两次的 `result_digest` 与三 hash 六元组相等（**2026-11-30 本单落地时去掉了 `V2_REPLAY_IT` 开关**：实测 0.05s，SKIP 不算绿，故改为常态跑进 `go test ./...`，需要临时排除时用 `-run` 选择器）；② 三条破坏验证各自红：seed 改 1 / 区间多一天 / 票池少一只 ⇒ `dataset_snapshot_hash` 或 `run_spec_hash` 变且 `result_digest` 不等；③ 还原后重跑绿。
 - **⑥ 边界**：用例与摘要口径只落在 `cmd/analysis/`（或 `pkg/backtest` 的 opt-in 集成文件）+ 测试辅助；不改 `pkg/backtest` 的生产计算路径（除非为可复现性修明确的非确定性缺陷，那要另立单）。
-- **施工记录（2026-11-30）**：`cmd/analysis/p1a_replay_bitwise_test.go`。两次独立 run（各自新建 provider + engine，`require.NotEqual` 钉住 run id 不同），三 hash 取自引擎自己写的 provenance 记录，`result_digest = sha256(canonical)` 覆盖成交（symbol|direction|qty|price|RFC3339Nano，按结果顺序不排序）+ 净值序列 + 关键指标；浮点用 `'g',17` 无损往返；刻意排除 `Trade.ID`（tracker 用 `uuid.New()`）、`response.ID`、`StartedAt/CompletedAt`。证据 `result_digest=67015354…` 两次相同、`trades=31`、`run_spec_hash=4a3c1d08…`、`dataset_snapshot_hash=5ca9a9c5…`，三次独立进程复跑同值。三条破坏验证为子用例（seed 改 1 ⇒ 只动 `run_spec_hash`，如实记录「引擎不用 RNG 撮合」；区间多一天 ⇒ 三 hash + digest 均变，31→33 笔；票池少一只 ⇒ 31→17 笔）。手工破坏：让第二次 run 复用第一次的 id ⇒ 红并指明「不是两次独立执行」，还原后复绿。**已知局限**：`engine_version=devel`（测试二进制无 VCS 构建信息），该项相等是平凡成立；若 v2 门禁要求「执行核可钉」，需构建时带 VCS 标记（另立单）。
+- **施工记录（2026-11-30）**：`cmd/analysis/p1a_replay_bitwise_test.go`。两次独立 run（各自新建 provider + engine，`require.NotEqual` 钉住 run id 不同），三 hash 取自引擎自己写的 provenance 记录，`result_digest = sha256(canonical)` 覆盖成交（symbol|direction|qty|price|RFC3339Nano，按结果顺序不排序）+ 净值序列 + 关键指标；浮点用 `'g',17` 无损往返；刻意排除 `Trade.ID`（tracker 用 `uuid.New()`）、`response.ID`、`StartedAt/CompletedAt`。证据 `result_digest=67015354…` 两次相同、`trades=31`、`run_spec_hash=4a3c1d08…`、`dataset_snapshot_hash=5ca9a9c5…`，三次独立进程复跑同值。三条破坏验证为子用例（seed 改 1 ⇒ 只动 `run_spec_hash`，如实记录「引擎不用 RNG 撮合」；区间多一天 ⇒ 三 hash + digest 均变，31→33 笔；票池少一只 ⇒ 31→17 笔）。手工破坏：让第二次 run 复用第一次的 id ⇒ 红并指明「不是两次独立执行」，还原后复绿。
+- **施工记录补充（2026-11-30，engine_version 维度去平凡化）**：初版落地时该维是**退化**的（`engine_version=devel`，两次 run 相等平凡成立，等于没证）。已做两件事：
+  1. `pkg/backtest/provenance.go` 新增构建期注入点 `versionOverride`（`-ldflags "-X tellurion/pkg/backtest.versionOverride=<commit>"`，优先级最高），`engineVersion()` 四级派生被 `TestEngineVersion_DerivationMatchesBuildInfo` 逐分支钉住；`TestEngineVersion_DrivesRunSpecHash` 证明它进 `RunSpecInput` ⇒ 进 `run_spec_hash`（注入后实测 `run_spec_hash` 由 `4a3c1d08…` 变 `2d262039…`）。
+  2. `ci.yml` 的 Test 步骤与 `Makefile` 的 `test` 目标都带上该 `-ldflags`（无 git 时退回 `devel`，不阻断构建），于是**CI 里这一维是真值**；本用例按实际标签打印覆盖状态：真值 ⇒ `engine_version 维度已覆盖（钉到构建标签 …）`，退化 ⇒ `… 维度**未覆盖**（相等是平凡成立）…`，不再拿平凡相等当证明。
+  - **仍未覆盖的一小段（已立单 `CORE-V2-P1A-ENGINE-VERSION-STAMP`）**：CI 只能证「同一二进制内两次 run 的标签相等」，证不了「这个标签等于跑起来的那个 commit」——后者要发行镜像/生产进程同样注入，并在 `/version` 与留痕之间做一致性检查。
 
 ### CORE-V2-P1A-VISIBLE-AT-CROSS-REPO · P1a③ 跨仓 `visible_at` 未来数据反例 [P1] ✅ 2026-11-30（`b5bad16` + `7cbca28`）
 
