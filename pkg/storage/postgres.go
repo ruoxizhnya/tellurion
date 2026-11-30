@@ -670,6 +670,8 @@ func allMigrationStatements() []string {
 	// status 的旧枚举（active / rolled_back）升级为六态 + rolled_back，存量
 	// active 映射为 production；见 pkg/storage/factor_lifecycle.go。
 	migrations = append(migrations, FactorLifecycleSchemaDDL...)
+	// Migration 070（V2.0 W3 / I-V13.P6）：治理角色 + 有限期例外（账本行上）。
+	migrations = append(migrations, FactorGovernanceRolesSchemaDDL...)
 	return migrations
 }
 

@@ -44,6 +44,35 @@ var FactorLifecycleSchemaDDL = []string{
 	END $$`,
 }
 
+// FactorGovernanceRolesSchemaDDL 是 Migration 070：治理角色（提出/验证/批准）
+// 与有限期例外（I-V13.P6 / ADR-045 D6）。
+//
+// 为什么落在账本行上而不是另开一张「角色表」：角色是**这一版登记**的属性
+// （谁提出这一版、谁验的、谁批的），随版本一起回读才有意义；另开一表就要
+// 在每个读取点 join 一次，且容易出现「行在、角色行丢了」的半截记录。
+//
+// 存量回填：旧行没有提出人，用 registrar 回填——登记人就是提出人，是唯一
+// 有据可依的映射；验证/批准人留空（旧系统没有这两步，不伪造）。
+var FactorGovernanceRolesSchemaDDL = []string{
+	`DO $$
+	BEGIN
+		ALTER TABLE factor_registrations ADD COLUMN IF NOT EXISTS proposed_by TEXT NOT NULL DEFAULT '';
+		ALTER TABLE factor_registrations ADD COLUMN IF NOT EXISTS validated_by TEXT NOT NULL DEFAULT '';
+		ALTER TABLE factor_registrations ADD COLUMN IF NOT EXISTS approved_by TEXT NOT NULL DEFAULT '';
+		ALTER TABLE factor_registrations ADD COLUMN IF NOT EXISTS exception_expires_at TIMESTAMPTZ;
+		ALTER TABLE factor_registrations ADD COLUMN IF NOT EXISTS exception_reason TEXT NOT NULL DEFAULT '';
+		UPDATE factor_registrations SET proposed_by = registrar WHERE btrim(proposed_by) = '';
+		ALTER TABLE factor_registrations DROP CONSTRAINT IF EXISTS factor_registrations_roles_separated;
+		ALTER TABLE factor_registrations ADD CONSTRAINT factor_registrations_roles_separated CHECK (
+			btrim(proposed_by) <> ''
+			AND (validated_by = '' OR validated_by <> proposed_by OR exception_expires_at IS NOT NULL)
+			AND (approved_by = '' OR approved_by <> proposed_by OR exception_expires_at IS NOT NULL)
+			AND (approved_by = '' OR validated_by = '' OR approved_by <> validated_by OR exception_expires_at IS NOT NULL)
+			AND (exception_expires_at IS NULL OR btrim(exception_reason) <> '')
+		);
+	END $$`,
+}
+
 // TransitionFactorRegistration 持久化一次生命周期迁移。
 //
 // 语义与进程内 `RegistrationBook.Transition` 逐条对齐（拒绝同三类：目标态

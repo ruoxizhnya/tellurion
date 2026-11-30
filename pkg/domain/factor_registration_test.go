@@ -14,6 +14,7 @@ func validRegistration() FactorRegistration {
 		Definition:   def,
 		VersionHash:  def.VersionHash(),
 		Registrar:    "alice",
+		ProposedBy:   "alice",
 		Status:       RegistrationApproved,
 		RegisteredAt: time.Date(2026, 10, 14, 9, 0, 0, 0, time.UTC),
 	}
@@ -115,6 +116,45 @@ func TestFactorRegistration_Validate_UnknownStatus(t *testing.T) {
 	r.Status = "active"
 	if err := r.Validate(); err == nil {
 		t.Fatal("retired 'active' status must fail closed after ADR-045 D2")
+	}
+}
+
+// 三角色（提出/验证/批准）同人兼任必须被拒，除非带有限期例外（ADR-045 D6）。
+func TestFactorRegistration_Validate_RoleSeparation(t *testing.T) {
+	withRoles := func(proposer, validator, approver string) FactorRegistration {
+		r := validRegistration()
+		r.ProposedBy, r.ValidatedBy, r.ApprovedBy = proposer, validator, approver
+		return r
+	}
+
+	if err := withRoles("alice", "bob", "carol").Validate(); err != nil {
+		t.Fatalf("三角色各异必须通过，got %v", err)
+	}
+
+	cases := map[string]FactorRegistration{
+		"提出=验证": withRoles("alice", "alice", "carol"),
+		"提出=批准": withRoles("alice", "bob", "alice"),
+		"验证=批准": withRoles("alice", "bob", "bob"),
+	}
+	for name, reg := range cases {
+		if err := reg.Validate(); err == nil {
+			t.Fatalf("%s：同人兼任必须被拒", name)
+		}
+	}
+
+	// 有限期例外：到期时刻 + 原因齐全才放行。
+	expires := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	exception := withRoles("alice", "alice", "carol")
+	exception.ExceptionExpiresAt = &expires
+	exception.ExceptionReason = "小团队无第三名审批人，限期破例"
+	if err := exception.Validate(); err != nil {
+		t.Fatalf("带有限期例外必须通过，got %v", err)
+	}
+	// 只有到期时刻、没有原因 → 拒（破例必须说明为什么）。
+	noReason := withRoles("alice", "alice", "carol")
+	noReason.ExceptionExpiresAt = &expires
+	if err := noReason.Validate(); err == nil {
+		t.Fatal("例外缺原因必须被拒")
 	}
 }
 

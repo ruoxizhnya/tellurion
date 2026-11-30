@@ -79,12 +79,35 @@ type registerFactorRequest struct {
 }
 
 // registerFactorResponse 是成功应答（摘要，不回整份定义快照——快照在库里）。
+//
+// 登记产出 draft 之后，「登记成功」与「能被引用」不再是一回事。响应必须
+// 把这两件事分开说清楚：当前状态、能不能参与计算、转正需要谁与什么凭证——
+// 否则调用方只会看到「登记成功但用不了」。
 type registerFactorResponse struct {
 	Factor       cdom.FactorType           `json:"factor"`
 	VersionHash  string                    `json:"version_hash"`
 	Registrar    string                    `json:"registrar"`
 	Status       domain.RegistrationStatus `json:"status"`
 	RegisteredAt time.Time                 `json:"registered_at"`
+	// Resolvable 明确回答「现在能不能被按名引用」：draft 恒为 false。
+	Resolvable bool `json:"resolvable"`
+	// NextAction 是下一步动作（走生命周期迁移到什么状态、谁能审批）。
+	NextAction string `json:"next_action"`
+	// RequiredEvidence 是 approved 迁移必须携带的证据种类（ADR-045 D5）。
+	RequiredEvidence []string `json:"required_evidence"`
+}
+
+// draftNextAction / approvalEvidence 是「登记之后怎么办」的单一说明源。
+const draftNextAction = "screened → validated → approved（海选/精验约 2 步，各自需要不同的执行人）；" +
+	"approved 后无需发版即可被回测/生产按名引用。本端点不提供转正路径。"
+
+var approvalEvidence = []string{
+	"精验报告（orchestration 证据坐标）",
+	"5+1 验证结果",
+	"样本外（OOS）指标",
+	"数据快照身份（dataset_snapshot_hash）",
+	"定义/表达式 hash",
+	"审批人（不得与提出人、验证人同一人，除非登记有限期例外）",
 }
 
 func (h *FactorRegistrationHandler) register(c *gin.Context) {
@@ -110,6 +133,7 @@ func (h *FactorRegistrationHandler) register(c *gin.Context) {
 		Definition:   req.Definition,
 		VersionHash:  req.Definition.VersionHash(),
 		Registrar:    registrar,
+		ProposedBy:   registrar,
 		Status:       domain.RegistrationDraft,
 		RegisteredAt: time.Now().UTC(),
 	}
@@ -132,11 +156,14 @@ func (h *FactorRegistrationHandler) register(c *gin.Context) {
 		Msg("factor registration accepted")
 
 	c.JSON(http.StatusOK, registerFactorResponse{
-		Factor:       reg.Definition.Name,
-		VersionHash:  reg.VersionHash,
-		Registrar:    reg.Registrar,
-		Status:       reg.Status,
-		RegisteredAt: reg.RegisteredAt,
+		Factor:           reg.Definition.Name,
+		VersionHash:      reg.VersionHash,
+		Registrar:        reg.Registrar,
+		Status:           reg.Status,
+		RegisteredAt:     reg.RegisteredAt,
+		Resolvable:       reg.Status.Resolvable(),
+		NextAction:       draftNextAction,
+		RequiredEvidence: approvalEvidence,
 	})
 }
 

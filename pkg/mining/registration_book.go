@@ -85,6 +85,7 @@ func (b *RegistrationBook) Register(def domain.FactorDefinition, registrar, reas
 		Definition:   def,
 		VersionHash:  def.VersionHash(),
 		Registrar:    registrar,
+		ProposedBy:   registrar,
 		Status:       domain.RegistrationDraft,
 		RegisteredAt: at,
 	}

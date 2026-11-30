@@ -138,6 +138,19 @@ type FactorRegistration struct {
 	// Registrar 是登记人（四样之「登记人」）：谁把这一版定义接进来的。
 	Registrar string `json:"registrar"`
 
+	// 提出 / 验证 / 批准三角色（ADR-045 D6 治理角色分离）。
+	//
+	// 三个角色必须是三个不同的人：同一个人既当提出人又当批准人，等于自己
+	// 给自己发许可证。确有例外时（小团队/紧急），必须显式登记**有限期**的
+	// 破例（ExceptionExpiresAt + 原因），到期即失效——不允许无限期例外。
+	ProposedBy  string `json:"proposed_by"`
+	ValidatedBy string `json:"validated_by,omitempty"`
+	ApprovedBy  string `json:"approved_by,omitempty"`
+
+	// 角色例外：同人兼任的显式登记（原因 + 到期时刻）。
+	ExceptionExpiresAt *time.Time `json:"exception_expires_at,omitempty"`
+	ExceptionReason    string     `json:"exception_reason,omitempty"`
+
 	Status       RegistrationStatus `json:"status"`
 	RegisteredAt time.Time          `json:"registered_at"`
 
@@ -174,6 +187,16 @@ func (r FactorRegistration) Validate() error {
 		return fmt.Errorf("registration %q: registrar missing (four-required: registrar)", r.Definition.Name)
 	}
 
+	// 治理角色（ADR-045 D6）：提出人必填；三角色同人只在有**有限期**例外时放行。
+	if strings.TrimSpace(r.ProposedBy) == "" {
+		return fmt.Errorf("registration %q: proposed_by missing (governance roles require 'who proposed')", r.Definition.Name)
+	}
+	if conflicting := r.roleConflict(); conflicting != "" {
+		if !r.hasValidException() {
+			return fmt.Errorf("registration %q: role separation violated (%s) —— 同人兼任必须登记有限期例外（exception_expires_at + 原因）", r.Definition.Name, conflicting)
+		}
+	}
+
 	// 生效日（四样之四）：Definition.Validate 已校验格式与非空
 	// （"effective_from must be YYYY-MM-DD"），此处不再重复解析。
 
@@ -190,6 +213,27 @@ func (r FactorRegistration) Validate() error {
 		return fmt.Errorf("registration %q: rollback trail present on status %q (rollback is a ledger operation, not a text field)", r.Definition.Name, r.Status)
 	}
 	return nil
+}
+
+// roleConflict 返回第一处「同一个人占两个治理角色」的描述；无冲突返回空串。
+func (r FactorRegistration) roleConflict() string {
+	conflict := func(a, b string) bool {
+		return strings.TrimSpace(a) != "" && strings.TrimSpace(a) == strings.TrimSpace(b)
+	}
+	switch {
+	case conflict(r.ProposedBy, r.ValidatedBy):
+		return fmt.Sprintf("proposed_by=%s 同时是 validated_by", r.ProposedBy)
+	case conflict(r.ProposedBy, r.ApprovedBy):
+		return fmt.Sprintf("proposed_by=%s 同时是 approved_by", r.ProposedBy)
+	case conflict(r.ValidatedBy, r.ApprovedBy):
+		return fmt.Sprintf("validated_by=%s 同时是 approved_by", r.ValidatedBy)
+	}
+	return ""
+}
+
+// hasValidException 报告角色例外是否登记齐全（到期时刻 + 原因）。
+func (r FactorRegistration) hasValidException() bool {
+	return r.ExceptionExpiresAt != nil && strings.TrimSpace(r.ExceptionReason) != ""
 }
 
 // ─── 审计留痕（谁 / 何时 / 改了什么 / 为什么） ────────────────────────────

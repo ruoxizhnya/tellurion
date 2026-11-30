@@ -64,16 +64,19 @@ func TestFactorLifecycle(t *testing.T) {
 		}
 	})
 
-	// 沿链走完：每一步都在 audit 里留一条 transition。
-	for i, to := range []domain.RegistrationStatus{
-		domain.RegistrationScreened,
-		domain.RegistrationValidated,
-		domain.RegistrationApproved,
-		domain.RegistrationProduction,
-	} {
-		if _, err := book.Transition(cdom.FactorMomentum, reg.VersionHash, to, "approver", "chain step", at(4+i)); err != nil {
-			t.Fatalf("step %d → %s: %v", i, to, err)
-		}
+	// 沿链走完：screened 走通用迁移，validated/approved 走治理签核入口
+	// （角色分离与证据包在专用入口校验），之后到 production。
+	if _, err := book.Transition(cdom.FactorMomentum, reg.VersionHash, domain.RegistrationScreened, "screener", "海选通过", at(4)); err != nil {
+		t.Fatalf("draft → screened: %v", err)
+	}
+	if _, err := book.MarkValidated(cdom.FactorMomentum, reg.VersionHash, "validator", "精验通过", nil, at(5)); err != nil {
+		t.Fatalf("screened → validated: %v", err)
+	}
+	if _, err := book.Approve(cdom.FactorMomentum, reg.VersionHash, "approver", "审批通过", nil, at(6)); err != nil {
+		t.Fatalf("validated → approved: %v", err)
+	}
+	if _, err := book.Transition(cdom.FactorMomentum, reg.VersionHash, domain.RegistrationProduction, "ops", "上线", at(7)); err != nil {
+		t.Fatalf("approved → production: %v", err)
 	}
 
 	t.Run("approved 起可解析，retired 后不再解析但钉住命中", func(t *testing.T) {
@@ -104,7 +107,86 @@ func TestFactorLifecycle(t *testing.T) {
 	})
 }
 
-// TestFactorLifecycle_DraftNeverComputes 钉住「草稿因子 fail-closed」的账本面：
+// TestApprovalRoles 钉住 I-V13.P6 的判据（E-V13-1）：提出/验证/批准三角色
+// 不得同人兼任；破例必须有限期（到期即失效），且例外随登记记录留痕。
+func TestApprovalRoles(t *testing.T) {
+	at := func(d int) time.Time { return time.Date(2026, 11, d, 9, 0, 0, 0, time.UTC) }
+	prepare := func(t *testing.T) (*RegistrationBook, string) {
+		t.Helper()
+		book := NewRegistrationBook()
+		c := goodCandidate()
+		def, err := c.Definition()
+		if err != nil {
+			t.Fatalf("definition: %v", err)
+		}
+		reg, err := book.Register(def, "alice", "proposed by alice", at(1))
+		if err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		if reg.ProposedBy != "alice" {
+			t.Fatalf("登记即提出：proposed_by 必须落到登记人，got %q", reg.ProposedBy)
+		}
+		if _, err := book.Transition(cdom.FactorMomentum, reg.VersionHash, domain.RegistrationScreened, "alice", "海选", at(2)); err != nil {
+			t.Fatalf("screened: %v", err)
+		}
+		return book, reg.VersionHash
+	}
+
+	t.Run("同人验证被拒", func(t *testing.T) {
+		book, hash := prepare(t)
+		if _, err := book.MarkValidated(cdom.FactorMomentum, hash, "alice", "self-validate", nil, at(3)); !errors.Is(err, ErrRoleSeparation) {
+			t.Fatalf("提出人自验必须被拒，got %v", err)
+		}
+		// 拒绝可见：审计流有 transition_rejected。
+		audit := book.Audit()
+		if last := audit[len(audit)-1]; last.Action != domain.ActionTransitionRejected {
+			t.Fatalf("角色冲突必须留痕，got %q", last.Action)
+		}
+	})
+
+	t.Run("同人批准被拒（提出人与验证人各一种）", func(t *testing.T) {
+		book, hash := prepare(t)
+		if _, err := book.MarkValidated(cdom.FactorMomentum, hash, "bob", "validated by bob", nil, at(3)); err != nil {
+			t.Fatalf("validator bob: %v", err)
+		}
+		if _, err := book.Approve(cdom.FactorMomentum, hash, "alice", "proposer approves", nil, at(4)); !errors.Is(err, ErrRoleSeparation) {
+			t.Fatalf("提出人自批必须被拒，got %v", err)
+		}
+		if _, err := book.Approve(cdom.FactorMomentum, hash, "bob", "validator approves", nil, at(4)); !errors.Is(err, ErrRoleSeparation) {
+			t.Fatalf("验证人自批必须被拒，got %v", err)
+		}
+		if _, err := book.Approve(cdom.FactorMomentum, hash, "carol", "approved by carol", nil, at(4)); err != nil {
+			t.Fatalf("第三人批准必须通过，got %v", err)
+		}
+	})
+
+	t.Run("有限期例外放行并留痕", func(t *testing.T) {
+		book, hash := prepare(t)
+		ex := &RoleException{Reason: "小团队无第三名审批人，限期破例", ExpiresAt: at(30)}
+		if _, err := book.MarkValidated(cdom.FactorMomentum, hash, "alice", "例外自验", ex, at(3)); err != nil {
+			t.Fatalf("有限期例外必须放行，got %v", err)
+		}
+		reg, ok := book.Status(cdom.FactorMomentum, hash)
+		if !ok || reg != domain.RegistrationValidated {
+			t.Fatalf("例外后状态必须是 validated，got %q", reg)
+		}
+	})
+
+	t.Run("过期例外被拒", func(t *testing.T) {
+		book, hash := prepare(t)
+		expired := &RoleException{Reason: "已经过期", ExpiresAt: at(2)}
+		if _, err := book.MarkValidated(cdom.FactorMomentum, hash, "alice", "过期例外", expired, at(5)); !errors.Is(err, ErrRoleSeparation) {
+			t.Fatalf("过期例外必须被拒，got %v", err)
+		}
+	})
+
+	t.Run("缺 actor 被拒", func(t *testing.T) {
+		book, hash := prepare(t)
+		if _, err := book.MarkValidated(cdom.FactorMomentum, hash, "  ", "no actor", nil, at(3)); !errors.Is(err, ErrRoleSeparation) {
+			t.Fatalf("缺签核人必须被拒，got %v", err)
+		}
+	})
+}
 // 一条只登记未批准的版本，在 Pipeline 的解析入口拿不到。
 func TestFactorLifecycle_DraftNeverComputes(t *testing.T) {
 	book := NewRegistrationBook()

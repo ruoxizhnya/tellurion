@@ -43,14 +43,17 @@ func (s *PostgresStore) SaveFactorRegistration(ctx context.Context, reg domain.F
 	}
 	const query = `
 		INSERT INTO factor_registrations (
-			factor_name, version_hash, definition, registrar, status, registered_at
+			factor_name, version_hash, definition, registrar, status, registered_at,
+			proposed_by, validated_by, approved_by, exception_expires_at, exception_reason
 		)
-		VALUES ($1, $2, $3::jsonb, $4, $5, $6)
+		VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10, $11)
 		ON CONFLICT (factor_name, version_hash) DO NOTHING
 	`
 	tag, err := s.pool.Exec(ctx, query,
 		string(reg.Definition.Name), reg.VersionHash, string(defJSON),
 		reg.Registrar, string(reg.Status), reg.RegisteredAt,
+		reg.ProposedBy, reg.ValidatedBy, reg.ApprovedBy,
+		reg.ExceptionExpiresAt, reg.ExceptionReason,
 	)
 	if err != nil {
 		return fmt.Errorf("save factor registration %s@%s: %w", reg.Definition.Name, reg.VersionHash, err)
@@ -121,7 +124,8 @@ func (s *PostgresStore) appendRegistrationAudit(ctx context.Context, e domain.Re
 func (s *PostgresStore) LoadFactorRegistrations(ctx context.Context) ([]domain.FactorRegistration, error) {
 	const query = `
 		SELECT factor_name, version_hash, definition, registrar, status,
-		       registered_at, rolled_back_at, rolled_back_by, rollback_reason
+		       registered_at, rolled_back_at, rolled_back_by, rollback_reason,
+		       proposed_by, validated_by, approved_by, exception_expires_at, exception_reason
 		FROM factor_registrations
 		ORDER BY factor_name, registered_at
 	`
@@ -139,6 +143,8 @@ func (s *PostgresStore) LoadFactorRegistrations(ctx context.Context) ([]domain.F
 		if err := rows.Scan(
 			&reg.Definition.Name, &storedHash, &defJSON, &reg.Registrar, &reg.Status,
 			&reg.RegisteredAt, &reg.RolledBackAt, &reg.RolledBackBy, &reg.RollbackReason,
+			&reg.ProposedBy, &reg.ValidatedBy, &reg.ApprovedBy,
+			&reg.ExceptionExpiresAt, &reg.ExceptionReason,
 		); err != nil {
 			return nil, fmt.Errorf("scan factor registration: %w", err)
 		}

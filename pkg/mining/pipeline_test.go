@@ -136,14 +136,20 @@ func TestPipeline_EndToEnd_MineTestUse(t *testing.T) {
 	if _, _, ok := p.Effective(cdom.FactorMomentum); ok {
 		t.Fatalf("screened (未批准) 版本不得参与计算")
 	}
-	advance := func(to domain.RegistrationStatus) {
+	advance := func(step func() error) {
 		t.Helper()
-		if _, err := p.book.Transition(cdom.FactorMomentum, rec.VersionHash, to, "unit-test-approver", "lifecycle test", rec.At); err != nil {
-			t.Fatalf("transition to %s: %v", to, err)
+		if err := step(); err != nil {
+			t.Fatalf("lifecycle step: %v", err)
 		}
 	}
-	advance(domain.RegistrationValidated)
-	advance(domain.RegistrationApproved)
+	advance(func() error {
+		_, err := p.book.MarkValidated(cdom.FactorMomentum, rec.VersionHash, "unit-test-validator", "精验通过", nil, rec.At)
+		return err
+	})
+	advance(func() error {
+		_, err := p.book.Approve(cdom.FactorMomentum, rec.VersionHash, "unit-test-approver", "审批通过", nil, rec.At)
+		return err
+	})
 	def, hash, ok := p.Effective(cdom.FactorMomentum)
 	if !ok || hash != rec.VersionHash {
 		t.Fatalf("effective resolution must return the approved version, got ok=%v hash=%s", ok, hash)

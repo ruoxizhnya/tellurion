@@ -60,6 +60,7 @@ func govReg(lookback int, registrar string, at time.Time) domain.FactorRegistrat
 		Definition:   def,
 		VersionHash:  def.VersionHash(),
 		Registrar:    registrar,
+		ProposedBy:   registrar,
 		Status:       domain.RegistrationApproved,
 		RegisteredAt: at,
 	}
@@ -247,8 +248,8 @@ func TestFactorRegistrations_BypassWritePathBlockedByDBGuardrail(t *testing.T) {
 
 	// 破坏腿①：绕过程序直接 INSERT 一条**没登记人**的登记。
 	_, err := store.pool.Exec(ctx, `
-		INSERT INTO factor_registrations (factor_name, version_hash, definition, registrar, status, registered_at)
-		VALUES ('momentum', $1, $2::jsonb, '', 'active', NOW())`,
+		INSERT INTO factor_registrations (factor_name, version_hash, definition, registrar, status, registered_at, proposed_by)
+		VALUES ('momentum', $1, $2::jsonb, '', 'draft', NOW(), 'alice')`,
 		strings.Repeat("a", 64), leafDef,
 	)
 	if err == nil {
@@ -260,8 +261,8 @@ func TestFactorRegistrations_BypassWritePathBlockedByDBGuardrail(t *testing.T) {
 
 	// 破坏腿②：绕过写入路径直接 INSERT 一条**无内核体**的登记。
 	_, err = store.pool.Exec(ctx, `
-		INSERT INTO factor_registrations (factor_name, version_hash, definition, registrar, status, registered_at)
-		VALUES ('size', $1, '{"name":"size","kernel":"pending"}'::jsonb, 'alice', 'active', NOW())`,
+		INSERT INTO factor_registrations (factor_name, version_hash, definition, registrar, status, registered_at, proposed_by)
+		VALUES ('size', $1, '{"name":"size","kernel":"pending"}'::jsonb, 'alice', 'draft', NOW(), 'alice')`,
 		strings.Repeat("b", 64),
 	)
 	if err == nil {
@@ -271,14 +272,32 @@ func TestFactorRegistrations_BypassWritePathBlockedByDBGuardrail(t *testing.T) {
 		t.Fatalf("expected kernel-body CHECK to trip, got: %v", err)
 	}
 
-	// 破坏腿③：状态枚举外的值被拒。
+	// 破坏腿③：状态枚举外的值被拒（旧 `active` 也是未知状态）。
 	_, err = store.pool.Exec(ctx, `
-		INSERT INTO factor_registrations (factor_name, version_hash, definition, registrar, status, registered_at)
-		VALUES ('momentum', $1, $2::jsonb, 'alice', 'limbo', NOW())`,
+		INSERT INTO factor_registrations (factor_name, version_hash, definition, registrar, status, registered_at, proposed_by)
+		VALUES ('momentum', $1, $2::jsonb, 'alice', 'active', NOW(), 'alice')`,
 		strings.Repeat("c", 64), leafDef,
 	)
 	if err == nil {
 		t.Fatal("raw INSERT with unknown status must be rejected by DB CHECK")
+	}
+	if !strings.Contains(err.Error(), "factor_registrations_status_known") {
+		t.Fatalf("expected status CHECK to trip, got: %v", err)
+	}
+
+	// 破坏腿④：绕过写入路径把「提出人」同时当「批准人」（同人兼任且无例外）
+	// → 角色分离 CHECK 拒绝。
+	_, err = store.pool.Exec(ctx, `
+		INSERT INTO factor_registrations (factor_name, version_hash, definition, registrar, status, registered_at,
+		                                 proposed_by, approved_by)
+		VALUES ('momentum', $1, $2::jsonb, 'alice', 'approved', NOW(), 'alice', 'alice')`,
+		strings.Repeat("d", 64), leafDef,
+	)
+	if err == nil {
+		t.Fatal("raw INSERT with the same person proposing and approving must be rejected by DB CHECK")
+	}
+	if !strings.Contains(err.Error(), "factor_registrations_roles_separated") {
+		t.Fatalf("expected role-separation CHECK to trip, got: %v", err)
 	}
 
 	// 还原腿：走正常写入路径 → 绿（护栏只在绕过时红，不误伤正路）。
