@@ -49,7 +49,11 @@ func TestEngineVersion_DerivationMatchesBuildInfo(t *testing.T) {
 	versionOverride = "ldflags-injected-abc123"
 	assert.Equal(t, "ldflags-injected-abc123", engineVersion(),
 		"versionOverride 必须压过构建信息：这是 CI / 发行构建钉「执行核」的唯一入口")
-	versionOverride = saved
+
+	// ②「没有注入」的场景必须真的清空注入值，而不是恢复成进程启动时的值：
+	// CI / make test 会带着 -X 注入运行本用例，恢复成 saved 会让下面的
+	// 「退回构建信息」分支永不执行（曾经因此在这里红过一次）。
+	versionOverride = ""
 
 	// ② 没有注入时，标签必须与构建信息**逐字段对应**，而不是随便一个常量。
 	switch {
@@ -92,8 +96,63 @@ func runSpecWithEngineVersion(t *testing.T, version string) string {
 	return hash
 }
 
-// TestEngineVersion_DrivesRunSpecHash：改 engine_version ⇒ run_spec_hash 变。
+// TestEngineVersion_RejectsDegenerateInGate：门禁判据「标签非退化」。
 //
+// CORE-V2-P1A-ENGINE-VERSION-STAMP 的核心缺口：CI 里两个 run 的
+// engine_version 相等曾经是平凡成立（都是 "devel"）。这里把「什么算退化」
+// 定成可机械调用的判据，供 CI 探针（tools/ci/versionstamp）与启动日志共用。
+// 注意：`-dirty` 不在退化集合里 —— 它指向一个真实 commit，只是工作树不干净；
+// 「标签等于实际 commit」由门禁的等值断言负责，两者不重复判。
+func TestEngineVersion_RejectsDegenerateInGate(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		version string
+		wantErr bool
+	}{
+		{"空串", "", true},
+		{"devel", "devel", true},
+		{"unknown", "unknown", true},
+		{"完整 commit", "510c89f3b71d7b7010e77caec0f1a4364b6703bf", false},
+		{"脏工作树标签", "510c89f-dirty", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateEngineVersionStamp(tc.version)
+			if tc.wantErr {
+				require.Error(t, err, "%q 是退化标签，门禁必须判红", tc.version)
+				return
+			}
+			require.NoError(t, err, "%q 可反查到构建，门禁不应误杀", tc.version)
+		})
+	}
+}
+
+// TestEngineVersionStamp_ReportsSource：标签必须能说出「从哪来」。
+//
+// 缺注入时启动日志要能点名缺的是哪个来源（versionOverride / vcs.revision /
+// 模块版本），否则「标签是 devel」这件事只能靠猜。
+func TestEngineVersionStamp_ReportsSource(t *testing.T) {
+	// 不并行：临时改包级 versionOverride（同 TestEngineVersion_DerivationMatchesBuildInfo）。
+	saved := versionOverride
+	t.Cleanup(func() { versionOverride = saved })
+
+	versionOverride = "injected-abc123"
+	v, src := EngineVersionStamp()
+	assert.Equal(t, "injected-abc123", v)
+	assert.Equal(t, EngineVersionSourceInjected, src, "注入优先时来源必须点名 versionOverride")
+
+	versionOverride = ""
+	v, src = EngineVersionStamp()
+	assert.Equal(t, engineVersion(), v, "来源探针与 engineVersion 必须是同一次派生，不许两套口径")
+	switch src {
+	case EngineVersionSourceVCS, EngineVersionSourceModule, EngineVersionSourceNone:
+	default:
+		t.Fatalf("来源 %q 不在已知集合里（vcs.revision / module / none）", src)
+	}
+}
+
 // 这条是「重放用例比较 engine_version」之所以有意义的前提：如果它不是身份的
 // 活输入，那么两次 run 的 engine_version 相等只是在比一个没人用的装饰字段。
 func TestEngineVersion_DrivesRunSpecHash(t *testing.T) {

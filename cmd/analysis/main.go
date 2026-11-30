@@ -83,6 +83,24 @@ func main() {
 	riskManager := ak.Wiring.RiskManager
 	executionTrader := ak.Wiring.ExecutionTrader
 
+	// CORE-V2-P1A-ENGINE-VERSION-STAMP：启动日志说清「这个进程的执行核标签」
+	// 与它从哪来。退化时点名「三个来源都缺」—— 只报一个 devel 会让人以为
+	// 数据没跑对，而真正的问题是构建没注入。
+	engineVersion, engineVersionSource := backtest.EngineVersionStamp()
+	if err := backtest.ValidateEngineVersionStamp(engineVersion); err != nil {
+		logger.Warn().
+			Str("engine_version", engineVersion).
+			Str("engine_version_source", engineVersionSource).
+			Msg("engine version stamp is degenerate — 留痕无法反查到构建；" +
+				"发行构建须注入 -X tellurion/pkg/backtest.versionOverride=<commit>，" +
+				"缺的来源：versionOverride / vcs.revision / 模块版本")
+	} else {
+		logger.Info().
+			Str("engine_version", engineVersion).
+			Str("engine_version_source", engineVersionSource).
+			Msg("engine version stamp resolved")
+	}
+
 	// CORE-LISTING-SEED-UNWIRED：上市/退市日历的生产接线（data 服务
 	// `GET /api/v1/stocks/listing-windows`，见 internal/listingseed）。
 	//

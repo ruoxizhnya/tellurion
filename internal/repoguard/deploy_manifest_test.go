@@ -24,7 +24,9 @@ import (
 )
 
 var (
-	buildOutPattern = regexp.MustCompile(`go build -o /app/([a-zA-Z0-9_-]+) \./cmd/([a-zA-Z0-9_/-]+)`)
+	// 允许 `go build` 与 `-o` 之间有其它 flag（如 ENGINE-VERSION-STAMP 注入的
+	// `-ldflags`）：判据关心的是「产物名 ↔ 源包目录」，不是命令行形状。
+	buildOutPattern = regexp.MustCompile(`go build[^\n]*? -o /app/([a-zA-Z0-9_-]+) \./cmd/([a-zA-Z0-9_/-]+)`)
 	copyPattern     = regexp.MustCompile(`COPY --from=builder /app/([a-zA-Z0-9_-]+) `)
 	composeCmd      = regexp.MustCompile(`command: \["/app/([a-zA-Z0-9_-]+)"`)
 )

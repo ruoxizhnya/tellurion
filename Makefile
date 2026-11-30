@@ -6,7 +6,10 @@
 .PHONY: all build push clean test lint agent-compat contracts-pin-check contracts-conformance help
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
-COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "local")
+# CORE-V2-P1A-ENGINE-VERSION-STAMP：COMMIT 用**完整** SHA。
+# 短 SHA 与 `git rev-parse HEAD` 不逐字相等，门禁「标签 == 实际 commit」就永远
+# 立不住；而且它被注入成 engine_version 进 run 身份，完整值才可反查。
+COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null || echo "local")
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 REGISTRY ?= ghcr.io/ruoxizhnya
 
@@ -159,7 +162,7 @@ help:
 	@echo ""
 	@echo "Variables:"
 	@echo "  VERSION      Image version tag (default: git describe or 'dev')"
-	@echo "  COMMIT       Git commit hash (default: short SHA)"
+	@echo "  COMMIT       Git commit hash (default: full SHA; 注入为 engine_version，须与实际 commit 逐字相等)"
 	@echo "  BUILD_TIME   Build timestamp (default: current UTC time)"
 	@echo "  REGISTRY     Container registry (default: ghcr.io/ruoxizhnya)"
 	@echo ""

@@ -24,9 +24,18 @@ COPY . .
 # 后两个此前只能裸跑）。
 # 历史教训：删目录时必须同步删 Dockerfile 的 build/COPY 行——编译期不检查，
 # 只有真 build 才炸，而 CI 不构建镜像就会一直静默。
-RUN CGO_ENABLED=0 GOOS=linux go build -o /app/analysis-service ./cmd/analysis && \
-    CGO_ENABLED=0 GOOS=linux go build -o /app/worker ./cmd/worker && \
-    CGO_ENABLED=0 GOOS=linux go build -o /app/dualrun ./cmd/dualrun
+# CORE-V2-P1A-ENGINE-VERSION-STAMP：把执行核标签钉到构建 commit。
+# 本地 / compose 构建不传该参数时留空（退回 devel 并在启动日志点名来源），
+# 发行构建（make build-analysis / CI 镜像腿）传 `--build-arg BUILD_COMMIT=$(git rev-parse HEAD)`。
+ARG BUILD_COMMIT=
+
+RUN LDFLAGS=""; \
+    if [ -n "${BUILD_COMMIT}" ] && [ "${BUILD_COMMIT}" != "none" ]; then \
+      LDFLAGS="-X tellurion/pkg/backtest.versionOverride=${BUILD_COMMIT}"; \
+    fi; \
+    CGO_ENABLED=0 GOOS=linux go build -ldflags "$LDFLAGS" -o /app/analysis-service ./cmd/analysis && \
+    CGO_ENABLED=0 GOOS=linux go build -ldflags "$LDFLAGS" -o /app/worker ./cmd/worker && \
+    CGO_ENABLED=0 GOOS=linux go build -ldflags "$LDFLAGS" -o /app/dualrun ./cmd/dualrun
 
 # Final stage
 FROM alpine:3.19

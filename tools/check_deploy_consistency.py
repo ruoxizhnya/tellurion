@@ -1030,6 +1030,47 @@ def check_dockerfile_build_targets(errors: list[str]) -> None:
 # compose 里还留着 postgres / redis 服务，就会变成两个进程抢同一个端口 ——
 # 表现为「有时连得上、有时连错库」，比干脆连不上更难查。
 
+def check_engine_version_stamp_wiring(errors: list[str]) -> None:
+    """CORE-V2-P1A-ENGINE-VERSION-STAMP：注入键必须处处同一份。
+
+    为什么需要静态守护：`-X tellurion/pkg/backtest.versionOverride=<commit>` 是
+    一条**字符串**约定，散在 Makefile / CI / 两个 Dockerfile 里；任何一处写错
+    包路径、少一个字符、或退回短 SHA，都不会让编译失败 —— 只会让运行时退回
+    devel，而「留痕能写」看起来一切正常。这里把「四处必须同键 + 必须是完整
+    commit」钉成一处。
+
+    动态半边（真注入 + 等值断言）在 CI 的 Engine version stamp 步与
+    tools/ci/versionstamp。
+    """
+    key = "tellurion/pkg/backtest.versionOverride"
+    targets = [
+        ROOT / "Makefile",
+        ROOT / ".github" / "workflows" / "ci.yml",
+        ROOT / "cmd" / "analysis" / "Dockerfile",
+        ROOT / "Dockerfile.service",
+    ]
+    for path in targets:
+        if not path.exists():
+            errors.append(f"ENGINE-VERSION-STAMP: 找不到 {path} —— 注入点缺一处就少一个守护对象")
+            continue
+        if key not in path.read_text(encoding="utf-8"):
+            errors.append(
+                f"{path.relative_to(ROOT)} 缺少 `-X {key}=...` 注入 —— "
+                f"该路径的 engine_version 会退回 devel，留痕无法反查构建")
+
+    # 发行镜像（cmd/analysis/Dockerfile）的注入值必须来自 BUILD_COMMIT；
+    # Makefile 必须传**完整** SHA，否则标签永远不等于 `git rev-parse HEAD`。
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    if "git rev-parse --short HEAD" in makefile:
+        errors.append(
+            "Makefile 的 COMMIT 用了短 SHA —— engine_version 与 `git rev-parse HEAD` "
+            "不逐字相等，门禁的等值断言会误红")
+    for rel in ("Makefile", "cmd/analysis/Dockerfile", "Dockerfile.service"):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        if "BUILD_COMMIT" not in text:
+            errors.append(f"{rel} 的注入值不是来自 BUILD_COMMIT —— 与其它注入点不是同一份口径")
+
+
 def check_infra_is_external(
     errors: list[str],
     compose_env: dict[str, dict[str, str]],
@@ -1307,6 +1348,9 @@ def main() -> int:
     check_compose_build_contexts(errors, notes, compose_text)
     check_dockerfile_build_targets(errors)
 
+    # 11) 执行核版本注入键必须处处同一份（CORE-V2-P1A-ENGINE-VERSION-STAMP）
+    check_engine_version_stamp_wiring(errors)
+
     # 输出
     for n in notes:
         print(f"· {n}")
@@ -1345,6 +1389,9 @@ def main() -> int:
     print("✓ compose 的 build 面都指向本仓真实 Dockerfile，且 Dockerfile 的 "
           "`go build ./cmd/xxx` 目标目录存在（CORE-CI-IMAGE-GATE 静态半边；"
           "动态半边 = CI image-build job 真跑 docker build）")
+    print("✓ engine_version 注入键（tellurion/pkg/backtest.versionOverride）在 "
+          "Makefile / ci.yml / 两个 Dockerfile 里是同一份，且 Makefile 传完整 SHA"
+          "（CORE-V2-P1A-ENGINE-VERSION-STAMP 静态半边）")
     return 0
 
 

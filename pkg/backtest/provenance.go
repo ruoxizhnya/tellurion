@@ -625,6 +625,47 @@ func (e *Engine) effectiveFeeRules() map[string]float64 {
 // 同包非并行用例，见 provenance_version_test.go）。
 var versionOverride string
 
+// 标签来源。缺注入时启动日志 / 门禁靠它点名「缺的是哪一条」，
+// 而不是只报一个 devel 让人猜（CORE-V2-P1A-ENGINE-VERSION-STAMP ③）。
+const (
+	EngineVersionSourceInjected = "versionOverride"
+	EngineVersionSourceVCS      = "vcs.revision"
+	EngineVersionSourceModule   = "module"
+	EngineVersionSourceNone     = "none"
+)
+
+// 退化标签：不是「某个构建」的标签，无法反查执行核。
+const (
+	engineVersionDevel   = "devel"
+	engineVersionUnknown = "unknown"
+)
+
+// ErrDegenerateEngineVersion 表示 engine_version 退化到无法反查构建。
+var ErrDegenerateEngineVersion = errors.New("engine_version 退化：标签不指向任何构建")
+
+// ValidateEngineVersionStamp 是「标签非退化」的门禁判据。
+//
+// 判据只认退化集合（空串 / devel / unknown）：`<commit>-dirty` 仍指向一个真实
+// commit（只是工作树不干净），「标签等于实际 commit」由门禁的等值断言负责，
+// 两件事不重复判。CI 探针（tools/ci/versionstamp -gate）与启动日志共用本函数。
+func ValidateEngineVersionStamp(version string) error {
+	switch strings.TrimSpace(version) {
+	case "", engineVersionDevel, engineVersionUnknown:
+		return fmt.Errorf("%w（得到 %q）", ErrDegenerateEngineVersion, version)
+	default:
+		return nil
+	}
+}
+
+// EngineVersionStamp 返回执行核版本标签与它的来源。
+//
+// 单独导出是为了让 `tools/ci/versionstamp` 能在 CI 里断言「标签 == 实际
+// commit」，并让启动日志说清标签从哪来；派生规则只有 engineVersionWithSource
+// 一处，避免工具与运行时各算一套。
+func EngineVersionStamp() (version, source string) {
+	return engineVersionWithSource()
+}
+
 // engineVersion 是「实际执行核」的版本标签（N6-5）。
 //
 // 优先级：构建期注入的 versionOverride → Go 构建信息里的 vcs.revision（带未
@@ -632,13 +673,19 @@ var versionOverride string
 // 共享同一个标签 —— 这是如实记录的已知边界（见 CORE-V2-P1A-ENGINE-VERSION-STAMP），
 // 所以重放用例不把它当成「已证明」的一维，而是显式打印覆盖状态。
 func engineVersion() string {
+	v, _ := engineVersionWithSource()
+	return v
+}
+
+// engineVersionWithSource 是派生规则的唯一实现（值 + 来源）。
+func engineVersionWithSource() (version, source string) {
 	if versionOverride != "" {
-		return versionOverride
+		return versionOverride, EngineVersionSourceInjected
 	}
 
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
-		return "unknown"
+		return engineVersionUnknown, EngineVersionSourceNone
 	}
 
 	var rev string
@@ -653,12 +700,12 @@ func engineVersion() string {
 	}
 	if rev != "" {
 		if dirty {
-			return rev + "-dirty"
+			return rev + "-dirty", EngineVersionSourceVCS
 		}
-		return rev
+		return rev, EngineVersionSourceVCS
 	}
 	if v := info.Main.Version; v != "" && v != "(devel)" {
-		return v
+		return v, EngineVersionSourceModule
 	}
-	return "devel"
+	return engineVersionDevel, EngineVersionSourceNone
 }

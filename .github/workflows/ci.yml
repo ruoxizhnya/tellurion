@@ -178,6 +178,25 @@ jobs:
           TUSHARE_TOKEN: ""
           TEST_DATABASE_DSN: postgres://postgres:postgres@127.0.0.1:5432/tellurion?sslmode=disable
 
+      # CORE-V2-P1A-ENGINE-VERSION-STAMP：把「留痕里的 engine_version 能反查到
+      # 确实跑起来的那个构建」变成可机械判定的断言。
+      #
+      # 上面一步只能证「同一二进制内两次 run 的标签相等」；这一步证「标签逐字
+      # 等于 `git rev-parse HEAD`」—— 注入失效 / 链接器没收到 -X 时这里红。
+      # 负向对照（故意给一个错期望）必须非零退出：否则「断言永远通过」也是一种
+      # 假绿，和没有门禁一样。探针与运行时共用 backtest.EngineVersionStamp()。
+      - name: Engine version stamp
+        run: |
+          set -eu
+          rev="$(git rev-parse HEAD)"
+          go run -ldflags "-X tellurion/pkg/backtest.versionOverride=$rev" \
+            ./tools/ci/versionstamp -gate -expect="$rev"
+          if go run -ldflags "-X tellurion/pkg/backtest.versionOverride=$rev" \
+            ./tools/ci/versionstamp -gate -expect="0000000000000000000000000000000000000000"; then
+            echo "engine version stamp: 错期望竟然通过 —— 断言失效" >&2
+            exit 1
+          fi
+
       # CORE-INTEGRATION-TAG-CI（2026-11-13）：`//go:build integration` 的用例
       # 此前**零执行** —— 默认 `go test ./...` 不带 tag，本 workflow 也不带，于是
       # 它们既不在绿里也不在红里。本步与上面的 DB 腿共用同一 postgres service 与
@@ -286,8 +305,15 @@ jobs:
       # 一次构建覆盖 Dockerfile.service 里全部三个二进制
       # （analysis-service / worker / dualrun）—— 任一条构建行指向已删目录
       # 都会在这一步炸，而不是等某天有人手动 docker build。
+      #
+      # ENGINE-VERSION-STAMP：带上构建 commit，证明「发行镜像那一路」的
+      # `-X tellurion/pkg/backtest.versionOverride` 注入在真构建里也能过
+      # （不带它只证明不再有代码路径依赖注入值）。
       - name: Build Dockerfile.service
-        run: docker build --pull -f Dockerfile.service -t tellurion-core:ci .
+        run: |
+          docker build --pull -f Dockerfile.service \
+            --build-arg BUILD_COMMIT="$(git rev-parse HEAD)" \
+            -t tellurion-core:ci .
 
   # frontend job 已随前端拆仓移除（2026-10-09，web/ → tellurion-ui）。
   # 前端 lint / typecheck / test 的 CI 现在由 tellurion-ui 仓自己的
