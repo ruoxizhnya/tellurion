@@ -105,3 +105,64 @@ func (a MetricAuthority) Labels() map[string]string {
 		"metric_caliber_id": a.CaliberID,
 	}
 }
+
+// ── V-44.P3（E-V44-1 的事件引擎腿）：产物地位与同一 run 的单引擎约束 ──
+//
+// ADR-044 D1 的原文是「旧日频引擎产物只能标 reference/screening，不得进
+// run_provenance 权威字段」。这句话若只写在文档里，就没人拦得住「把非权威引擎
+// 的产物写进权威字段」——K3 切换前后各写一遍标注逻辑，很快就会出现两套口径。
+// 这里把它收成两个可判定的函数：`Class` 决定产物地位，`ValidateRunMetrics`
+// 拒绝同一 run 混用两个引擎的指标。
+
+// ArtifactClass 是产物在出数体系里的地位。
+type ArtifactClass string
+
+const (
+	// ArtifactAuthoritative 表示这条产物是该阶段唯一权威引擎算的，可进 V1 证据。
+	ArtifactAuthoritative ArtifactClass = "authoritative"
+	// ArtifactReference 表示这条产物只能作对照/参考，不得进 run_provenance 权威字段、
+	// 不得作为 V1 证据。
+	ArtifactReference ArtifactClass = "reference"
+)
+
+// Class 返回该出数声明在给定阶段应挂的产物地位。
+//
+// 地位**由阶段推导**，不由调用方自报：自报就会出现「事件内核在 K3 前声称自己
+// 权威」的产物。非权威引擎即使声明了双跑，产物也一律是 reference。
+func (a MetricAuthority) Class(phase AuthorityPhase) (ArtifactClass, error) {
+	if err := a.Validate(phase); err != nil {
+		return "", err
+	}
+	if phase.IsAuthoritative(a.Engine) {
+		return ArtifactAuthoritative, nil
+	}
+	return ArtifactReference, nil
+}
+
+// ValidateRunMetrics 校验一次 run 的全部指标声明，并返回该 run 的引擎。
+//
+// 三条拒绝理由（ADR-044 D4/D6）：
+//   - 一条都没有：没有指标声明的 run 无法回答「这些数是谁算的」；
+//   - 任一条声明自身非法（非权威未双跑 / 缺口径 / 未知引擎）；
+//   - 出现两个不同引擎：同一 run 混用两引擎指标，等于两套权威并行。
+func ValidateRunMetrics(phase AuthorityPhase, items []MetricAuthority) (EngineStamp, error) {
+	if len(items) == 0 {
+		return "", fmt.Errorf("backtest: 一次 run 至少需要一条指标声明（否则无法回答「这组数是哪个引擎算的」）")
+	}
+	var engine EngineStamp
+	for i, item := range items {
+		if err := item.Validate(phase); err != nil {
+			return "", fmt.Errorf("backtest: 第 %d 条指标声明非法: %w", i, err)
+		}
+		if engine == "" {
+			engine = item.Engine
+			continue
+		}
+		if item.Engine != engine {
+			return "", fmt.Errorf(
+				"backtest: 同一 run 不得混用两个引擎的指标（%q 与 %q）—— 混算后无法判断任一条指标出自哪个引擎，两套权威并行正是 ADR-044 D6 禁止的形态",
+				engine, item.Engine)
+		}
+	}
+	return engine, nil
+}

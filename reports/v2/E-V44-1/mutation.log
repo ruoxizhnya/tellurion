@@ -1,0 +1,64 @@
+# E-V44-1 破坏验证（e2e/v2 · TestK3Authority + TestFirewallChain）
+
+隔离方式：`git worktree add --detach` 的临时副本（`%TEMP%\w2mut`），改坏 / 复跑 /
+还原全部在副本内完成，共享工作树只留终态。两次实验各留四要素。
+
+## 实验 A：把「同一 run 不得混用两引擎指标」的检查跳过 ⇒ TestK3Authority 必红
+
+改坏点：`pkg/backtest/metric_authority.go` 的 `ValidateRunMetrics` 里
+`if item.Engine != engine {` → `if false {`（混用检查被短路）。
+
+```
+$ go test ./e2e/v2 -run TestK3Authority -count=1
+--- FAIL: TestK3Authority
+--- FAIL: TestK3Authority/同一_run_不得混用两引擎指标
+        Error: An error is expected but got nil.
+exit code : 1
+```
+
+- sha256（改坏前） = 75C13F7C82A3BB36C03019BCDDF4A057FEA56DF88FFF942275B8D4DB29108FD9
+- sha256（改坏后） = 3A73BA83022413259FA412E3C16539ED54893506EF720A5795561721F3CBCFCE
+- sha256（还原后） = 75C13F7C82A3BB36C03019BCDDF4A057FEA56DF88FFF942275B8D4DB29108FD9
+
+还原方式：从共享工作树的同名文件整份覆盖回副本；还原前后 SHA256 相同，逐字节一致。
+
+```
+$ go test ./e2e/v2 -run TestK3Authority -count=1
+ok  	tellurion/e2e/v2
+exit code : 0
+```
+
+## 实验 B：把未知 ADT 当「无约束」⇒ TestFirewallChain 必红
+
+改坏点：`pkg/risk/clipper.go` 的 ADT 守卫
+`if !positive(req.ADT) || !finite(req.ADT) { return ...拒绝 }`
+→ 改成 `req.ADT = req.Equity`（未知流动性被当成充分流动性）。
+
+```
+$ go test ./e2e/v2 -run TestFirewallChain -count=1
+--- FAIL: TestFirewallChain
+--- FAIL: TestFirewallChain/闸门二_·_流动性：ADT_未知必拒，不当成「无约束」
+        Error: Should be false
+exit code : 1
+```
+
+- sha256（改坏前） = AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752
+- sha256（改坏后） = D6F1C811AD888F98671A9779544303FAD85A65091EAA17875511A5A243ECDC2F
+- sha256（还原后） = AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752
+
+还原后逐字节一致（同一份文件整份覆盖），复绿：
+
+```
+$ go test ./e2e/v2 -run TestFirewallChain -count=1
+ok  	tellurion/e2e/v2
+exit code : 0
+```
+
+## 为什么是这两个改坏点
+
+- 实验 A 打的是「两套权威并行」的判定本身：它是 ADR-044 D6 的唯一防线，跳过它
+  等于允许一次 run 混算两个引擎的指标（而那组数将无法归因到任何引擎）。
+- 实验 B 打的是与 V-34 / V-22（`Sigma==0`）同源的那条不变量：**未知不等于无约束**。
+  把未知 ADT 当成充分流动性，会让大单在真实盘口上系统性低估冲击成本。
+
+两条都不是「让断言变绿」的改法，而是把判据要挡的那个错误真的做出来一次。
