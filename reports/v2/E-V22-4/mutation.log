@@ -1,0 +1,42 @@
+# E-V22-4 破坏验证日志（I-V22.P3：费用口径对账 + 版本化）
+
+依据：设计 §3 E-V22-4 行（判据 `go test ./pkg/execution -run TestFees -v`，
+失败条件「费用为负 / 口径错」）与 §0 判据纪律（每条判据留 mutation.log）。
+
+判据测试：`TestFees`（`go test ./pkg/execution -run TestFees -v`）。
+
+## 基线
+
+```
+$ go test ./pkg/execution -run TestFees -count=1        → exit 0
+```
+
+## 破坏 1：佣金返回负值（费用为负）
+
+文件：`pkg/execution/cost.go`
+原始 SHA256：`4D6B1332947501A4D2D67C9E109D5F14E3445AF5E3BAC67C35814ED4BB18900D`
+
+改坏点：`Commission` 末尾 `return commission` 改成 `return -commission`
+（= 费用为负，口径彻底错）。
+
+```
+$ go test ./pkg/execution -run TestFees -count=1        → exit 1
+```
+
+失败举证：
+
+```
+    fees_test.go:55: "-5" is not greater than or equal to "0"
+        Messages: 费用不得为负
+    fees_test.go:39: "-300" is not greater than or equal to "0"
+        Messages: 费用不得为负（notional=1e+06）
+FAIL
+```
+
+还原：逐字节回滚 `cost.go`
+还原后 SHA256：`4D6B1332947501A4D2D67C9E109D5F14E3445AF5E3BAC67C35814ED4BB18900D`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/execution -run TestFees -count=1        → exit 0
+```

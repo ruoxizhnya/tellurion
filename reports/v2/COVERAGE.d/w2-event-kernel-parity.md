@@ -20,3 +20,5 @@ E-V22-3 冲击校准、E-V22-5 差异归因表）依赖 W3 的账本（`I-V17.P1
   `pkg/backtest` 委托；入口 `TestRuleSet`，破坏验证留痕）
 - `E-V22-2` — T+1 交收不变量（`pkg/settlement` 入口 `TestT1` + `pkg/backtest/tracker`
   事件序 `TestT1`，复用不重建，破坏验证留痕）
+- `E-V22-4` — 费用口径对账 + 版本化（`pkg/execution` 入口 `TestFees` +
+  `FeeCaliberID` 口径版本，破坏验证留痕）
