@@ -32,6 +32,7 @@ import (
 
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
 	"github.com/ruoxizhnya/tellurion-contracts/fees"
+	"github.com/ruoxizhnya/tellurion-contracts/run"
 	"tellurion/pkg/domain"
 	"tellurion/pkg/persistence"
 	"tellurion/pkg/risk"
@@ -171,6 +172,17 @@ type StrategyAssetIdentity struct {
 	StrategyID   string
 	VersionHash  string
 	ArtifactHash string
+
+	// Manifest 是过闸时解析到的策略声明（V-29.P4）。
+	//
+	// nil = 该策略没有声明（V-29 之前的存量请求 / 内置策略）：此时
+	// run_spec_hash **不写声明帧**，历史 hash 逐字节不变（ADR-047 D2）。
+	// 非 nil 时由 recordRunProvenance 现算指纹再入编码 —— 这里存声明而不是
+	// 存指纹，是为了让「指纹怎么算」只有 `strategy.ManifestHash` 一处实现。
+	//
+	// 用指针不是为了可空：`StrategyAssetIdentity` 是 ctx 里传的值，
+	// 保持可比较（`==`）是既有测试与调用方的隐含契约，而声明里的切片不可比较。
+	Manifest *run.StrategyManifest
 }
 
 type strategyAssetIdentityKey struct{}
@@ -340,11 +352,22 @@ func (e *Engine) buildRunProvenance(
 	artifactHash := ""
 	versionHash := lookupStrategyGitHash(params.StrategyName)
 	refInput := contracts.StrategyRef{ID: params.StrategyName}.String()
+	manifestHash := ""
 	if identity != nil {
 		artifactHash = identity.ArtifactHash
 		versionHash = identity.VersionHash
 		if identity.RefInput != "" {
 			refInput = identity.RefInput
+		}
+		// V-29.P4：声明指纹只在**声明存在**时入编码。nil 声明 = 无声明 ⇒
+		// manifestHash 保持空串，RunSpecInput.Hash 不写帧，历史 hash 不变。
+		if identity.Manifest != nil {
+			h, err := strategy.ManifestHash(*identity.Manifest)
+			if err != nil {
+				// 声明自相矛盾却要跑 = 拿一份无法复现的身份出结果，直接终止。
+				return nil, fmt.Errorf("run provenance: strategy manifest: %w", err)
+			}
+			manifestHash = h
 		}
 	}
 
@@ -359,6 +382,8 @@ func (e *Engine) buildRunProvenance(
 		StrategyArtifactHash:    artifactHash,
 		StrategyVersionHash:     versionHash,
 		StrategyParamsEffective: effParams,
+		// V-29.P4：空 = 无声明 ⇒ 不写帧（历史口径不变）；非空 = 声明指纹。
+		StrategyManifestHash: manifestHash,
 
 		// QT-23：RunSpec 的票池同样记 **RunUniverse**（索引来源）。原始请求
 		// 列表的「从哪来」由 IndexCode 保留；记录语义票池才能保证

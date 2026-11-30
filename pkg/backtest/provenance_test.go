@@ -205,6 +205,8 @@ type provenanceScenario struct {
 	anchors    AdjustmentAnchorStore
 	writer     RunProvenanceWriter
 	engineOpts []EngineOption
+	// identity 是注入 ctx 的资产坐标（V-29.P4 用；nil = 不过闸的内置策略路径）。
+	identity *StrategyAssetIdentity
 }
 
 func provenanceBaseline() provenanceScenario {
@@ -258,7 +260,12 @@ func (sc provenanceScenario) run(t *testing.T, runID string) (storage.RunProvena
 	require.NoError(t, err)
 	applyOptions(eng, opts)
 
-	resp, err := eng.RunBacktest(context.Background(), BacktestRequest{
+	ctx := context.Background()
+	if sc.identity != nil {
+		ctx = WithStrategyAssetIdentity(ctx, *sc.identity)
+	}
+
+	resp, err := eng.RunBacktest(ctx, BacktestRequest{
 		Strategy:       qt63ProbeName,
 		StockPool:      sc.pool,
 		StartDate:      provenanceTestStart.Format("2006-01-02"),
