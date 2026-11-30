@@ -221,4 +221,37 @@ func TestDefinitionDrivenFailsClosed(t *testing.T) {
 			t.Errorf("触发配额 %q，want nodes", limitErr.Limit)
 		}
 	})
+
+	t.Run("边界与 nil", func(t *testing.T) {
+		// 配额配置本身非法（负数）必须在解析前拒绝。
+		if _, err := Compile("close", Limits{MaxNodes: -1}); err == nil {
+			t.Error("负数配额未被 Compile 拒绝")
+		}
+		// 重复字段声明是装配错误。
+		if _, err := CompileDefinition(Definition{
+			Formula:     "close",
+			InputFields: []string{"close", "close"},
+		}, Limits{}); err == nil {
+			t.Error("重复字段声明未被拒绝")
+		}
+		// 无 validity 的定义：Hash 走空 validity 分支，仍必须非空。
+		noValidity, err := CompileDefinition(Definition{
+			Formula:     "close",
+			InputFields: []string{"close"},
+		}, Limits{})
+		if err != nil {
+			t.Fatalf("无 validity 定义编译失败：%v", err)
+		}
+		if noValidity.Hash() == "" {
+			t.Error("无 validity 的编译产物哈希为空")
+		}
+		var nilCompiled *CompiledDefinition
+		if got := nilCompiled.Hash(); got != "" {
+			t.Errorf("nil CompiledDefinition 哈希应为空，got %q", got)
+		}
+		var nilExpr *Expression
+		if got := nilExpr.InputFields(); got != nil {
+			t.Errorf("nil 表达式的 InputFields 应为 nil，got %v", got)
+		}
+	})
 }
