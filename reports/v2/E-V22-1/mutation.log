@@ -1,0 +1,49 @@
+# E-V22-1 破坏验证日志（I-V22.P1：交易规则集唯一实现 + tick 取整显式化）
+
+依据：设计 §3 的 E-V22-1 行（判据 `go test ./pkg/backtest -run TestRuleSet -v`，
+失败条件「任一规则不一致」）与 §0 判据纪律（每条判据留 mutation.log）。
+
+判据测试：
+- 入口 `TestRuleSet`（`go test ./pkg/backtest -run TestRuleSet -v`，设计 §3 钉定）
+- 叶子实现 `TestResolvePriceLimit_Boards`（`go test ./pkg/tradingrule -run TestResolvePriceLimit_Boards -v`）
+
+## 基线
+
+```
+$ go test ./pkg/backtest -run TestRuleSet -count=1        → exit 0
+$ go test ./pkg/tradingrule -run TestResolvePriceLimit_Boards -count=1  → exit 0
+```
+
+## 破坏 1：创业板/科创板 ST 不再保持板别档位
+
+文件：`pkg/tradingrule/ruleset.go`
+原始 SHA256：`5AEA142CA36EC7174F722939C14030914028B5CE9E3618BA64DDD746E629FED8`
+
+改坏点：`ResolvePriceLimit` 的 ST 分支把
+`case marketdata.BoardChiNext, marketdata.BoardSTAR: return boardLimit`
+改成 `return STLimitAfterChange`（= 创业板/科创板 ST 被错误压到主板 10%，
+丢失板别 20%）。
+
+```
+$ go test ./pkg/tradingrule -run TestResolvePriceLimit_Boards -count=1      → exit 1
+$ go test ./pkg/backtest -run TestRuleSet -count=1                          → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestResolvePriceLimit_Boards (0.00s)
+    Messages:    chinext ST keeps board
+--- FAIL: TestRuleSet (0.00s)
+    Messages:    创业板ST保持板别（300750.SZ）
+FAIL
+```
+
+还原：逐字节回滚 `ruleset.go`
+还原后 SHA256：`5AEA142CA36EC7174F722939C14030914028B5CE9E3618BA64DDD746E629FED8`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/tradingrule -run TestResolvePriceLimit_Boards -count=1      → exit 0
+$ go test ./pkg/backtest -run TestRuleSet -count=1                          → exit 0
+```
