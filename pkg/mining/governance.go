@@ -1,6 +1,9 @@
 package mining
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 )
@@ -26,6 +29,10 @@ type OverfitInput struct {
 	NumTrials int
 	// FailedTrials 是其中失败多少次（失败率本身是信号）。
 	FailedTrials int
+	// Alpha 是校正后显著性水平；0 表示用 DefaultAlpha。
+	//
+	// 由预注册规则传入（I-V11.P2）：门槛必须在看到结果前定下并在本轮锁定。
+	Alpha float64
 }
 
 // OverfitResult 是过拟合检测的输出。
@@ -59,6 +66,10 @@ func DetectOverfit(in OverfitInput) OverfitResult {
 		}
 	}
 
+	alpha := in.Alpha
+	if alpha <= 0 {
+		alpha = DefaultAlpha
+	}
 	z := math.Abs(in.IC) * math.Sqrt(float64(in.NumPeriods))
 	rawP := 2 * (1 - normalCDF(z))
 	if rawP < 0 {
@@ -72,13 +83,13 @@ func DetectOverfit(in OverfitInput) OverfitResult {
 	res := OverfitResult{
 		RawPValue:      rawP,
 		AdjustedPValue: adjP,
-		Significant:    adjP < DefaultAlpha,
-		Overfit:        adjP >= DefaultAlpha,
+		Significant:    adjP < alpha,
+		Overfit:        adjP >= alpha,
 	}
 	if res.Overfit {
 		res.Reasons = append(res.Reasons, fmt.Sprintf(
-			"试了 %d 次之后 IC=%.4f 已不显著：校正后 p=%.4f ≥ %.2f（单次 p=%.4f）——这个 IC 的大头可能来自选择偏差，不是因子本身",
-			in.NumTrials, in.IC, adjP, DefaultAlpha, rawP))
+			"试了 %d 次之后 IC=%.4f 已不显著：校正后 p=%.4f ≥ %.4f（单次 p=%.4f）——这个 IC 的大头可能来自选择偏差，不是因子本身",
+			in.NumTrials, in.IC, adjP, alpha, rawP))
 	}
 	if in.FailedTrials > 0 && float64(in.FailedTrials)/float64(in.NumTrials) > 0.5 {
 		res.Reasons = append(res.Reasons, fmt.Sprintf(
@@ -139,8 +150,68 @@ func ValidateOutOfSample(in OOSInput) OOSResult {
 	return res
 }
 
+// ─── 预注册规则版本锁定（I-V11.P2 / ADR-045 D7） ─────────────────────────
+//
+// 治理判据（显著性水平、样本外保留比）必须在**看到结果之前**定下来，并且
+// 在一轮海选里锁死：跑完再把阈值调松，等于用结果反推门槛——那样「通过」
+// 什么都不证明。故规则以内容指纹（Hash）登记，运行开始即锁定，运行后改
+// 规则一律拒绝。
+
+// ErrRulesLocked：本轮海选的判定规则已锁定，运行结束后不得再改。
+var ErrRulesLocked = errors.New("mining: governance rules are locked for this run")
+
+// GovernanceRules 是一轮海选的判定规则（可调参数的那部分）。
+type GovernanceRules struct {
+	// Alpha 是多重检验校正后的显著性水平（默认 DefaultAlpha）。
+	Alpha float64 `json:"alpha"`
+	// MinRetention 是样本外 IC 幅度保留比的下限（默认 DefaultMinRetention）。
+	MinRetention float64 `json:"min_retention"`
+}
+
+// DefaultGovernanceRules 是出厂规则（与 DefaultAlpha / DefaultMinRetention 同值）。
+func DefaultGovernanceRules() GovernanceRules {
+	return GovernanceRules{Alpha: DefaultAlpha, MinRetention: DefaultMinRetention}
+}
+
+// Validate 校验规则落在可解释范围内（fail-closed：越界不是「更严格」，是没意义）。
+func (r GovernanceRules) Validate() error {
+	if !(r.Alpha > 0 && r.Alpha < 1) {
+		return fmt.Errorf("governance rules: alpha=%v out of (0,1)", r.Alpha)
+	}
+	if !(r.MinRetention > 0 && r.MinRetention <= 1) {
+		return fmt.Errorf("governance rules: min_retention=%v out of (0,1]", r.MinRetention)
+	}
+	return nil
+}
+
+// Hash 返回规则的版本指纹（由内容派生；改任一位即变）。
+func (r GovernanceRules) Hash() string {
+	canonical := fmt.Sprintf("mining-governance-rules\x00alpha=%.10f\x00min_retention=%.10f", r.Alpha, r.MinRetention)
+	sum := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(sum[:])
+}
+
+// PreRegisterRules 在运行前登记本轮判定规则。运行开始后再调 → ErrRulesLocked。
+//
+// 规则先于结果登记是这条接口的**全部**意义：一件事先声明门槛的流程，「没
+// 过」才有信息量。
+func (p *Pipeline) PreRegisterRules(r GovernanceRules) error {
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	if p.rulesLocked {
+		return fmt.Errorf("%w: hash=%s，本轮不接受新规则（%s）", ErrRulesLocked, p.rulesHash, r.Hash())
+	}
+	p.rules, p.rulesHash = r, r.Hash()
+	return nil
+}
+
+// Rules 返回本轮实际使用的规则与指纹（未预注册时是出厂默认）。
+func (p *Pipeline) Rules() (GovernanceRules, string) { return p.rules, p.rulesHash }
+
 // normalCDF 是标准正态分布的累积分布函数：Φ(x) = ½(1 + erf(x/√2))。
 // 与 pkg/ai/validation 的算法一致（同一把尺子）。
 func normalCDF(x float64) float64 {
 	return 0.5 * (1 + math.Erf(x/math.Sqrt2))
 }
+

@@ -124,6 +124,10 @@ func (s *Sandbox) Validate(c Candidate, snap *Snapshot) (*Attestation, error) {
 	if snap == nil {
 		return nil, fmt.Errorf("%w: no snapshot loaded (evaluation reads only the preloaded snapshot)", ErrSandboxRejected)
 	}
+	// 空快照（一个 symbol 都没有）是装载错误，不是候选的数据缺口：先拒收。
+	if len(snap.symbols()) < minSampleSymbols {
+		return nil, fmt.Errorf("%w: snapshot has no symbols to evaluate on (%s)", ErrSandboxRejected, snap.describe())
+	}
 	// 数据缺口先于求值判定：缺列时公式恒 NaN，继续跑只会得到「被测过且不行」
 	// 的假象。缺列 ≠ 淘汰，单独用 ErrUnevaluable 报出去。
 	if missing := snap.MissingFields(def.InputFields); len(missing) > 0 {
@@ -131,9 +135,6 @@ func (s *Sandbox) Validate(c Candidate, snap *Snapshot) (*Attestation, error) {
 	}
 	if def.Lookback > s.maxEvalBars {
 		return nil, fmt.Errorf("%w: lookback %d exceeds sandbox limit %d", ErrSandboxRejected, def.Lookback, s.maxEvalBars)
-	}
-	if len(snap.symbols()) < minSampleSymbols {
-		return nil, fmt.Errorf("%w: snapshot has no symbols to evaluate on (%s)", ErrSandboxRejected, snap.describe())
 	}
 	if err := evalBounded(parsed, def, snap); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSandboxRejected, err)

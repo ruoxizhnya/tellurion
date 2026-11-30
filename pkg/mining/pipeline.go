@@ -144,11 +144,16 @@ type Pipeline struct {
 	// snapshot 是预加载数据，流水线全程只读它（防偷看）。
 	snapshot  *Snapshot
 	registrar string
-	now       func() time.Time
+	// rules 是本轮判定规则（预注册后锁定，I-V11.P2）。
+	rules       GovernanceRules
+	rulesHash   string
+	rulesLocked bool
+	now         func() time.Time
 }
 
 // NewPipeline 装配流水线。registrar 是有权登记的人（D4 四样之一，非空）。
 func NewPipeline(proposer Proposer, evaluator Evaluator, snap *Snapshot, book *RegistrationBook, registrar string) *Pipeline {
+	rules := DefaultGovernanceRules()
 	return &Pipeline{
 		sandbox:   NewSandbox(),
 		book:      book,
@@ -156,6 +161,8 @@ func NewPipeline(proposer Proposer, evaluator Evaluator, snap *Snapshot, book *R
 		evaluator: evaluator,
 		snapshot:  snap,
 		registrar: registrar,
+		rules:     rules,
+		rulesHash: rules.Hash(),
 		now:       time.Now,
 	}
 }
@@ -177,6 +184,8 @@ func (p *Pipeline) Run(ctx context.Context) ([]Record, error) {
 	if strings.TrimSpace(p.registrar) == "" {
 		return nil, fmt.Errorf("mining: registrar is required (four-required: registrar)")
 	}
+	// 规则在开跑这一刻锁定：本轮用哪套门槛，跑完不能再改（I-V11.P2）。
+	p.rulesLocked = true
 	cands, err := p.proposer.Propose(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("mining: proposer failed: %w", err)
@@ -227,8 +236,13 @@ func (p *Pipeline) runOne(ctx context.Context, c Candidate) Record {
 		NumPeriods:   m.NumPeriods,
 		NumTrials:    c.Provenance.NumTrials,
 		FailedTrials: c.Provenance.FailedTrials,
+		Alpha:        p.rules.Alpha,
 	})
-	rec.OOS = ValidateOutOfSample(OOSInput{InSampleIC: m.InSampleIC, OutSampleIC: m.OutSampleIC})
+	rec.OOS = ValidateOutOfSample(OOSInput{
+		InSampleIC:   m.InSampleIC,
+		OutSampleIC:  m.OutSampleIC,
+		MinRetention: p.rules.MinRetention,
+	})
 	if rec.Overfit.Overfit {
 		rec.RejectReason = "governance: " + strings.Join(rec.Overfit.Reasons, "; ")
 		return rec
