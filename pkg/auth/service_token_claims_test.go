@@ -35,3 +35,29 @@ func TestServiceTokenClaims_AreTheOnesTheDeploymentReliesOn(t *testing.T) {
 	assert.Equal(t, kitauth.KindAccess, claims.Kind, "服务 token 只有 access 半边，没有 refresh")
 	assert.Equal(t, "tellurion", claims.Issuer)
 }
+
+// TestServiceTokenCapabilitiesSurviveCoreParse 钉住 V-02.P1 的 kit→core 接线：
+// kit 签发的 `capabilities` claim 必须被**本仓的** `Parse` 解出来。
+//
+// 为什么这条必须有：能力闸（`cmd/analysis/route_capability.go`）判断越权时
+// 读的是本仓 `Claims.Capabilities`。若本仓 Claims 少了该字段，encoding/json 会
+// 静默丢弃 claim，闸门看到「未携带」就把服务调用当真人放行 —— 越权检查变成
+// 装饰品，而且没有任何报错能提示这件事。
+func TestServiceTokenCapabilitiesSurviveCoreParse(t *testing.T) {
+	const secret = "qt77-capability-wiring-secret-not-used-in-deployments"
+	kitSvc := kitauth.NewTokenService(kitauth.Config{
+		JWTSecret: []byte(secret),
+		Issuer:    "tellurion",
+	})
+	token, err := kitSvc.IssueServiceTokenWithCapabilities(
+		"service:analysis", kitauth.ServiceRole, 30*24*time.Hour,
+		[]kitauth.Capability{kitauth.CapRunRead, kitauth.CapRunExecute},
+	)
+	require.NoError(t, err)
+
+	coreSvc := NewService(nil, Config{JWTSecret: []byte(secret)})
+	claims, err := coreSvc.Parse(token)
+	require.NoError(t, err, "core 侧必须能解析 kit 签发的能力令牌")
+	assert.Equal(t, []string{string(kitauth.CapRunRead), string(kitauth.CapRunExecute)}, claims.Capabilities,
+		"capabilities claim 在 core Parse 后必须原样保留（丢了就等于越权闸失效）")
+}

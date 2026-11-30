@@ -15,6 +15,12 @@ type Claims struct {
 	Username string `json:"username"`
 	Role     string `json:"role"`
 	Kind     string `json:"kind"` // "access" | "refresh"
+	// Capabilities 是服务令牌的能力声明（V-02.P1）。
+	//
+	// 只有 `role=service` 的令牌用它；真人不携带。字段必须**解析进来**，否则
+	// kit 签发的 claim 会在本仓被静默丢弃 —— 能力闸看到「没有声明」就会
+	// 把服务调用当真人放行，越权检查形同不存在。
+	Capabilities []string `json:"capabilities,omitempty"`
 	jwt.RegisteredClaims
 }
 
