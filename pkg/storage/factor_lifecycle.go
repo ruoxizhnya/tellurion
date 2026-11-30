@@ -90,6 +90,21 @@ var FactorPromotionEvidenceSchemaDDL = []string{
 	END $$`,
 }
 
+// FactorRunHashSchemaDDL 是 Migration 072：挖掘留痕的运行指纹（I-V11.P6）。
+//
+// 淘汰理由必须挂在一个具体轮次上（规则版本 + 快照身份 + 候选集合）：同一条
+// 「样本外不达标」，不同规则、不同数据下的含义并不相同。历史行允许为空
+// （COALESCE 读回空串），新行由流水线始终写入。
+var FactorRunHashSchemaDDL = []string{
+	`DO $$
+	BEGIN
+		ALTER TABLE factor_mining_records ADD COLUMN IF NOT EXISTS run_hash CHAR(64) NOT NULL DEFAULT '';
+		ALTER TABLE factor_mining_records DROP CONSTRAINT IF EXISTS factor_mining_records_run_hash_full;
+		ALTER TABLE factor_mining_records ADD CONSTRAINT factor_mining_records_run_hash_full
+			CHECK (run_hash = '' OR run_hash ~ '^[0-9a-f]{64}$');
+	END $$`,
+}
+
 // TransitionFactorRegistration 持久化一次生命周期迁移。
 //
 // 语义与进程内 `RegistrationBook.Transition` 逐条对齐（拒绝同三类：目标态

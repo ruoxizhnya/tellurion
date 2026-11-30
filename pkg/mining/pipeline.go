@@ -2,8 +2,11 @@ package mining
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -83,6 +86,9 @@ type Record struct {
 	OOS          OOSResult
 	Admitted     bool
 	RejectReason string
+	// RunHash 是本轮海选的指纹（规则 + 快照身份 + 候选集合，I-V11.P6）。
+	// 淘汰理由与它绑在一起才能回答「哪一轮、按什么规则、在哪份数据上淘汰的」。
+	RunHash string
 	// Unevaluable 置位表示「快照缺列、测不了」：既不进库，也不计淘汰。
 	Unevaluable bool
 	// MissingFields 是快照缺的列（Unevaluable 时非空，供补齐数据后重跑）。
@@ -121,6 +127,7 @@ func (r Record) Evidence() (domain.FactorMiningRecord, bool) {
 		FailedTrials: r.Candidate.Provenance.FailedTrials,
 		Admitted:     r.Admitted,
 		RejectReason: r.RejectReason,
+		RunHash:      r.RunHash,
 		OverfitRawP:  r.Overfit.RawPValue,
 		OverfitAdjP:  r.Overfit.AdjustedPValue,
 		OverfitFlag:  r.Overfit.Overfit,
@@ -194,7 +201,30 @@ func (p *Pipeline) Run(ctx context.Context) ([]Record, error) {
 	for _, c := range cands {
 		records = append(records, p.runOne(ctx, c))
 	}
+	// 本轮指纹在候选集合确定后算出，并回填到每条留痕上（淘汰与进精验同源）。
+	runHash := p.runFingerprint(records)
+	for i := range records {
+		records[i].RunHash = runHash
+	}
 	return records, nil
+}
+
+// runFingerprint 计算本轮海选指纹：规则版本 + 快照身份 + 候选版本哈希集合。
+//
+// 三个输入缺一不可——换规则、换数据、换候选集合，任何一项都该让「这一轮」
+// 成为另一轮；否则淘汰理由挂在一个不可重放的名义上。
+func (p *Pipeline) runFingerprint(records []Record) string {
+	hashes := make([]string, 0, len(records))
+	for _, rec := range records {
+		hashes = append(hashes, rec.VersionHash)
+	}
+	sort.Strings(hashes)
+	h := sha256.New()
+	fmt.Fprintf(h, "mining-run\x00rules=%s\x00snapshot=%s\x00", p.rulesHash, p.snapshot.Fingerprint())
+	for _, v := range hashes {
+		fmt.Fprintf(h, "%s\x00", v)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // runOne 是一条候选的完整流水（沙箱 → 治理 → 登记）。

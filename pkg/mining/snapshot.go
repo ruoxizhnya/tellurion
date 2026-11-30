@@ -1,10 +1,13 @@
 package mining
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 
 	"tellurion/pkg/expression"
 )
@@ -26,6 +29,40 @@ func NewSnapshot(fields map[string]map[string][]float64) *Snapshot {
 		fields = map[string]map[string][]float64{}
 	}
 	return &Snapshot{Fields: fields}
+}
+
+// Fingerprint 返回快照的内容指纹（字段名 / 代码 / 逐点数值，升序规范化）。
+//
+// 用途是把结论钉在**数据身份**上（I-V11.P6 的运行指纹、I-V13.P3 的
+// dataset_snapshot_hash 对账）：同一份快照两次跑出的指纹必须相等，改一个
+// 点位即变。代价是 O(数据量)，按轮次调用（不是按候选调用）。
+func (s *Snapshot) Fingerprint() string {
+	if s == nil {
+		return ""
+	}
+	fields := make([]string, 0, len(s.Fields))
+	for f := range s.Fields {
+		fields = append(fields, f)
+	}
+	sort.Strings(fields)
+
+	h := sha256.New()
+	for _, f := range fields {
+		bySymbol := s.Fields[f]
+		symbols := make([]string, 0, len(bySymbol))
+		for sym := range bySymbol {
+			symbols = append(symbols, sym)
+		}
+		sort.Strings(symbols)
+		for _, sym := range symbols {
+			fmt.Fprintf(h, "%s\x00%s\x00%d", f, sym, len(bySymbol[sym]))
+			for _, v := range bySymbol[sym] {
+				fmt.Fprintf(h, "\x00%s", strconv.FormatFloat(v, 'g', -1, 64))
+			}
+			h.Write([]byte{'\n'})
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // MissingFields 返回 fields 中快照**完全没有**的列（字段不在快照，或其下

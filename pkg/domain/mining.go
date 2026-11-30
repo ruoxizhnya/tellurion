@@ -36,6 +36,11 @@ type FactorMiningRecord struct {
 	Admitted     bool   `json:"admitted"`
 	RejectReason string `json:"reject_reason,omitempty"`
 
+	// RunHash 是本轮海选指纹（规则版本 + 快照身份 + 候选集合，I-V11.P6）。
+	// 淘汰理由只有挂在一个具体轮次上才可复核：同一条「样本外不达标」，不同
+	// 规则/不同数据下的含义并不相同。
+	RunHash string `json:"run_hash,omitempty"`
+
 	// 验证记录（治理层两件的输出）。
 	OverfitRawP  float64 `json:"overfit_raw_p"`
 	OverfitAdjP  float64 `json:"overfit_adj_p"`
@@ -74,6 +79,11 @@ func (r FactorMiningRecord) Validate() error {
 	}
 	if !r.Admitted && r.RejectReason == "" {
 		return fmt.Errorf("factor mining record %q: rejected record must state why (reject_reason)", r.FactorName)
+	}
+	// 运行指纹可缺（历史行没有），但一旦写上就必须是完整的 sha-256——半截
+	// 或自造串会让「哪一轮淘汰的」无法核对。
+	if r.RunHash != "" && len(r.RunHash) != 64 {
+		return fmt.Errorf("factor mining record %q: run_hash must be a 64-char sha-256 hex, got %d chars", r.FactorName, len(r.RunHash))
 	}
 	return nil
 }

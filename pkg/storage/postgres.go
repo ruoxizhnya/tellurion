@@ -674,6 +674,8 @@ func allMigrationStatements() []string {
 	migrations = append(migrations, FactorGovernanceRolesSchemaDDL...)
 	// Migration 071（V2.0 W3 / I-V13.P2）：转正证据包（账本只存引用与哈希）。
 	migrations = append(migrations, FactorPromotionEvidenceSchemaDDL...)
+	// Migration 072（V2.0 W3 / I-V11.P6）：挖掘留痕的运行指纹。
+	migrations = append(migrations, FactorRunHashSchemaDDL...)
 	return migrations
 }
 

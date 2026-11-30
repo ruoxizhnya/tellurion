@@ -34,10 +34,10 @@ func (s *PostgresStore) SaveFactorMiningRecord(ctx context.Context, rec domain.F
 			factor_name, version_hash, source_kind, generator, generation, rationale,
 			num_trials, failed_trials, sandbox_hash, admitted, reject_reason,
 			overfit_raw_p, overfit_adj_p, overfit_flag,
-			oos_in_sample, oos_out_sample, oos_pass, created_at
+			oos_in_sample, oos_out_sample, oos_pass, created_at, run_hash
 		)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-		        $12, $13, $14, $15, $16, $17, $18)
+		        $12, $13, $14, $15, $16, $17, $18, $19)
 		ON CONFLICT (factor_name, version_hash) DO NOTHING
 	`
 	if _, err := s.pool.Exec(ctx, query,
@@ -46,6 +46,7 @@ func (s *PostgresStore) SaveFactorMiningRecord(ctx context.Context, rec domain.F
 		rec.SandboxHash, rec.Admitted, rec.RejectReason,
 		rec.OverfitRawP, rec.OverfitAdjP, rec.OverfitFlag,
 		rec.OOSInSample, rec.OOSOutSample, rec.OOSPass, rec.CreatedAt,
+		rec.RunHash,
 	); err != nil {
 		return fmt.Errorf("save factor mining record %s@%s: %w", rec.FactorName, rec.VersionHash, err)
 	}
@@ -65,7 +66,8 @@ func (s *PostgresStore) LoadFactorMiningRecords(ctx context.Context) ([]domain.F
 		SELECT factor_name, version_hash, source_kind, generator, generation, rationale,
 		       num_trials, failed_trials, BTRIM(sandbox_hash) AS sandbox_hash, admitted, reject_reason,
 		       overfit_raw_p, overfit_adj_p, overfit_flag,
-		       oos_in_sample, oos_out_sample, oos_pass, created_at
+		       oos_in_sample, oos_out_sample, oos_pass, created_at,
+		       COALESCE(BTRIM(run_hash), '') AS run_hash
 		FROM factor_mining_records
 		ORDER BY factor_name, created_at
 	`
@@ -84,6 +86,7 @@ func (s *PostgresStore) LoadFactorMiningRecords(ctx context.Context) ([]domain.F
 			&rec.SandboxHash, &rec.Admitted, &rec.RejectReason,
 			&rec.OverfitRawP, &rec.OverfitAdjP, &rec.OverfitFlag,
 			&rec.OOSInSample, &rec.OOSOutSample, &rec.OOSPass, &rec.CreatedAt,
+			&rec.RunHash,
 		); err != nil {
 			return nil, fmt.Errorf("scan factor mining record: %w", err)
 		}
