@@ -178,7 +178,7 @@ services:
       DATABASE_PASSWORD: ${DATABASE_PASSWORD:-postgres}
       # ── SVC-ORCH-G3：异步任务面切到编排服务 ─────────────────────────
       # 设置了 ORCHESTRATION_URL 时，POST /api/backtest 的异步分支提交给编排
-      # 服务（core 不再新增 backtest_jobs）；未设置 = 维持本地旧路径。
+      # 服务（core 不再新增 backtest_jobs）；未设置 = 异步分支直接 503，没有本地旧队列可回退。
       # 编排服务在 `full` profile（compose 服务名 orchestration:8088）。默认留空
       # 是为了不让 core 因编排缺席而拒起；联调时先 `--profile full up`，再设
       # ORCHESTRATION_URL=http://orchestration:8088。
