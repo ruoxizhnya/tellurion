@@ -28,6 +28,27 @@ func NewSnapshot(fields map[string]map[string][]float64) *Snapshot {
 	return &Snapshot{Fields: fields}
 }
 
+// MissingFields 返回 fields 中快照**完全没有**的列（字段不在快照，或其下
+// 一个 symbol 都没有）。
+//
+// 用途是海选的「不可评估」判定（I-V11.P1 / E-V09-4）：快照缺一列时，公式
+// 在它上面恒 NaN——那是**数据缺口**，不是「这条因子不好」。两者必须分开记，
+// 否则缺口会被记成淘汰，统计上把「没测过」投成「测了不行」。
+func (s *Snapshot) MissingFields(fields []string) []string {
+	if s == nil {
+		return slices.Clone(fields)
+	}
+	var missing []string
+	for _, f := range fields {
+		bySymbol, ok := s.Fields[f]
+		if !ok || len(bySymbol) == 0 {
+			missing = append(missing, f)
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
 // symbols 返回快照内的全部股票代码（升序，确定性）。
 func (s *Snapshot) symbols() []string {
 	seen := make(map[string]bool)

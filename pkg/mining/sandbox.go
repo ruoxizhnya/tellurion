@@ -16,6 +16,13 @@ import "tellurion/pkg/domain"
 // 字段越界 / 有界求值失败——任何一条不通过都不得入库。
 var ErrSandboxRejected = errors.New("mining sandbox rejected candidate")
 
+// ErrUnevaluable 是「这份快照上测不了」的哨兵（I-V11.P1）。
+//
+// 与 ErrSandboxRejected 分开的原因：快照缺列不是候选的错，也不是「淘汰」。
+// 流水线据此把结果记成 unevaluable，海选统计才不会把「没测过」投成「测了
+// 不行」；补齐数据后这批候选要能原样重跑。
+var ErrUnevaluable = errors.New("mining: candidate is not evaluable on this snapshot")
+
 // DefaultMaxEvalBars 是沙箱允许的最大回看窗口（安全约束不放宽：拒绝无界
 // 回看这类「看起来能跑其实爆内存」的定义）。
 const DefaultMaxEvalBars = 4096
@@ -116,6 +123,11 @@ func (s *Sandbox) Validate(c Candidate, snap *Snapshot) (*Attestation, error) {
 
 	if snap == nil {
 		return nil, fmt.Errorf("%w: no snapshot loaded (evaluation reads only the preloaded snapshot)", ErrSandboxRejected)
+	}
+	// 数据缺口先于求值判定：缺列时公式恒 NaN，继续跑只会得到「被测过且不行」
+	// 的假象。缺列 ≠ 淘汰，单独用 ErrUnevaluable 报出去。
+	if missing := snap.MissingFields(def.InputFields); len(missing) > 0 {
+		return nil, fmt.Errorf("%w: snapshot lacks fields %v (补齐数据后可原样重跑，不记淘汰)", ErrUnevaluable, missing)
 	}
 	if def.Lookback > s.maxEvalBars {
 		return nil, fmt.Errorf("%w: lookback %d exceeds sandbox limit %d", ErrSandboxRejected, def.Lookback, s.maxEvalBars)

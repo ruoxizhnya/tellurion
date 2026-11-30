@@ -40,6 +40,21 @@ type Evaluator interface {
 	Evaluate(ctx context.Context, c Candidate, snap *Snapshot) (Metrics, error)
 }
 
+// ScreenVerdict 是一条候选过海选后的三种结局（I-V11.P1）。
+//
+// 三分类是硬的：把「测不了」混进「淘汰」，海选统计就会把数据缺口投成策略
+// 不行；把「淘汰」混进「进精验」，海选就失去淘汰权（ADR-045 D8）。
+type ScreenVerdict string
+
+const (
+	// VerdictAdvanced：过了海选，进精验（账本里只到 screened）。
+	VerdictAdvanced ScreenVerdict = "advanced"
+	// VerdictEliminated：被海选淘汰（沙箱/治理不过）。
+	VerdictEliminated ScreenVerdict = "eliminated"
+	// VerdictUnevaluable：这份快照上测不了（数据缺列），不记淘汰。
+	VerdictUnevaluable ScreenVerdict = "unevaluable"
+)
+
 // Record 是「挖一条 → 测一条 → 用一条」的完整留痕。
 type Record struct {
 	// Candidate 是候选原文（产物是公式文本，不是代码）。
@@ -52,7 +67,23 @@ type Record struct {
 	OOS          OOSResult
 	Admitted     bool
 	RejectReason string
-	At           time.Time
+	// Unevaluable 置位表示「快照缺列、测不了」：既不进库，也不计淘汰。
+	Unevaluable bool
+	// MissingFields 是快照缺的列（Unevaluable 时非空，供补齐数据后重跑）。
+	MissingFields []string
+	At            time.Time
+}
+
+// Verdict 把记录投影成海选结局（三分类互斥）。
+func (r Record) Verdict() ScreenVerdict {
+	switch {
+	case r.Admitted:
+		return VerdictAdvanced
+	case r.Unevaluable:
+		return VerdictUnevaluable
+	default:
+		return VerdictEliminated
+	}
 }
 
 // Evidence 把记录投影成可落库的治理留痕。
@@ -154,9 +185,15 @@ func (p *Pipeline) runOne(ctx context.Context, c Candidate) Record {
 	}
 	rec.VersionHash = def.VersionHash()
 
-	// (1) 沙箱：没凭证不放行。
+	// (1) 沙箱：没凭证不放行。数据缺口（ErrUnevaluable）单独归类。
 	att, err := p.sandbox.Validate(c, p.snapshot)
 	if err != nil {
+		if errors.Is(err, ErrUnevaluable) {
+			rec.Unevaluable = true
+			rec.MissingFields = p.snapshot.MissingFields(def.InputFields)
+			rec.RejectReason = err.Error()
+			return rec
+		}
 		rec.RejectReason = err.Error()
 		return rec
 	}
