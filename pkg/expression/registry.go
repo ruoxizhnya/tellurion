@@ -44,6 +44,7 @@ import (
 	"sort"
 	"strings"
 
+	"tellurion/pkg/feature"
 	"tellurion/pkg/indicator"
 )
 
@@ -392,8 +393,10 @@ var operatorRegistry = map[string]OperatorDef{
 	},
 	"cs_zscore": {
 		Name: "cs_zscore", Category: CatCrossSectional, Arity: 1,
-		Spec:   crossSectionalSpec("cs_zscore", "cs_zscore : Series → Series"),
-		csEval: func(values, _ []float64) []float64 { return csZScore(values) },
+		Spec: crossSectionalSpec("cs_zscore", "cs_zscore : Series → Series"),
+		// 唯一实现在 pkg/feature（V-20.P1）：表达式算子只是调用点，
+		// 口径（总体标准差 / NaN 跳过 / std == 0 ⇒ NaN）不再在本包重写一遍。
+		csEval: func(values, _ []float64) []float64 { return feature.CrossSectionZScoreSlice(values) },
 	},
 	"cs_percentile": {
 		Name: "cs_percentile", Category: CatCrossSectional, Arity: 1,

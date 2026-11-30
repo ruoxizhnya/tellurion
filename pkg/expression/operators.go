@@ -274,51 +274,6 @@ func csRank(values []float64) []float64 {
 	return result
 }
 
-func csZScore(values []float64) []float64 {
-	n := len(values)
-	if n == 0 {
-		return []float64{}
-	}
-
-	// Calculate mean
-	sum := 0.0
-	count := 0
-	for _, v := range values {
-		if !math.IsNaN(v) {
-			sum += v
-			count++
-		}
-	}
-	if count == 0 {
-		result := make([]float64, n)
-		for i := range result {
-			result[i] = math.NaN()
-		}
-		return result
-	}
-	mean := sum / float64(count)
-
-	// Calculate std
-	sumSq := 0.0
-	for _, v := range values {
-		if !math.IsNaN(v) {
-			diff := v - mean
-			sumSq += diff * diff
-		}
-	}
-	std := math.Sqrt(sumSq / float64(count))
-
-	result := make([]float64, n)
-	for i, v := range values {
-		if math.IsNaN(v) || std == 0 {
-			result[i] = math.NaN()
-		} else {
-			result[i] = (v - mean) / std
-		}
-	}
-	return result
-}
-
 func csPercentile(values []float64) []float64 {
 	n := len(values)
 	if n == 0 {

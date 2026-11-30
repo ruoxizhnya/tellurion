@@ -33,3 +33,15 @@ E-V22-3 冲击校准、E-V22-5 差异归因表）依赖 W3 的账本（`I-V17.P1
 - `E-V12-5` — 出数权威归属 + 口径戳（同一时间单一权威、非权威须显式双跑、
   `metric_caliber_id` 随指标打标）（`pkg/backtest` 入口 `TestMetricAuthority`，
   破坏验证留痕；契约仓 `TestEventVocabulary` 在 W0 已落地）
+- `E-V20-1` — 特征层归一化唯一实现 + 变换不变性（`pkg/feature` 入口
+  `TestNormalization`、`pkg/backtest` 入口 `TestTransformInvariance`；
+  断言语义：总体标准差 / NaN 跳过 / std==0 不产出 / 正仿射不变，
+  外加「取对数必须变」的分辨力反证；破坏验证留痕）
+- `E-V20-2` — 引擎内 z-score 迁移前后**同值** + 引擎内归一化静态守卫
+  （`pkg/backtest` 入口 `TestRawLedger`，对拍基准是迁移前实现的逐字副本；
+  迁移清单与同值表见同目录 `migration.md`；守卫
+  `internal/repoguard` 入口 `TestNoNormalizationInEngine` 已写成并通过（含检测器
+  自检腿），按门禁归口约定 `internal/repoguard/**` 只由门禁维护者改，
+  故该文件交由门禁维护者入库，本批不提交；破坏验证留痕已含其红/绿两态）
+- `E-V20-3` — 归一化口径 provenance（方法/版本/拟合窗，缺版本即失败）
+  （`pkg/backtest` 入口 `TestNormalizationProvenance`，破坏验证留痕）

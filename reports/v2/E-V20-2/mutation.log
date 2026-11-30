@@ -1,0 +1,57 @@
+# E-V20-2 破坏验证（迁移后同值 + 引擎内归一化静态守卫）
+
+对象：`pkg/backtest/factor_derive.go`
+入口：
+- `go test ./pkg/backtest -run TestRawLedger`（I-V20.P1：迁移前后同值）
+- `go test ./internal/repoguard -run TestNoNormalizationInEngine`（I-V20.P5：回潮守卫）
+
+## 破坏 1：把内联 z-score 放回引擎（守卫必须红）
+
+在 `deriveFactorCrossSections` 的按日循环里重新内联「求和 → 均值 → 平方和 →
+`math.Sqrt(sumSq/n)` → `(v-mean)/std`」，绕过 `pkg/feature`：
+
+```
+sha256（改坏前）= 34BE4B441A53B67A28149D96E9783BCA87F524AA0A771B81CD54B36CF69B1BE8
+$ go test ./internal/repoguard -run TestNoNormalizationInEngine
+--- FAIL: TestNoNormalizationInEngine/引擎内不得内联归一化
+    pkg/backtest/factor_derive.go:321 deriveFactorCrossSections：math.Sqrt(商) —— 在引擎里内联算标准差
+    pkg/backtest/factor_derive.go:324 deriveFactorCrossSections：除以 math.Sqrt 的结果（std）—— 在引擎里内联标准化
+FAIL
+exit code : 1
+```
+
+还原后：
+
+```
+sha256（还原后）= 34BE4B441A53B67A28149D96E9783BCA87F524AA0A771B81CD54B36CF69B1BE8
+逐字节一致
+$ go test ./internal/repoguard -run TestNoNormalizationInEngine
+ok  tellurion/internal/repoguard
+exit code : 0
+```
+
+## 破坏 2：派生输出乘 2（同值证明必须红）
+
+保持「调用特征层」不变，但在返回前把 z 值 `*= 2`（模拟口径漂移）：
+
+```
+sha256（改坏前）= 34BE4B441A53B67A28149D96E9783BCA87F524AA0A771B81CD54B36CF69B1BE8
+$ go test ./pkg/backtest -run TestRawLedger
+--- FAIL: TestRawLedger/引擎派生路径：同值且不改写原始量
+    Not equal: expected: 0xbfe532e5944a6e06 actual: 0xbff532e5944a6e06
+FAIL
+exit code : 1
+```
+
+还原后：
+
+```
+sha256（还原后）= 34BE4B441A53B67A28149D96E9783BCA87F524AA0A771B81CD54B36CF69B1BE8
+逐字节一致
+$ go test ./pkg/backtest -run TestRawLedger
+ok  tellurion/pkg/backtest
+exit code : 0
+```
+
+注：破坏 2 里守卫保持绿色（确实调用了特征层），只有同值证明红 —— 这正说明
+两条证据分工不同：守卫挡「第二实现」，同值证明挡「同一个实现在链路里被改值」。

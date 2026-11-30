@@ -28,6 +28,7 @@ import (
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 	"tellurion/pkg/domain"
 	expr "tellurion/pkg/expression"
+	"tellurion/pkg/feature"
 	"tellurion/pkg/strategy"
 	strategicexpr "tellurion/pkg/strategy/expression"
 )
@@ -205,6 +206,7 @@ func (rc *runContext) deriveMissingFactors(
 		names = append(names, string(f))
 	}
 	sort.Strings(names)
+
 	rc.e.logger.Info().
 		Str("strategy", strategyName).
 		Strs("factors", names).
@@ -281,7 +283,9 @@ func deriveFactorCrossSections(
 
 	out := make(map[time.Time]map[string]float64, len(byDay))
 	for k, day := range byDay {
-		z, ok := zScoreCrossSection(day.values)
+		// 归一化只在特征层做（V-20.P1 / I-V20.P1）：这里是**调用点**，不是实现。
+		// 口径（总体标准差、NaN 跳过、std == 0 不产出）由 pkg/feature 唯一承载。
+		z, ok := feature.CrossSectionZScore(day.values)
 		if !ok {
 			continue
 		}
@@ -307,48 +311,6 @@ func deriveFactorCrossSections(
 type derivedDay struct {
 	values map[string]float64
 	keys   map[time.Time]struct{}
-}
-
-// zScoreCrossSection 对一天的有效样本做横截面 z-score。
-//
-// 与 `pkg/expression` 的 csZScore 同口径：总体标准差（除以 n），std == 0
-// 时整列无值。少于 2 个样本直接不产出 —— 单点截面标准化没有意义。
-func zScoreCrossSection(raw map[string]float64) (map[string]float64, bool) {
-	n := 0
-	sum := 0.0
-	for _, v := range raw {
-		if math.IsNaN(v) {
-			continue
-		}
-		sum += v
-		n++
-	}
-	if n < 2 {
-		return nil, false
-	}
-	mean := sum / float64(n)
-
-	sumSq := 0.0
-	for _, v := range raw {
-		if math.IsNaN(v) {
-			continue
-		}
-		d := v - mean
-		sumSq += d * d
-	}
-	std := math.Sqrt(sumSq / float64(n))
-	if std == 0 {
-		return nil, false
-	}
-
-	out := make(map[string]float64, n)
-	for s, v := range raw {
-		if math.IsNaN(v) {
-			continue
-		}
-		out[s] = (v - mean) / std
-	}
-	return out, true
 }
 
 // factorFundamentalRecords 把 run 级财报快照转成 provider 要的 map 形态。
