@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -742,17 +743,37 @@ func planMigrations(applied map[int]string, steps []migrationStep) ([]migrationS
 	return pending, nil
 }
 
+// migrationLockKey 是 schema 迁移的 advisory lock 键
+// （UI-XREPO-MIGRATION-023-COLDSTART，归本仓实现）。
+//
+// 为什么要锁：`CREATE TABLE IF NOT EXISTS` / `CREATE TYPE` 在**并发事务**里不
+// 安全 —— 两个事务都通过存在性检查后会同时往 `pg_type` 插入行类型，
+// 后者报 `duplicate key value violates unique constraint
+// "pg_type_typname_nsp_index"`。这不是裸 `CREATE TYPE` 的专利：023 里的
+// `CREATE TABLE IF NOT EXISTS` 同样会写刚类型。冷启动时 analysis / worker /
+// dualrun 三个进程同时迁移，正好撞上。
+//
+// 键值登记（固定值，全员一致；新增必须先登记，避免与业务锁撞键）：
+//
+//	7215001 = bootstrap_account（pkg/auth/auth.go，先例）
+//	7215002 = schema migration（本文件）
+const migrationLockKey int64 = 7215002
+
+// migrationPreLockHook 仅并发冷启动用例使用：在「该条 DDL 已执行、事务尚未
+// 提交」的瞬间被调用，把另一个迁移器放进同一个 pg_type 写入窗口，从而**稳定**
+// 复现 `pg_type_typname_nsp_index` 竞态（只在 Exec 之前对会合点是不够的：
+// 存活检查到写入之间的窗口只有微秒级，去锁也可能绿 —— 本轮实测过）。
+//
+// 生产恒为 nil（nil 时只是一次判断，无行为影响）；不允许在生产路径里赋值。
+var migrationPreLockHook func(version int)
+
 // applyMigrations 建账本、读已应用集合、按计划逐条应用。
 // ledgerTable 是参数而非硬编码，便于集成测试用独立账本验证语义。
 func (s *PostgresStore) applyMigrations(ctx context.Context, ledgerTable string, migrations []string) error {
 	ledger := pgx.Identifier{ledgerTable}.Sanitize()
 
-	if _, err := s.pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS `+ledger+` (
-		version    INTEGER PRIMARY KEY,
-		checksum   TEXT NOT NULL,
-		applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-	)`); err != nil {
-		return fmt.Errorf("create migration ledger %s: %w", ledgerTable, err)
+	if err := s.createMigrationLedger(ctx, ledger); err != nil {
+		return err
 	}
 
 	rows, err := s.pool.Query(ctx, `SELECT version, checksum FROM `+ledger)
@@ -794,8 +815,40 @@ func (s *PostgresStore) applyMigrations(ctx context.Context, ledgerTable string,
 	return nil
 }
 
+// createMigrationLedger 在迁移锁内建账本表。
+//
+// 账本表本身也是 `CREATE TABLE IF NOT EXISTS`：并发冷启动时同样会撞
+// `pg_type_typname_nsp_index`，所以它必须和迁移步骤用同一把锁。
+func (s *PostgresStore) createMigrationLedger(ctx context.Context, ledger string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("create migration ledger: begin: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // Commit 成功后 Rollback 返回 ErrTxClosed，忽略即可
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, migrationLockKey); err != nil {
+		return fmt.Errorf("create migration ledger: acquire lock: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS `+ledger+` (
+		version    INTEGER PRIMARY KEY,
+		checksum   TEXT NOT NULL,
+		applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+	)`); err != nil {
+		return fmt.Errorf("create migration ledger: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("create migration ledger: commit: %w", err)
+	}
+	return nil
+}
+
 // applyOneMigration 在单事务里执行一条 DDL 并写账本。
 // 失败时事务整体回滚：既不留半条 schema，也不留「做了一半」的账本行。
+//
+// 事务开头先取 `pg_advisory_xact_lock(migrationLockKey)`：冷启动时多个进程
+// 会同时进入迁移器，没有这把锁时 `CREATE TABLE IF NOT EXISTS` / `CREATE TYPE`
+// 会在 `pg_type` 上撞唯一键。拿锁后**重读账本**：并发的另一方可能已经做过
+// 这一步，此时跳过 DDL（不再执行一遍 `IF NOT EXISTS`），只核对指纹。
 func (s *PostgresStore) applyOneMigration(ctx context.Context, ledger string, step migrationStep) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -803,28 +856,38 @@ func (s *PostgresStore) applyOneMigration(ctx context.Context, ledger string, st
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // Commit 成功后 Rollback 返回 ErrTxClosed，忽略即可
 
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, migrationLockKey); err != nil {
+		return fmt.Errorf("migration %03d: acquire lock: %w", step.Version, err)
+	}
+
+	// 锁内重读：同一时刻只有一个迁移事务在跑，所以这里的结论不会被别人改写。
+	var existing string
+	err = tx.QueryRow(ctx,
+		`SELECT checksum FROM `+ledger+` WHERE version = $1`, step.Version).Scan(&existing)
+	switch {
+	case err == nil:
+		if existing != step.Checksum {
+			return fmt.Errorf(
+				"Migration %03d 指纹不符：账本=%s 代码=%s —— 拒绝启动",
+				step.Version, existing, step.Checksum)
+		}
+		return nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return fmt.Errorf("migration %03d: 读取账本失败: %w", step.Version, err)
+	}
+
 	if _, err := tx.Exec(ctx, step.SQL); err != nil {
 		return fmt.Errorf("migration %03d failed（事务已回滚）: %w", step.Version, err)
 	}
 
-	tag, err := tx.Exec(ctx,
-		`INSERT INTO `+ledger+` (version, checksum) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING`,
-		step.Version, step.Checksum)
-	if err != nil {
-		return fmt.Errorf("migration %03d: 写账本失败（事务已回滚）: %w", step.Version, err)
+	if migrationPreLockHook != nil {
+		migrationPreLockHook(step.Version)
 	}
-	if tag.RowsAffected() == 0 {
-		// 并发启动时另一方已写入同一版本：指纹必须一致，否则说明代码版本不同。
-		var existing string
-		if err := tx.QueryRow(ctx,
-			`SELECT checksum FROM `+ledger+` WHERE version = $1`, step.Version).Scan(&existing); err != nil {
-			return fmt.Errorf("migration %03d: 读取并发账本失败: %w", step.Version, err)
-		}
-		if existing != step.Checksum {
-			return fmt.Errorf(
-				"Migration %03d 指纹不符：并发账本=%s 代码=%s —— 拒绝启动",
-				step.Version, existing, step.Checksum)
-		}
+
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO `+ledger+` (version, checksum) VALUES ($1, $2)`,
+		step.Version, step.Checksum); err != nil {
+		return fmt.Errorf("migration %03d: 写账本失败（事务已回滚）: %w", step.Version, err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
