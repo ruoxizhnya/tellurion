@@ -87,3 +87,48 @@ $ go test ./pkg/expression -run TestOperatorSpec -count=1     → exit 0
 - 常量折叠口径（`constantFloat`）同时服务窗口闸门与 warmup 推导：`ts_mean(close, 10/2)`
   的 warmup 与求值窗口都按 5 计算。
 
+## 破坏 3（I-V09.P6）：执行面 import 潜入 DSL 宿主
+
+文件：`pkg/expression/registry.go`（import 块）
+原始 SHA256：`5C0FFE7E256331A49B1B7B16DAF9CF18AE6C53840A09CB37987BEB37062A5BFD`
+
+改坏点：在 import 块加入 `_ "tellurion/pkg/settlement"`（编译无环、构建通过），
+模拟「执行逻辑经一行 import 悄悄进 DSL」。
+
+```
+$ go test ./pkg/strategy -run TestDSLBoundary -count=1            → exit 1
+$ go test ./internal/repoguard -run TestDSLExecutionBoundary -count=1  → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestDSLBoundary (0.00s)
+    dsl_boundary_test.go:90: 执行/控制面 import 进了 DSL 宿主（执行逻辑不许经 import 悄悄进 DSL）：
+        pkg\expression\registry.go -> tellurion/pkg/settlement（T+1 结算约束（执行面））
+FAIL
+--- FAIL: TestDSLExecutionBoundary
+    Messages: I-V09.P6：DSL 宿主不得 import 执行面/控制面 …：
+              pkg/expression/registry.go -> tellurion/pkg/settlement
+FAIL
+```
+
+还原：逐字节回滚 `registry.go`（删除该行）
+还原后 SHA256：`5C0FFE7E256331A49B1B7B16DAF9CF18AE6C53840A09CB37987BEB37062A5BFD`
+（与原始值逐字节一致）
+
+```
+$ go test ./pkg/strategy -run TestDSLBoundary -count=1                 → exit 0
+$ go test ./internal/repoguard -run TestDSLExecutionBoundary -count=1  → exit 0
+```
+
+## 附：I-V09.P6 的执行边界
+
+- `TestDSLBoundary`（`pkg/strategy`）扫 `pkg/expression` 与 `pkg/strategy/expression`
+  的 import，并验证下单语义词（order/buy/sell/submit/cancel/position/fill/
+  broker/trade/target_weight）在闸门层被拒绝；研究语义（cs_rank / ts_mean /
+  cs_neutralize）照常可用。
+- `TestDSLExecutionBoundary`（`internal/repoguard`）扫 `pkg/expression` 与
+  `pkg/mining`，禁止 import 执行面六根与控制面两根；正向腿要求文件数/import 数达标。
+
+
