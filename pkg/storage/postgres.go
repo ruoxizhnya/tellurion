@@ -662,6 +662,10 @@ func allMigrationStatements() []string {
 	migrations := append(migrationStatements(), migrationIndexStatements()...)
 	// Migration 067（CORE-RESULT-RETENTION）：保留期列 + 回填 + 表达式索引。
 	migrations = append(migrations, RunRetentionSchemaDDL...)
+	// Migration 068（V2.0 W0 / I-V01.P2）：quant.decision_ledger —— 决策账本。
+	// 只追加（decision_id 主键 + ON CONFLICT DO NOTHING），审计字段齐全；
+	// 写入/读取经 pkg/storage/decision_ledger.go 的 PostgresDecisionLedger。
+	migrations = append(migrations, DecisionLedgerSchemaDDL...)
 	return migrations
 }
 
