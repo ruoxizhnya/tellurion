@@ -284,6 +284,20 @@ func p1aReplayAssertIdentical(t *testing.T, a, b p1aReplayObs, stage string) {
 	require.Len(t, b.datasetSnapshotHash, p1aReplayHashLen, "%s：dataset_snapshot_hash 不是 sha256 十六进制", stage)
 	require.NotEmpty(t, a.engineVersion, "%s：engine_version 为空 —— 无法把结果钉到某个执行核上", stage)
 
+	// engine_version 这一维的**覆盖状态**必须显式打印，不许拿平凡相等当证明：
+	// 测试二进制默认不带 vcs.revision，engineVersion() 退回 "devel"，两次 run 的
+	// 标签必然相等 —— 那说明不了任何事。构建时用
+	// `-ldflags "-X tellurion/pkg/backtest.versionOverride=$(git rev-parse HEAD)"`
+	// 注入后，这一维才是真值（CI 与 Makefile 的 test 目标都已带该参数）。
+	if a.engineVersion == "devel" || a.engineVersion == "unknown" {
+		t.Logf("%s：engine_version 维度**未覆盖**（标签退化=%q，两次 run 相等是平凡成立）—— "+
+			"要覆盖请带 -ldflags -X tellurion/pkg/backtest.versionOverride=<commit>；"+
+			"派生规则本身由 pkg/backtest 的 TestEngineVersion_DerivationMatchesBuildInfo 与 "+
+			"TestEngineVersion_DrivesRunSpecHash 守", stage, a.engineVersion)
+	} else {
+		t.Logf("%s：engine_version 维度已覆盖（钉到构建标签 %q）", stage, a.engineVersion)
+	}
+
 	assert.Equal(t, a.runSpecHash, b.runSpecHash,
 		"%s：run_spec_hash 不等（runA=%s runB=%s）—— 同一份冻结输入没有得到同一份 run 身份",
 		stage, a.runSpecHash, b.runSpecHash)

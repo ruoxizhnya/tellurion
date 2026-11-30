@@ -161,9 +161,16 @@ jobs:
         # 注意：本地工作树若残留 gitignored 的 web/node_modules（前端拆仓
         # 前的旧产物），go 工具链会把它当模块内包walk 到，本地 total 会
         # 略低于 CI 的干净检出——方向保守，不影响门禁有效性。
+        # 测试二进制的 debug.ReadBuildInfo() 不带 vcs.revision，engineVersion()
+        # 退回 "devel" ⇒ 「两次 run 的 engine_version 相等」平凡成立，
+        # CORE-V2-P1A-REPLAY-BITWISE 的该维度等于没证。这里用 -X 注入真实 commit，
+        # 让这一维在 CI 里是活值（它进 RunSpecInput ⇒ 进 run_spec_hash）。
+        # 本地无 git 时退回 devel（不阻断构建，但重放用例会打印「未覆盖」）。
         run: |
           set -o pipefail
-          go test ./... -count=1 -race -coverprofile=coverage.out 2>&1 | tee gotest.log
+          rev="$(git rev-parse HEAD 2>/dev/null || echo devel)"
+          go test ./... -count=1 -race -coverprofile=coverage.out \
+            -ldflags "-X tellurion/pkg/backtest.versionOverride=$rev" 2>&1 | tee gotest.log
           go run ./tools/coveragegate -profile=coverage.out \
             -total-min=67 \
             -pkg-min=tellurion/pkg/backtest=77

@@ -611,13 +611,31 @@ func (e *Engine) effectiveFeeRules() map[string]float64 {
 	return rules
 }
 
+// versionOverride 是**构建期注入**的执行核版本标签，优先级高于构建信息：
+//
+//	go test ./... -ldflags "-X tellurion/pkg/backtest.versionOverride=$(git rev-parse HEAD)"
+//
+// 为什么需要它（CORE-V2-P1A-REPLAY-BITWISE 的 `engine_version` 维度）：
+// 测试二进制的 `debug.ReadBuildInfo()` 在多数构建形态下**不带** vcs.revision，
+// 于是 `engineVersion()` 退回 "devel" —— 两次 run 的 engine_version 相等就是
+// 平凡成立，「同输入重放」在那个维度上什么也没证明。`-X` 注入让这个维度在
+// CI / 发行构建里变成真实值（且它进 `RunSpecInput` ⇒ 进 `run_spec_hash`）。
+//
+// 只写一次：由链接器在 init 前赋值，运行期不再改写（测试对它的临时赋值仅限
+// 同包非并行用例，见 provenance_version_test.go）。
+var versionOverride string
+
 // engineVersion 是「实际执行核」的版本标签（N6-5）。
 //
-// 优先取 Go 构建信息里的 vcs.revision（go build 在 git 工作区里默认嵌入；
-// 带未提交改动则加 -dirty 后缀）。没有 VCS 信息（例如某些容器构建）时退回
-// 模块版本，再退回 "devel" —— 此时两个不同提交可能共享同一个标签，这是
-// 如实记录的已知边界，而不是可以假装解决的。
+// 优先级：构建期注入的 versionOverride → Go 构建信息里的 vcs.revision（带未
+// 提交改动则加 -dirty）→ 模块版本 → "devel"。没有任何来源时两个不同提交可能
+// 共享同一个标签 —— 这是如实记录的已知边界（见 CORE-V2-P1A-ENGINE-VERSION-STAMP），
+// 所以重放用例不把它当成「已证明」的一维，而是显式打印覆盖状态。
 func engineVersion() string {
+	if versionOverride != "" {
+		return versionOverride
+	}
+
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		return "unknown"

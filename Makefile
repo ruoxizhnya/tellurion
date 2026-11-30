@@ -100,7 +100,11 @@ test:
 	# 的包，留着这条腿只会当场红。如实登记的代价：那条 75% 门槛随代码迁出后
 	# **今天没有承接者**（contracts 仓 CI 只跑 `go test ./... -count=1`，无覆盖率
 	# 下限）；缺口记在 docs/TASKS.md 的 QT-05 core 腿结案段，不在本单替别的仓加门禁。
-	go test ./... -count=1 -race -coverprofile=coverage.out
+	# CORE-V2-P1A-REPLAY-BITWISE：测试二进制不带 vcs.revision ⇒ engineVersion()
+	# 退回 devel，重放用例的 engine_version 维度平凡成立。用 -X 注入真实 commit
+	# 让这一维是活值（与 ci.yml 的 Test 步骤同一份口径）。
+	go test ./... -count=1 -race -coverprofile=coverage.out \
+		-ldflags "-X tellurion/pkg/backtest.versionOverride=$$(git rev-parse HEAD 2>/dev/null || echo devel)"
 	go run ./tools/coveragegate -profile=coverage.out \
 		-total-min=67 \
 		-pkg-min=tellurion/pkg/backtest=77
