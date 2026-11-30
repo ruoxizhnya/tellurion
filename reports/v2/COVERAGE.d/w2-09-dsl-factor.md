@@ -1,0 +1,9 @@
+# W2 表达式 DSL 与因子链路 · core 登记
+
+- 会话/任务：`CORE-V2-W2-EXPRESSION-DSL`（W2 第二批：I-V09.P1~P6 → I-V04.P3 → E-V09-4）
+- 登记日：2026-12-02
+- 设计来源：`tellurion-docs:docs/design/v2-0-implementation-design.md` §2.2 W2 施工单 ⑭ / ㉓、§3 验收矩阵
+
+## [T] 单测证据
+
+- `E-V09-1` — 非法语法拒绝（`pkg/expression` 的 `TestRejectNonTuring`；破坏验证留痕见 `reports/v2/E-V09-1/mutation.log`）

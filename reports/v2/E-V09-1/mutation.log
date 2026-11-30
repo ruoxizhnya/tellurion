@@ -1,0 +1,50 @@
+# E-V09-1 破坏验证日志（I-V09.P1：非图灵 DSL 白名单）
+
+依据：设计 §3 的 E-V09-1 行（非法语法拒绝）与 §2.2 W2 施工单 ⑭。
+判据测试：`TestRejectNonTuring`（`go test ./pkg/expression -run TestRejectNonTuring -v`）。
+
+## 基线
+
+```
+$ go test ./pkg/expression -run TestRejectNonTuring -count=1     → exit 0
+```
+
+## 破坏 1：把 `for` 从非图灵保留字表里删掉
+
+文件：`pkg/expression/parser.go`（`reservedConstructs`）
+原始 SHA256：`E682D1B8BBC4528D5E712306AE59701C1A722A37090DED66B90F52F75D653EA8`
+
+改坏点：删除 `"for": "循环语句",` 一项，让 `for(close, 5)` 退化成普通函数调用
+（随后只会被「未知算子」泛化拒绝，而不是在词法阶段被非图灵闸门拒绝）。
+
+```
+$ go test ./pkg/expression -run TestRejectNonTuring -count=1     → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestRejectNonTuring (0.00s)
+    --- FAIL: TestRejectNonTuring/for_循环 (0.00s)
+        non_turing_test.go:58: 非法语法 "for(close, 5)" 解析通过了 —— 非图灵白名单失效
+FAIL
+```
+
+还原：逐字节回滚 `parser.go`（恢复 `"for": "循环语句",` 一项）
+还原后 SHA256：`E682D1B8BBC4528D5E712306AE59701C1A722A37090DED66B90F52F75D653EA8`
+（与原始值逐字节一致）
+
+```
+$ go test ./pkg/expression -run TestRejectNonTuring -count=1     → exit 0
+```
+
+## 附：同条测试覆盖的拒绝面
+
+- 循环/分支/控制流：`for` / `while` / `loop` / `if` / `switch` / `return`
+- 函数定义（递归载体）：`function` / `def` / `lambda`
+- 导入与动态求值：`import` / `require` / `eval` / `exec`
+- IO/网络/系统：`read` / `write` / `system` / `sleep` / `http`
+- 并发：`go` / `await`
+- 语句层构造：赋值 `=`、语句分隔 `;`、字符串、数组下标、代码块、注释
+- 反向防误杀：`open`（行情字段）与 `close > 0 AND open > 0` 等合法表达式照常通过；
+  用户函数（`f(close)` / `recursive(...)`）由 L1 闸门以「未登记算子」拒绝。

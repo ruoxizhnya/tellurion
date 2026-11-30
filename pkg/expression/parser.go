@@ -81,6 +81,55 @@ func (p *Parser) Parse(formula string) (*Expression, error) {
 	return expr, nil
 }
 
+// reservedConstructs 是 DSL 的**非图灵白名单**（I-V09.P1）：这些词一旦作为
+// 标识符出现，说明书写者在试图表达循环 / 分支语句 / 函数定义（递归）/
+// 模块导入 / 动态求值 / IO / 并发等**非表达式**构造。DSL 只允许「数据字段、
+// 字面量、已登记算子、算术/比较/逻辑」，故在**词法阶段**直接拒绝：
+//   - 报错点贴近真实意图（`for(...)` 不该被当成「未知算子」）；
+//   - 不会因为将来注册了同名算子/字段而悄悄放行（白名单是语法层的硬边界）。
+//
+// 白名单原则：只收**不可能成为数据字段或算子**的词。`open`（行情字段）、
+// `and/or/not`（逻辑关键字，走上面的分支）都不进表。
+var reservedConstructs = map[string]string{
+	// 循环 / 分支 / 控制流
+	"for": "循环语句", "foreach": "循环语句", "while": "循环语句", "loop": "循环语句",
+	"do": "循环语句", "until": "循环语句", "repeat": "循环语句",
+	"if": "分支语句", "then": "分支语句", "else": "分支语句", "elif": "分支语句",
+	"switch": "分支语句", "case": "分支语句", "default": "分支语句",
+	"break": "控制流", "continue": "控制流", "goto": "控制流", "return": "控制流",
+	"yield": "控制流", "throw": "控制流", "try": "控制流", "catch": "控制流",
+	"finally": "控制流", "defer": "控制流", "panic": "控制流", "recover": "控制流",
+	// 函数定义（用户函数是递归的载体）
+	"function": "函数定义/递归", "func": "函数定义/递归", "def": "函数定义/递归",
+	"lambda": "函数定义/递归", "fn": "函数定义/递归",
+	// 变量绑定 / 类型定义
+	"let": "变量绑定", "var": "变量绑定", "const": "变量绑定",
+	"class": "类型定义", "struct": "类型定义", "interface": "类型定义",
+	// 模块导入 / 动态求值
+	"import": "模块导入", "package": "模块导入", "require": "模块导入",
+	"include": "模块导入", "use": "模块导入", "from": "模块导入",
+	"eval": "动态求值", "exec": "动态执行", "execute": "动态执行",
+	"call": "动态调用", "apply": "动态调用", "invoke": "动态调用",
+	// 系统 / IO / 网络
+	"system": "系统/IO", "shell": "系统/IO", "os": "系统/IO", "io": "系统/IO",
+	"file": "系统/IO", "filesystem": "系统/IO", "read": "系统/IO", "write": "系统/IO",
+	"print": "系统/IO", "sleep": "系统/IO", "query": "系统/IO",
+	"http": "网络/IO", "socket": "网络/IO", "net": "网络/IO",
+	// 并发 / 内存
+	"thread": "并发", "go": "并发", "async": "并发", "await": "并发",
+	"goroutine": "并发", "chan": "并发", "select": "并发",
+	"new": "内存/类型", "make": "内存/类型", "delete": "内存/类型",
+}
+
+// rejectReservedConstruct 在词法阶段拦下非图灵构造；命中返回带构造类别的错误。
+func rejectReservedConstruct(word string) error {
+	if construct, ok := reservedConstructs[strings.ToLower(word)]; ok {
+		return fmt.Errorf("非图灵 DSL：拒绝 %q（%s）；表达式只允许数据字段、字面量、已登记算子与算术/比较/逻辑",
+			word, construct)
+	}
+	return nil
+}
+
 // tokenize converts a formula string into tokens
 func tokenize(formula string) ([]token, error) {
 	var tokens []token
@@ -122,6 +171,11 @@ func tokenize(formula string) ([]token, error) {
 				i++
 			}
 			word := string(runes[start:i])
+			// 非图灵白名单（I-V09.P1）：循环/分支/函数定义/导入/IO 等构造在
+			// 词法阶段拒绝，不进入「未知算子」的泛化报错。
+			if err := rejectReservedConstruct(word); err != nil {
+				return nil, err
+			}
 			// 逻辑关键字（OBS-07）：大小写不敏感，统一归一到大写形态。
 			// 注册表里也以大写登记（AND/OR/NOT），与全小写的字段名/函数名
 			// 在视觉上区分。无同名冲突（注册表无 and/or/not 字段或函数）。
