@@ -1,0 +1,57 @@
+# E-V03-2 破坏验证（e2e/v2 · TestStrategyParity · 同构测试台）
+
+判据：`go test ./e2e/v2 -run TestStrategyParity -count=1`
+被改坏的实现：进程外内核（子进程侧）的均线比较 `current > mean`
+
+## 隔离方式（2026-12-01 流程要求）
+
+破坏验证**不在共享工作树里做**：用 `git worktree add --detach %TEMP%\w2mut afb00bd`
+开临时工作树，把本批 4 个 `e2e/v2` 文件复制进去，改坏 / 复跑 / 还原全部在副本内完成；
+共享工作树只留终态。理由：共享树上「改坏→跑→还原」的窗口会撞上并行会话的复跑，
+让对方看到一次假红（W3 已发生过一次）。
+
+## 1) 改坏：只用一种变异，且改的是**进程外**那一侧
+
+变异：`parity_harness_test.go` 的 `momentumDecideSidecar` 里
+`up := current > mean` → `up := current >= mean`（「持平算上穿」）。
+
+命令与结果：
+
+```
+$ go test ./e2e/v2 -run TestStrategyParity -count=1
+        parity_test.go:90: E-V03-2 失败：两个内核的意图序列不一致（1 处）：
+              want: #7 symbol="600000.SH" weight=0 reason="buy"
+              got : #7 symbol="600000.SH" weight=0.5 reason="buy"
+        parity_test.go:90: E-V03-2 失败：两个内核的意图序列不一致（1 处）：
+              want: #7 symbol="000001.SZ" weight=0 reason="buy"
+              got : #7 symbol="000001.SZ" weight=0.5 reason="buy"
+--- FAIL: TestStrategyParity
+exit code : 1
+```
+
+差异落在 #7（末三根相同收盘价 ⇒ 当前 == 均值）：正确语义「持平不加仓」被改成
+「持平加仓」。这证明对拍不是「两串零的平凡相等」——改一个比较符就能被定位到具体下标。
+
+## 2) SHA256（改坏前 / 改坏后 / 还原后）
+
+```
+sha256（改坏前） = 70762D5F20E74258828733D02B3A0E26958A395A3B6D70505DC341BF952925EE
+sha256（改坏后） = 82F626C552634C1F52A55730472FCC8463CF57994CCF86439BB873A25220AB4A
+sha256（还原后） = 70762D5F20E74258828733D02B3A0E26958A395A3B6D70505DC341BF952925EE
+```
+
+还原方式：从共享工作树的同名文件整份覆盖回副本（不是手工回改一行）。
+还原前后 SHA256 相同，文件逐字节一致。
+
+## 3) 复绿
+
+```
+$ go test ./e2e/v2 -run TestStrategyParity -count=1
+ok  	tellurion/e2e/v2	0.068s
+exit code : 0
+```
+
+## 附：本次变异**未**触发的部分（如实记录边界）
+
+- 本用例只证明「意图序列一致」这一维；性能、异常路径（子进程崩溃 / 超时）不在判据内。
+- 子进程协议层的错误（响应非 JSON）由 `sidecarProcess.Decide` 直接报错，不作为分叉计入。

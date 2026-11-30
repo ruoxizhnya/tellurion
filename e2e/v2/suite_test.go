@@ -133,16 +133,6 @@ func TestK2RulesParity(t *testing.T) {
 	assert.False(t, ok, "停牌不得成交")
 }
 
-// TestStrategyParity 对应 E-V03-2：同一策略在 Go 内核与进程外内核上意图序列一致。
-func TestStrategyParity(t *testing.T) {
-	t.Skip(skipReason + "（I-V03.P4 同构测试台）")
-}
-
-// TestMutationParity 对应 E-V03-3：变异测试只红一边即判定分叉。
-func TestMutationParity(t *testing.T) {
-	t.Skip(skipReason + "（I-V03.P5 变异测试）")
-}
-
 // TestExecutionAutonomy 对应 E-V02-2：控制面停机后执行面自治降仓（不放新风险）。
 func TestExecutionAutonomy(t *testing.T) {
 	t.Skip(skipReason + "（I-V02.P3 执行面自治：需 pkg/trading 的 risk_cache 与离线策略快照）")

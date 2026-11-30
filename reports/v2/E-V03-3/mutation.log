@@ -1,0 +1,56 @@
+# E-V03-3 破坏验证（e2e/v2 · TestMutationParity · 变异对拍）
+
+判据：`go test ./e2e/v2 -run TestMutationParity -count=1`
+被改坏的对象：**比较器本身**（`intentDiff` 恒返回「无差异」）
+
+为什么不改被测策略：E-V03-3 守的是「比较器有分辨力」——单侧变异必须判分叉，
+双侧同变异不得判分叉。把比较器打成恒等，正好验证这条判据本身会不会失效；
+改策略实现只会重复 E-V03-2 的验证。
+
+## 隔离方式
+
+与 E-V03-2 同一份临时工作树（`git worktree add --detach %TEMP%\w2mut afb00bd`），
+改坏 / 复跑 / 还原都在副本内完成，共享工作树只留终态。
+
+## 1) 改坏：`intentDiff` 函数体首行插入 `return nil`
+
+```
+$ go test ./e2e/v2 -run TestMutationParity -count=1
+--- FAIL: TestMutationParity/数值变异（进程内）⇒_必分叉
+        Messages: E-V03-3 失败：变异未被发现（比较器无分辨力）。理由：#2~#4 上穿段的目标权重 0.5 → 0.45，权重是意图的一部分，必须看见
+--- FAIL: TestMutationParity/数值变异（进程外）⇒_必分叉
+--- FAIL: TestMutationParity/方向变异（进程内）⇒_必分叉
+--- FAIL: TestMutationParity/时序变异（进程外）⇒_必分叉
+--- FAIL: TestMutationParity
+exit code : 1
+```
+
+四条「必分叉」用例一起变红，两条「不得分叉」用例仍绿 —— 这正是期望形态：
+比较器失去了分辨力，而「两侧同 bug」那条本来就期望「无差异」，所以它不会替比较器背锅。
+
+## 2) SHA256（改坏前 / 改坏后 / 还原后）
+
+```
+sha256（改坏前） = 70762D5F20E74258828733D02B3A0E26958A395A3B6D70505DC341BF952925EE
+sha256（改坏后） = FE08DD4110992BDE9FB67D17451DC831598417D79FF6320BCFAE00059B5C9A16
+sha256（还原后） = 70762D5F20E74258828733D02B3A0E26958A395A3B6D70505DC341BF952925EE
+```
+
+还原方式：从共享工作树的同名文件整份覆盖回副本。还原前后 SHA256 相同，逐字节一致。
+
+## 3) 复绿
+
+```
+$ go test ./e2e/v2 -run TestMutationParity -count=1
+ok  	tellurion/e2e/v2	0.134s
+exit code : 0
+```
+
+## 附：变异清单与期望（可复核）
+
+| 变异 | 注入侧 | 期望 | 依据 |
+|---|---|---|---|
+| `weight_drift`（权重 ×0.9） | 进程内 / 进程外 | 分叉 | 权重是意图的一部分，0.5 与 0.45 不同 |
+| `invert`（均线上下判断反向） | 进程内 | 分叉 | 意图方向整体翻转 |
+| `warmup_early`（预热少一根） | 进程外 | 分叉 | 时序差异同样是分叉 |
+| `weight_drift` | 两侧同时 | 不分叉 | 同构台判「是否一致」，不判「实现是否绝对正确」 |
