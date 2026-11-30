@@ -27,6 +27,29 @@ import (
 // 上限只兜「恶意/畸形超大 body」的底。
 const maxBacktestJobBodyBytes = 32 << 20
 
+// CORE-BACKTEST-ASYNC-WRITETIMEOUT（2026-11-30）：两条路里选了 **A（异步 202 +
+// job 轮询）** 作为长任务的载体 —— 长区间回测的证据在 run 账本（`run.backtest_jobs`
+// / `run.backtest_results` + 三 hash），不该由一次 HTTP 响应的时长决定成败，
+// 这与 v2.0「可复现、证据优先」一致；异步作业由 worker 在进程内跑，不经过本
+// 进程的 HTTP 写超时。B（全局放宽 `WriteTimeout`）被否：它会同时放宽所有路由，
+// 且仍让 HTTP 写超时成为长任务的判据。
+//
+// 兼容腿：存量同步客户端（legacy 信封）今天按 200 + 完整 body 消费，不能改契约。
+// 服务级 `WriteTimeout=60s`（pkg/bootstrap/server.go）对 300 只 × 20 个交易日
+// （实测 >120s）必然截断成 EOF，因此**只对这一个路由**把单请求写截止时间放宽到
+// 运行预算之外 —— 不算 B，因为作用域是单请求、上限由既有 run 预算决定。
+const (
+	syncBacktestRunBudget  = 10 * time.Minute
+	syncBacktestWriteSlack = 2 * time.Minute
+)
+
+// extendWriteDeadline 把当前响应的写截止时间推到 now+budget。
+// 失败时只返回错误让调用方记日志：写不进去比「拒绝请求」更接近现状
+// （服务级 WriteTimeout 仍然生效），且部分 ResponseWriter 包装器不支持。
+func extendWriteDeadline(w http.ResponseWriter, budget time.Duration) error {
+	return http.NewResponseController(w).SetWriteDeadline(time.Now().Add(budget))
+}
+
 // backtestRequestEnvelope 是同步回测端点的 **API 层** DTO（D7）。
 //
 // 它比冻结的 contracts.BacktestRequest 多一个 `market` 字段，这就是市场名
@@ -221,7 +244,11 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 						Msg("strategy_ref passed the asset promote gate")
 					baseCtx = backtest.WithStrategyAssetIdentity(baseCtx, *identity)
 				}
-				ctx, cancel := context.WithTimeout(baseCtx, 10*time.Minute)
+				if err := extendWriteDeadline(c.Writer, syncBacktestRunBudget+syncBacktestWriteSlack); err != nil {
+					// 不拒绝请求：退回服务级 60s（现状），但把原因留在日志里。
+					logger.Warn().Err(err).Msg("failed to extend write deadline for sync backtest; falling back to server WriteTimeout")
+				}
+				ctx, cancel := context.WithTimeout(baseCtx, syncBacktestRunBudget)
 				defer cancel()
 				result, err := runner.RunBacktest(ctx, req)
 				if err != nil {
