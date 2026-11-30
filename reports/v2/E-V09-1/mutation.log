@@ -48,3 +48,42 @@ $ go test ./pkg/expression -run TestRejectNonTuring -count=1     → exit 0
 - 语句层构造：赋值 `=`、语句分隔 `;`、字符串、数组下标、代码块、注释
 - 反向防误杀：`open`（行情字段）与 `close > 0 AND open > 0` 等合法表达式照常通过；
   用户函数（`f(close)` / `recursive(...)`）由 L1 闸门以「未登记算子」拒绝。
+
+## 破坏 2（I-V09.P2）：窗口/周期闸门失效
+
+文件：`pkg/expression/registry.go`（`validateNode` 的 `PositiveIntParams` 分支）
+原始 SHA256：`10A55FB42B5F9B7B74D11FE9BB428365D2A3765464BC92EC774059E8F5902E94`
+
+改坏点：把 `if v < 1 || v != math.Trunc(v)` 改成 `if false && (...)`，
+让 0 / 负数 / 非整数窗口不再被拒绝。
+
+```
+$ go test ./pkg/expression -run TestOperatorSpec -count=1     → exit 1
+```
+
+失败举证：
+
+```
+    operator_spec_test.go:130: "ts_mean(close, -5)" 过了闸门 —— 窗口/周期必须是 ≥1 的整数
+    operator_spec_test.go:130: "ts_mean(close, 2.5)" 过了闸门 —— 窗口/周期必须是 ≥1 的整数
+    operator_spec_test.go:130: "ts_delay(close, 0)" 过了闸门 —— 窗口/周期必须是 ≥1 的整数
+    operator_spec_test.go:130: "ts_corr(close, open, 0)" 过了闸门 —— 窗口/周期必须是 ≥1 的整数
+FAIL
+```
+
+还原：逐字节回滚 `registry.go`
+还原后 SHA256：`10A55FB42B5F9B7B74D11FE9BB428365D2A3765464BC92EC774059E8F5902E94`
+（与原始值逐字节一致）
+
+```
+$ go test ./pkg/expression -run TestOperatorSpec -count=1     → exit 0
+```
+
+## 附：I-V09.P2 的声明面
+
+- 每个算子的 `OperatorSpec`（签名 / Lookback / Causal / State / Warmup / Init /
+  NaNPolicy）逐项非空且在受控词表内；`State=true` ⇒ `Lookback=0` 且 `Init` 非 `none`。
+- 窗口/周期位（`PositiveIntParams`）必须是 `ScalarParams` 的子集，越界即注册表错误。
+- 常量折叠口径（`constantFloat`）同时服务窗口闸门与 warmup 推导：`ts_mean(close, 10/2)`
+  的 warmup 与求值窗口都按 5 计算。
+

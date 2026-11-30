@@ -6,4 +6,4 @@
 
 ## [T] 单测证据
 
-- `E-V09-1` — 非法语法拒绝（`pkg/expression` 的 `TestRejectNonTuring`；破坏验证留痕见 `reports/v2/E-V09-1/mutation.log`）
+- `E-V09-1` — 非法语法拒绝（`pkg/expression` 的 `TestRejectNonTuring` / `TestOperatorSpec`；破坏验证留痕见 `reports/v2/E-V09-1/mutation.log`）

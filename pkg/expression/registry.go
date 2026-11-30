@@ -38,6 +38,7 @@ package expression
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -108,6 +109,20 @@ type OperatorDef struct {
 	// 任何序列数据」：字面量、纯常量的 + - * / ^ 与一元变换都算标量；
 	// 出现 IdentifierNode / 时序算子 / 横截面算子则不算。见 isConstantExpr。
 	ScalarParams []int
+
+	// PositiveIntParams 声明哪些参数位必须是 **≥1 的整数常量**（窗口 / 周期）。
+	// 索引从 0 起；nil 表示该算子没有窗口/周期参数位。
+	//
+	// ─── 为什么单列（I-V09.P2）─────────────────────────────────────
+	// 标量闸门只回答「是不是常量」，不回答「这个常量能不能当窗口」。
+	// 实测病灶：`ts_mean(close, 0)`、`ts_delay(close, 0)` 过得了标量闸门，
+	// 求值时窗口 ≤0 → 算子直接返回空序列（**整条序列静默缺失**，不是报错）；
+	// `ts_mean(close, 2.5)` 被 int() 截断成 2 —— 书写者以为的窗口与实际
+	// 执行的不是一个数。两者都是「假合法」：闸门放行、结果无声变形。
+	//
+	// 故窗口/周期位在解析期要求：常量表达式 + 有限 + 整数值 + ≥1。
+	// 允许 `10/2` 这类常量写法（与 ScalarParams 同口径，避免误拒）。
+	PositiveIntParams []int
 
 	// selfWarmup / selfLookback：本算子**自身**对 warmup / lookback 的贡献，
 	// 按实参推导（args 为该算子的参数 AST）。nil ⇒ 贡献 0。
@@ -232,85 +247,95 @@ var operatorRegistry = map[string]OperatorDef{
 	// ══ 时序算子（存量 FIR，stateless，causal，Lookback/Warmup 由参数决定）══
 	"ts_mean": {
 		Name: "ts_mean", Category: CatTimeSeries, Arity: 2,
-		ScalarParams: []int{1},
-		Spec:         seriesStatelessSpec("ts_mean", "ts_mean : Series × Scalar → Series"),
-		selfWarmup:   windowSelfWarmup,
-		selfLookback: windowSelfLookback,
-		tsEval:       func(args [][]float64) ([]float64, error) { return tsMean(args[0], int(firstScalar(args[1]))), nil },
+		ScalarParams:      []int{1},
+		PositiveIntParams: []int{1},
+		Spec:              seriesStatelessSpec("ts_mean", "ts_mean : Series × Scalar → Series"),
+		selfWarmup:        windowSelfWarmup,
+		selfLookback:      windowSelfLookback,
+		tsEval:            func(args [][]float64) ([]float64, error) { return tsMean(args[0], int(firstScalar(args[1]))), nil },
 	},
 	"ts_std": {
 		Name: "ts_std", Category: CatTimeSeries, Arity: 2,
-		ScalarParams: []int{1},
-		Spec:         seriesStatelessSpec("ts_std", "ts_std : Series × Scalar → Series"),
-		selfWarmup:   windowSelfWarmup,
-		selfLookback: windowSelfLookback,
-		tsEval:       func(args [][]float64) ([]float64, error) { return tsStd(args[0], int(firstScalar(args[1]))), nil },
+		ScalarParams:      []int{1},
+		PositiveIntParams: []int{1},
+		Spec:              seriesStatelessSpec("ts_std", "ts_std : Series × Scalar → Series"),
+		selfWarmup:        windowSelfWarmup,
+		selfLookback:      windowSelfLookback,
+		tsEval:            func(args [][]float64) ([]float64, error) { return tsStd(args[0], int(firstScalar(args[1]))), nil },
 	},
 	"ts_sum": {
 		Name: "ts_sum", Category: CatTimeSeries, Arity: 2,
-		ScalarParams: []int{1},
-		Spec:         seriesStatelessSpec("ts_sum", "ts_sum : Series × Scalar → Series"),
-		selfWarmup:   windowSelfWarmup,
-		selfLookback: windowSelfLookback,
-		tsEval:       func(args [][]float64) ([]float64, error) { return tsSum(args[0], int(firstScalar(args[1]))), nil },
+		ScalarParams:      []int{1},
+		PositiveIntParams: []int{1},
+		Spec:              seriesStatelessSpec("ts_sum", "ts_sum : Series × Scalar → Series"),
+		selfWarmup:        windowSelfWarmup,
+		selfLookback:      windowSelfLookback,
+		tsEval:            func(args [][]float64) ([]float64, error) { return tsSum(args[0], int(firstScalar(args[1]))), nil },
 	},
 	"ts_max": {
 		Name: "ts_max", Category: CatTimeSeries, Arity: 2,
-		ScalarParams: []int{1},
-		Spec:         seriesStatelessSpec("ts_max", "ts_max : Series × Scalar → Series"),
-		selfWarmup:   windowSelfWarmup,
-		selfLookback: windowSelfLookback,
-		tsEval:       func(args [][]float64) ([]float64, error) { return tsMax(args[0], int(firstScalar(args[1]))), nil },
+		ScalarParams:      []int{1},
+		PositiveIntParams: []int{1},
+		Spec:              seriesStatelessSpec("ts_max", "ts_max : Series × Scalar → Series"),
+		selfWarmup:        windowSelfWarmup,
+		selfLookback:      windowSelfLookback,
+		tsEval:            func(args [][]float64) ([]float64, error) { return tsMax(args[0], int(firstScalar(args[1]))), nil },
 	},
 	"ts_min": {
 		Name: "ts_min", Category: CatTimeSeries, Arity: 2,
-		ScalarParams: []int{1},
-		Spec:         seriesStatelessSpec("ts_min", "ts_min : Series × Scalar → Series"),
-		selfWarmup:   windowSelfWarmup,
-		selfLookback: windowSelfLookback,
-		tsEval:       func(args [][]float64) ([]float64, error) { return tsMin(args[0], int(firstScalar(args[1]))), nil },
+		ScalarParams:      []int{1},
+		PositiveIntParams: []int{1},
+		Spec:              seriesStatelessSpec("ts_min", "ts_min : Series × Scalar → Series"),
+		selfWarmup:        windowSelfWarmup,
+		selfLookback:      windowSelfLookback,
+		tsEval:            func(args [][]float64) ([]float64, error) { return tsMin(args[0], int(firstScalar(args[1]))), nil },
 	},
 	"ts_delay": {
 		Name: "ts_delay", Category: CatTimeSeries, Arity: 2,
-		ScalarParams: []int{1},
-		Spec:         seriesStatelessSpec("ts_delay", "ts_delay : Series × Scalar → Series"),
-		selfWarmup:   periodSelfWarmup,
-		selfLookback: periodSelfLookback,
-		tsEval:       func(args [][]float64) ([]float64, error) { return tsDelay(args[0], int(firstScalar(args[1]))), nil },
+		ScalarParams:      []int{1},
+		PositiveIntParams: []int{1},
+		Spec:              seriesStatelessSpec("ts_delay", "ts_delay : Series × Scalar → Series"),
+		selfWarmup:        periodSelfWarmup,
+		selfLookback:      periodSelfLookback,
+		tsEval:            func(args [][]float64) ([]float64, error) { return tsDelay(args[0], int(firstScalar(args[1]))), nil },
 	},
 	"ts_delta": {
 		Name: "ts_delta", Category: CatTimeSeries, Arity: 2,
-		ScalarParams: []int{1},
-		Spec:         seriesStatelessSpec("ts_delta", "ts_delta : Series × Scalar → Series"),
-		selfWarmup:   periodSelfWarmup,
-		selfLookback: periodSelfLookback,
-		tsEval:       func(args [][]float64) ([]float64, error) { return tsDelta(args[0], int(firstScalar(args[1]))), nil },
+		ScalarParams:      []int{1},
+		PositiveIntParams: []int{1},
+		Spec:              seriesStatelessSpec("ts_delta", "ts_delta : Series × Scalar → Series"),
+		selfWarmup:        periodSelfWarmup,
+		selfLookback:      periodSelfLookback,
+		tsEval:            func(args [][]float64) ([]float64, error) { return tsDelta(args[0], int(firstScalar(args[1]))), nil },
 	},
 	"ts_pct_change": {
 		Name: "ts_pct_change", Category: CatTimeSeries, Arity: 2,
-		ScalarParams: []int{1},
-		Spec:         seriesStatelessSpec("ts_pct_change", "ts_pct_change : Series × Scalar → Series"),
-		selfWarmup:   periodSelfWarmup,
-		selfLookback: periodSelfLookback,
-		tsEval:       func(args [][]float64) ([]float64, error) { return tsPctChange(args[0], int(firstScalar(args[1]))), nil },
+		ScalarParams:      []int{1},
+		PositiveIntParams: []int{1},
+		Spec:              seriesStatelessSpec("ts_pct_change", "ts_pct_change : Series × Scalar → Series"),
+		selfWarmup:        periodSelfWarmup,
+		selfLookback:      periodSelfLookback,
+		tsEval:            func(args [][]float64) ([]float64, error) { return tsPctChange(args[0], int(firstScalar(args[1]))), nil },
 	},
 	"ts_corr": {
 		Name: "ts_corr", Category: CatTimeSeries, Arity: 3,
-		ScalarParams: []int{2},
-		Spec:         seriesStatelessSpec("ts_corr", "ts_corr : Series × Series × Scalar → Series"),
-		selfWarmup:   windowSelfWarmupAt2,
-		selfLookback: windowSelfLookbackAt2,
+		ScalarParams:      []int{2},
+		PositiveIntParams: []int{2},
+		Spec:              seriesStatelessSpec("ts_corr", "ts_corr : Series × Series × Scalar → Series"),
+		selfWarmup:        windowSelfWarmupAt2,
+		selfLookback:      windowSelfLookbackAt2,
 		tsEval: func(args [][]float64) ([]float64, error) {
 			return tsCorr(args[0], args[1], int(firstScalar(args[2]))), nil
 		},
 	},
 	"ts_rank": {
 		Name: "ts_rank", Category: CatTimeSeries, Arity: 2,
-		ScalarParams: []int{1},
-		Spec:         seriesStatelessSpec("ts_rank", "ts_rank : Series × Scalar → Series"),
-		selfWarmup:   windowSelfWarmup,
-		selfLookback: windowSelfLookback,
-		tsEval:       func(args [][]float64) ([]float64, error) { return tsRank(args[0], int(firstScalar(args[1]))), nil },
+		ScalarParams:      []int{1},
+		PositiveIntParams: []int{1},
+		Spec:              seriesStatelessSpec("ts_rank", "ts_rank : Series × Scalar → Series"),
+		selfWarmup:        windowSelfWarmup,
+		selfLookback:      windowSelfLookback,
+		tsEval:            func(args [][]float64) ([]float64, error) { return tsRank(args[0], int(firstScalar(args[1]))), nil },
 	},
 
 	// ══ L2 递推算子（K3 切片 2；stateful，causal，Lookback=∞ 走 State 约定）══
@@ -319,10 +344,11 @@ var operatorRegistry = map[string]OperatorDef{
 	// 不在 expression 里写第二份递推（ADR-028 §7 双实现共享核）。
 	"ts_rma": {
 		Name: "ts_rma", Category: CatTimeSeries, Arity: 2,
-		ScalarParams: []int{1},
-		Spec:         recursiveSpec("ts_rma", "ts_rma : Series × Scalar → Series", "sma(first,N)"),
-		selfWarmup:   rmaSelfWarmup,
-		selfLookback: stateSelfLookback, // ∞（0 + State=true）
+		ScalarParams:      []int{1},
+		PositiveIntParams: []int{1},
+		Spec:              recursiveSpec("ts_rma", "ts_rma : Series × Scalar → Series", "sma(first,N)"),
+		selfWarmup:        rmaSelfWarmup,
+		selfLookback:      stateSelfLookback, // ∞（0 + State=true）
 		tsEval: func(args [][]float64) ([]float64, error) {
 			return indicator.RMABatch(args[0], int(firstScalar(args[1])))
 		},
@@ -577,11 +603,60 @@ func literalFloatAt(args []Node, idx int) (float64, bool) {
 	if idx < 0 || idx >= len(args) {
 		return 0, false
 	}
-	lit, ok := args[idx].(*LiteralNode)
-	if !ok {
+	return constantFloat(args[idx])
+}
+
+// constantFloat 求一个**常量表达式**的数值（I-V09.P2：窗口闸门与 warmup /
+// lookback 推导共用）。
+//
+// 只认字面量与纯常量的算术/一元变换：IdentifierNode、时序/横截面算子一律
+// false（它们产出序列，不是标量）。结果非有限（NaN/±Inf，例如 1/0）也返回
+// false —— 窗口必须是有限整数。
+func constantFloat(node Node) (float64, bool) {
+	switch n := node.(type) {
+	case *LiteralNode:
+		return n.Value, true
+	case *UnaryOpNode:
+		v, ok := constantFloat(n.Expr)
+		if !ok {
+			return 0, false
+		}
+		out := applyUnaryOp(n.Op, v)
+		return out, isFiniteFloat(out)
+	case *BinaryOpNode:
+		l, ok := constantFloat(n.Left)
+		if !ok {
+			return 0, false
+		}
+		r, ok := constantFloat(n.Right)
+		if !ok {
+			return 0, false
+		}
+		out := applyBinaryOp(n.Op, l, r)
+		return out, isFiniteFloat(out)
+	case *FunctionNode:
+		// 只折叠一元逐元素算子（neg/abs/log/sqrt/sign/exp）。这里**不查注册表**：
+		// operatorRegistry 的初始化会引用 selfWarmup → literalIntAt → 本函数，
+		// 查表会形成 Go 的 initialization cycle。未登记算子 / 时序算子 /
+		// 横截面算子经 applyUnaryOp 落到 default 分支返回 NaN，被 isFiniteFloat
+		// 拒绝 —— 与查表判据等价（产出序列的算子不可能给出有限标量）。
+		if len(n.Args) != 1 {
+			return 0, false
+		}
+		v, ok := constantFloat(n.Args[0])
+		if !ok {
+			return 0, false
+		}
+		out := applyUnaryOp(n.Name, v)
+		return out, isFiniteFloat(out)
+	default:
 		return 0, false
 	}
-	return lit.Value, true
+}
+
+// isFiniteFloat 报告 v 是有限数（排除 NaN / ±Inf）。
+func isFiniteFloat(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 // ─── 查表 API ─────────────────────────────────────────────────────────
@@ -618,11 +693,12 @@ func AvailableOperators() []string {
 // 只需要声明本身（七项 Spec + 语法维度），不需要求值绑定，也不能让调用方
 // 拿到内部函数字段。
 type OperatorDefView struct {
-	Name         string
-	Category     OpCategory
-	Arity        int
-	Spec         indicator.OperatorSpec
-	ScalarParams []int
+	Name              string
+	Category          OpCategory
+	Arity             int
+	Spec              indicator.OperatorSpec
+	ScalarParams      []int
+	PositiveIntParams []int
 	// Found 为 false 表示名字未登记；此时其余字段为零值。
 	Found bool
 }
@@ -635,12 +711,13 @@ func LookupOperator(name string) OperatorDefView {
 		return OperatorDefView{}
 	}
 	return OperatorDefView{
-		Name:         def.Name,
-		Category:     def.Category,
-		Arity:        def.Arity,
-		Spec:         def.Spec,
-		ScalarParams: append([]int(nil), def.ScalarParams...),
-		Found:        true,
+		Name:              def.Name,
+		Category:          def.Category,
+		Arity:             def.Arity,
+		Spec:              def.Spec,
+		ScalarParams:      append([]int(nil), def.ScalarParams...),
+		PositiveIntParams: append([]int(nil), def.PositiveIntParams...),
+		Found:             true,
 	}
 }
 
@@ -932,6 +1009,24 @@ func validateNode(node Node, path string) error {
 			if !isConstantExpr(n.Args[i]) {
 				return fmt.Errorf("%s: operator %q 的第 %d 个参数必须是标量（常量），got %s",
 					path, n.Name, i, describeNode(n.Args[i]))
+			}
+		}
+		// I-V09.P2：窗口 / 周期位必须是「≥1 的整数常量」。标量闸门只保证
+		// 「是常量」，不保证能当窗口用 —— `ts_mean(close,0)` / `ts_delay(close,0)`
+		// 会让算子静默返回空序列，`ts_mean(close,2.5)` 会被 int() 截断成 2。
+		for _, i := range def.PositiveIntParams {
+			if i < 0 || i >= len(n.Args) {
+				return fmt.Errorf("%s: operator %q 的 PositiveIntParams 声明越界 [%d]（arity=%d，注册表错误）",
+					path, n.Name, i, len(n.Args))
+			}
+			v, ok := constantFloat(n.Args[i])
+			if !ok {
+				return fmt.Errorf("%s: operator %q 的第 %d 个参数必须是整数常量（窗口/周期），got %s",
+					path, n.Name, i, describeNode(n.Args[i]))
+			}
+			if v < 1 || v != math.Trunc(v) {
+				return fmt.Errorf("%s: operator %q 的第 %d 个参数必须是 ≥1 的整数（窗口/周期），got %g",
+					path, n.Name, i, v)
 			}
 		}
 		for i, arg := range n.Args {
