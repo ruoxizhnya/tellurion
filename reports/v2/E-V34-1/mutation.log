@@ -1,0 +1,82 @@
+# E-V34-1 · ADT 口径（I-V34.P1）破坏验证
+
+- 条目：I-V34.P1 `pkg/backtest/adt.go` + `adt_test.go`
+- 判据命令：`go test ./pkg/backtest -run TestADT -v`
+- 验证环境：**独立 worktree**（`%TEMP%\wt-v34p1`，`git worktree add` 于基线提交），
+  共享工作树只留终态，不在其中「改坏 → 跑 → 还原」。
+- 验证日：2026-12-01
+
+## 口径裁决（随本条落定，供后续 P2/P3 消费）
+
+- ADT = **20 个交易日成交量（股）的中位**。按股数而非成交额收敛：core 既有参与率
+  链路（`pkg/backtest/tracker` 的 liquidityFactor、`cmd/dualrun` 的 participationCap、
+  `pkg/execalgo` 切片、`pkg/risk` 裁剪器的 ADT 闸）全是股数量纲，引入成交额等于再造
+  第二套量纲；成交额口径留给容量-成本曲线（I-V34.P5 / E-V34-3）。
+- 停牌（`Volume <= 0`）从样本中**剔除而不补 0**；剔除后有效观测 < 10（半个窗口）即
+  不可用。新股有 bar 交易日 < 20 即不可用，不做「有几天算几天」的降级。
+- 失败时返回零值 ADT + 错误，不存在「0 = 没有流动性」的成功路径；消费侧由
+  `pkg/risk/clipper.go` 的流动性闸（ADT 非正 ⇒ 拒绝执行）兜住，与 V-22「Sigma==0
+  不是零冲击」同一不变量。
+
+## 三处变异（每处单独注入、跑完即还原）
+
+1. **停牌剔除失效**：`if !positive(bar.Volume) {` → `if false {`
+   ⇒ 停牌 bar 被当 0 计入样本；`停牌剔除` 子用例的观测数 16→20、中位 850→650，
+   `停牌过半` 子用例不再报错。exit 1 + FAIL。
+2. **as-of 过滤失效**：`if bar.Date.After(asOf) {` → `if false {`
+   ⇒ 未来天量 bar 进窗口；`as-of` 子用例中位 1079.5→1080.5、`LastDate` 前移一天，
+   `无历史` 子用例不再报错。exit 1 + FAIL。
+3. **偶数观测的中位定义**：`(samples[mid-1] + samples[mid]) / 2` → `samples[mid]`
+   ⇒ 改为取上中位；`20 日中位` 子用例 10.5→11，另两个子用例同步偏移。exit 1 + FAIL。
+
+## 四要素留痕
+
+见下：改坏后的失败证据（非零 exit + FAIL）、还原前后的两处 SHA256、逐字节一致声明、
+复绿退出码。
+
+```
+baseline sha256: EF012AC5D28C69EB9CD43C5AA0F11B09D5828CF3F1E66CEC664178E171A5DED9
+baseline bytes: 8713
+===== mutation A / suspension filter off : exit 1 =====
+--- FAIL: TestADT (0.00s)
+    --- FAIL: TestADT/停牌剔除：零量_bar_不进样本，也不补_0 (0.00s)
+        adt_test.go:121: expected: 16 actual: 20
+        adt_test.go:122: expected: 850 actual: 650
+    --- FAIL: TestADT/停牌过半：有效观测不足半个窗口_⇒_不可用 (0.00s)
+        adt_test.go:138: An error is expected but got nil.
+FAIL
+FAIL	tellurion/pkg/backtest	0.073s
+FAIL
+===== mutation B / as-of filter off : exit 1 =====
+--- FAIL: TestADT (0.00s)
+    --- FAIL: TestADT/as-of：asOf_之后的_bar_不进窗口，早于窗口的_bar_也不进 (0.00s)
+        adt_test.go:97: volume bits expected 0x4090de0000000000 actual 0x4090e20000000000（未来 bar 泄漏）
+        adt_test.go:100: expected: 1079.5 actual: 1080.5
+        adt_test.go:101: LastDate expected 2026-11-29 actual 2026-11-30
+    --- FAIL: TestADT/无历史_⇒_不可用 (0.00s)
+        adt_test.go:165: Expected error with "backtest: ADT 不可用（截至 asOf 无任何日线）" in chain but got nil.
+FAIL
+FAIL	tellurion/pkg/backtest	0.071s
+FAIL
+===== mutation C / even median -> upper middle : exit 1 =====
+--- FAIL: TestADT (0.00s)
+    --- FAIL: TestADT/20_日中位：偶数个观测取中间两个的均值 (0.00s)
+        adt_test.go:71: expected: 10.5 actual: 11
+    --- FAIL: TestADT/停牌剔除：零量_bar_不进样本，也不补_0 (0.00s)
+        adt_test.go:122: expected: 850 actual: 900
+    --- FAIL: TestADT/as-of：asOf_之后的_bar_不进窗口，早于窗口的_bar_也不进 (0.00s)
+        adt_test.go:100: expected: 1079.5 actual: 1080
+FAIL
+FAIL	tellurion/pkg/backtest	0.073s
+FAIL
+restored sha256: EF012AC5D28C69EB9CD43C5AA0F11B09D5828CF3F1E66CEC664178E171A5DED9
+restored bytes: 8713
+restored byte-identical to baseline: True
+===== restored / green : exit 0 =====
+ok  	tellurion/pkg/backtest	(cached)
+```
+
+- 还原前后 SHA256：`EF012AC5D28C69EB9CD43C5AA0F11B09D5828CF3F1E66CEC664178E171A5DED9`
+  （改坏前）与 `EF012AC5D28C69EB9CD43C5AA0F11B09D5828CF3F1E66CEC664178E171A5DED9`
+  （还原后），均为 8713 字节，逐字节一致（脚本内 `-ceq` 全文比较返回 True）。
+- 复绿退出码：0（`go test ./pkg/backtest -run TestADT`）。
