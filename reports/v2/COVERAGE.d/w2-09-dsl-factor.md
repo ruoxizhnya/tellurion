@@ -8,3 +8,4 @@
 
 - `E-V09-1` — 非法语法拒绝（`pkg/expression` 的 `TestRejectNonTuring` / `TestOperatorSpec`；破坏验证留痕见 `reports/v2/E-V09-1/mutation.log`）
 - `E-V09-2` — 双引擎差分（`pkg/expression` 的 `TestDualEngineEquivalence`：批量 vs 逐 bar 前缀 + `indicator.Step` 三路对拍；破坏验证留痕见 `reports/v2/E-V09-2/mutation.log`）
+- `E-V09-3` — 资源配额超限拒绝（`pkg/expression` 的 `TestLimits`：节点/深度/窗口/回看/规模/内存/时间；破坏验证留痕见 `reports/v2/E-V09-3/mutation.log`）

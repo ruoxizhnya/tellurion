@@ -1,0 +1,48 @@
+# E-V09-3 破坏验证日志（I-V09.P4：资源配额）
+
+依据：设计 §3 的 E-V09-3 行（超限拒绝）与 §2.2 W2 施工单 ⑭。
+判据测试：`TestLimits`（`go test ./pkg/expression -run TestLimits -v`）。
+
+## 基线
+
+```
+$ go test ./pkg/expression -run TestLimits -count=1     → exit 0
+```
+
+## 破坏 1：节点数配额失效
+
+文件：`pkg/expression/limits.go`（`CheckExpression` 的 walk 访问器）
+原始 SHA256：`BA8FFFB3412D58781934D0CD417AF74830B0012898043F0A2C05FF900ADE1E08`
+
+改坏点：把 `if l.MaxNodes > 0 && nodes > l.MaxNodes` 改成
+`if false && l.MaxNodes > 0 && nodes > l.MaxNodes` —— 节点数不再受控。
+
+```
+$ go test ./pkg/expression -run TestLimits -count=1     → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestLimits (0.00s)
+    --- FAIL: TestLimits/节点数超限 (0.00s)
+        limits_test.go:58: 期望触发 "nodes" 配额，实际未拒绝
+FAIL
+```
+
+还原：逐字节回滚 `limits.go`
+还原后 SHA256：`BA8FFFB3412D58781934D0CD417AF74830B0012898043F0A2C05FF900ADE1E08`
+（与原始值逐字节一致）
+
+```
+$ go test ./pkg/expression -run TestLimits -count=1     → exit 0
+```
+
+## 附：配额覆盖面
+
+- 节点数（`nodes`）与嵌套深度（`depth`）：AST 访问器单遍计数。
+- 窗口（`window`）：`PositiveIntParams` 常量折叠值 vs `MaxWindow`。
+- 有限回看（`lookback`）：`DeriveLookback`；递推算子的 ∞ 回看不被误拒。
+- 规模（`symbols` / `bars`）与结果内存估算（`memory = symbols×bars×8`）。
+- 时间预算（`time`）：`EvalBudget.Exceeded()` 携带已用/上限纳秒，供批量宿主
+  在候选之间中止；零值 `Limits{}` 显式表示不限，负数配置一律拒绝。
