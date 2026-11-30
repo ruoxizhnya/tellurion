@@ -99,6 +99,13 @@ reports/**/*.json
 reports/**/*.txt
 reports/**/*dualrun*.md
 
+# ── V2.0 证据留痕（reports/v2/**）──────────────────
+# 上面的全局 `*.log` 会吞掉 W1-00 证据门禁（`internal/repoguard/v2_evidence_test.go`）
+# 要求**入库**的 `mutation.log`：门禁读的是入库证据，日志被忽略就等于证据永远进不来，
+# core 的任何 `[T]`/`[R]` 条目都会恒红。取反只放行这一种文件（路径窄到 reports/v2/ 下），
+# 不影响其它日志的忽略规则。
+!reports/v2/**/mutation.log
+
 # ── AI Session State (gitignored, per-session) ─────
 .session/
 .session/*

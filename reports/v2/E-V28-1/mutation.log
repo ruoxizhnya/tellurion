@@ -1,0 +1,46 @@
+E-V28-1 破坏验证（pkg/marketdata · TestAssembly）
+依据：V2.0 实现设计 §0「判据纪律」（每条判据必须留改坏即红、逐字节还原复绿的证据）。
+执行日：2026-12-01。执行人：core 仓 W0 施工（marketdata 腿）。
+测试命令：go test ./pkg/marketdata -run TestAssembly -count=1
+
+────────────────────────────────────────────────────────────────────
+M1-a 去掉 visible_at 校验（等价变异，存活）
+────────────────────────────────────────────────────────────────────
+改动：pkg/marketdata/marketbar_assembly.go
+      if row.VisibleAt.IsZero() → if false && row.VisibleAt.IsZero()
+SHA256 改前：756C4F5641F183CC7AA7E2A1D6C7D453AC41BC08192E0BC3A28D385D5C181249
+命令：go test ./pkg/marketdata -run TestAssembly -count=1
+退出码：0（测试仍绿）
+
+判定：**存活，且判为等价变异（不是漏洞）**。
+原因：契约 `market.NewMarketBar` 本体已把「缺 visible_at / 缺单位」作为构造期
+硬约束拒绝，错误文本同样点名 visible_at。装配层的这道判断是**纵深防御**，
+不是唯一执法点；把它去掉，错误仍由契约构造器抛出，行为不变。
+纪律上如实记录，不把「变异存活」伪装成「变异被杀死」。
+真正由装配层独占的判据见 M1-b。
+
+────────────────────────────────────────────────────────────────────
+M1-b 去掉「行频率与源声明不符」校验（被杀死）
+────────────────────────────────────────────────────────────────────
+改动：pkg/marketdata/marketbar_assembly.go
+      if row.Frequency != a.spec.Frequency → if false && row.Frequency != a.spec.Frequency
+SHA256 改前：756C4F5641F183CC7AA7E2A1D6C7D453AC41BC08192E0BC3A28D385D5C181249
+命令：go test ./pkg/marketdata -run TestAssembly -count=1
+退出码：1
+输出：
+  --- FAIL: TestAssembly (0.00s)
+      --- FAIL: TestAssembly/行频率与源声明不符拒绝 (0.00s)
+  FAIL  tellurion/pkg/marketdata 0.067s
+
+还原：逐字节还原（把 `false &&` 去掉），SHA256 复核
+      756C4F5641F183CC7AA7E2A1D6C7D453AC41BC08192E0BC3A28D385D5C181249 = 改前值
+复绿命令：go test ./pkg/marketdata -run TestAssembly -count=1
+退出码：0
+
+────────────────────────────────────────────────────────────────────
+结论
+────────────────────────────────────────────────────────────────────
+- 装配层独占判据（源口径 vs 行频率 / 涨跌停矛盾 / 零量不可成交 / 适配器缺失）
+  均可被变异杀死（M1-b 为代表）。
+- 契约构造器已覆盖的判据（缺 visible_at / 缺单位）在装配层是冗余兜底，
+  变异等价；这条冗余是**有意保留**的（装配层是内核输入的最后一站）。

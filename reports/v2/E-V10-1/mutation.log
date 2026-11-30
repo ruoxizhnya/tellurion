@@ -1,0 +1,47 @@
+# E-V10-1 破坏验证日志（I-V10.P1 / P2 / P3）
+
+依据：`tellurion-docs:docs/design/v2-0-implementation-design.md` §3 的 E-V10-1 行与 §0
+判据纪律（「每条新增守卫/判据都要留 reports/v2/<E-ID>/mutation.log」）。本文件是
+该纪律要求的机器可读证据，不是 AGENTS §10 Rule 3 所禁止的 `*_REPORT.md`。
+
+判据测试：`TestStateModel`（P1）、`TestPureTransition`（P2）、`TestInvariants`（P3）
+
+## 基线（未改坏，2026-12-01 实跑）
+
+```
+$ go test ./pkg/state -run TestStateModel -count=1 -v        → exit 0（PASS）
+$ go test ./pkg/state -run TestPureTransition -count=1       → exit 0
+$ go test ./pkg/state -run TestInvariants -count=1           → exit 0
+```
+
+## 破坏 1：非法状态转移被放行
+
+文件：`pkg/state/transition.go`
+原始 SHA256：`DFD67C8491A9BB806BE0912E9D3692C15D727A41B485DC52DBBF510B1FFB00ED`
+
+改坏点：`illegal()` 由「返回 `ErrIllegalTransition`」改为 `return nil`
+（等价于转移矩阵不再拒绝任何边）。
+
+```
+$ go test ./pkg/state -run "TestPureTransition|TestInvariants" -count=1   → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestInvariants: 终态下 close_position 必须失败（An error is expected but got nil）
+--- FAIL: TestInvariants: 终态下 close_run 必须失败（An error is expected but got nil）
+```
+
+还原：逐字节回滚 `transition.go`
+还原后 SHA256：`DFD67C8491A9BB806BE0912E9D3692C15D727A41B485DC52DBBF510B1FFB00ED`（与原始一致）
+
+```
+$ go test ./pkg/state -run "TestPureTransition|TestInvariants" -count=1   → exit 0
+```
+
+## 附：别名与命名决策
+
+`StateAction` 原名 `Action`，与 contracts `engine.Action`（int32 动作码）同名。
+`internal/repoguard` 的 shadow 契约类型判据（`TestNoUnlistedShadowContractTypeDeclarations`）
+当场报红，故改名为 `StateAction` 而不是登记白名单 —— 同名两份类型会各自演化。

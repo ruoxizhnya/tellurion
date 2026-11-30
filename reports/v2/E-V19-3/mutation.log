@@ -1,0 +1,36 @@
+# E-V19-3 破坏验证日志（I-V19.P2：FeatureMap）
+
+依据：设计 §3 的 E-V19-3 行与 §0 判据纪律（每条判据留 mutation.log）。
+判据测试：`TestFeatureMap`（`go test ./pkg/feature -run TestFeatureMap -v`）
+
+## 基线
+
+```
+$ go test ./pkg/feature -run TestFeatureMap -count=1     → exit 0
+```
+
+## 破坏 1：缺失返回 0 并声称「有值」
+
+文件：`pkg/feature/map.go`
+原始 SHA256：`2E371DFE77AE733E7383A9617550A5765E213CA9AF07D81C78768CD6B325DCDD`
+
+改坏点：`Get` 的缺失分支由 `return zero, false` 改为 `return zero, true`
+（= 缺失态退化成「值是 0」）。
+
+```
+$ go test ./pkg/feature -run TestFeatureMap -count=1     → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestFeatureMap/缺失是显式的，不是零值：读未写入的键必须返回「缺失」（Should be false）
+--- FAIL: TestFeatureMap/未登记键拒绝写入与读取：未登记键不得被当成「有值」
+```
+
+还原：逐字节回滚 `map.go`
+还原后 SHA256：`2E371DFE77AE733E7383A9617550A5765E213CA9AF07D81C78768CD6B325DCDD`
+
+```
+$ go test ./pkg/feature -run TestFeatureMap -count=1     → exit 0
+```

@@ -1,0 +1,36 @@
+E-V02-1 破坏验证（cmd/analysis · TestCapability，core 侧能力声明腿）
+依据：V2.0 实现设计 §0「判据纪律」。
+执行日：2026-12-01。执行人：core 仓 W0 施工（cmd/analysis 腿）。
+测试命令：go test ./cmd/analysis -run TestCapability -count=1
+
+────────────────────────────────────────────────────────────────────
+M2 把能力闸降级成「只放行」：服务身份落在未表态路由上不再拒绝
+────────────────────────────────────────────────────────────────────
+改动：cmd/analysis/route_capability.go · evaluateCapability
+      分支 `if !routeDeclared { if role == auth.RoleService { return false, capabilityDeniedNoRouteEntry } }`
+      → 该分支改为 `return true, capabilityAllowed`
+      （效果：能力闸退化成「只打审计日志、不拦请求」，正是设计点名要防的形态）
+SHA256 改前：D4AF43578667A5D2F56AFCFED8CCE937316132AE59132EDD6E0A34AB7B572D17
+命令：go test ./cmd/analysis -run TestCapability -count=1
+退出码：非 0（FAIL）
+输出：
+  --- FAIL: TestCapability (0.00s)
+      服务身份落在未表态路由上被真实拒绝 —— 期望 403，实际 200
+  FAIL  tellurion/cmd/analysis
+
+（附：同一次会话里还试过「evaluateCapability 首行直接 return true」这一更强的变异，
+同样被杀死；因会触发 go vet 的 unreachable code，只作为中间尝试，未作为正式记录。）
+
+还原：逐字节还原，SHA256 复核
+      D4AF43578667A5D2F56AFCFED8CCE937316132AE59132EDD6E0A34AB7B572D17 = 改前值
+复绿命令：go test ./cmd/analysis -run TestCapability -count=1
+退出码：0
+
+────────────────────────────────────────────────────────────────────
+未覆盖（如实）
+────────────────────────────────────────────────────────────────────
+1. 能力 claim 的**签发面**在 tellurion-kit（auth/service_token.go），本轮无该仓
+   改动权限。本仓只实现消费面（WithCapabilities → 中间件），未携带声明的真人
+   调用仍由 route_policy.go 的角色表执法。
+2. 未做「真 token 端到端」用例：需要 kit 侧 claim + 本仓装配打通，属设计
+   I-V02.P1 的 kit 腿；W0 只交 core 侧可执行切片，端到端判据仍为「未覆盖」。

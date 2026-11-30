@@ -1,0 +1,43 @@
+# E-V01-1 破坏验证日志（I-V01.P1：决策记录）
+
+依据：设计 §3 的 E-V01-1 行与 §0 判据纪律（每条判据留 mutation.log）。
+判据测试：`TestDecisionRecord`（`go test ./pkg/decision -run TestDecisionRecord -v`）
+
+## 基线
+
+```
+$ go test ./pkg/decision -run TestDecisionRecord -count=1     → exit 0
+```
+
+## 破坏 1：`info_set_hash` 缺失不再拒绝构造
+
+文件：`pkg/decision/model.go`
+原始 SHA256：`CB7502C2DB294D925BE58E2B1723ABFD26ABA6048F45DB22C4B025C922EAE9E1`
+
+改坏点：`InputSummary.Validate` 里删掉「`info_set_hash` 为空即拒绝」的分支，
+只保留形状校验（空串因此畅通）。
+
+```
+$ go test ./pkg/decision -run TestDecisionRecord -count=1     → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestDecisionRecord/info_set_hash_缺失/形状非法时拒绝构造：
+      An error is expected but got nil（缺 info_set_hash 的记录被构造出来了）
+```
+
+还原：逐字节回滚 `model.go`
+还原后 SHA256：`CB7502C2DB294D925BE58E2B1723ABFD26ABA6048F45DB22C4B025C922EAE9E1`
+
+```
+$ go test ./pkg/decision -run TestDecisionRecord -count=1     → exit 0
+```
+
+## 附：可复现性证据（同一条测试内）
+
+- `TestDecisionRecord/JSON 往返保持身份`：as_of / created_at / 输入摘要 / 证据引用
+  往返后逐项相等，且往返后的记录仍通过 `Validate`。
+- `TestDecisionRecord/假设 → 意图 → 决策记录`：假设 / 参数包 / 证据一律取自
+  经 `NewIntent` 校验过的意图，调用方无法各写一份。

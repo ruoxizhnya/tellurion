@@ -1,0 +1,53 @@
+E-V03-1 破坏验证（pkg/strategy · TestKernelPurity，core 侧切片）
+依据：V2.0 实现设计 §0「判据纪律」。
+执行日：2026-12-01。执行人：core 仓 W0 施工（strategy 腿）。
+
+说明：E-V03-1 的正式判据 `TestArtifactHash` 落在 tellurion-strategy（产物哈希），
+本仓**不重跑**、只引用。本仓在该 E- 下的可执行切片是内核纯度与声明校验，
+判据命令：go test ./pkg/strategy -run TestKernelPurity -count=1
+
+────────────────────────────────────────────────────────────────────
+M4 让内核绕过 manifest 声明校验（被杀死）
+────────────────────────────────────────────────────────────────────
+改动：pkg/strategy/manifest.go · ValidateKernelDeclaration
+      函数首行插入 `return nil`（等价于「启动时不再对照 required_features /
+      参数范围 / data_dependencies 校验」，设计明令禁止的形态）
+SHA256 改前：8A65F053D036073A68076212979104D804F911C53E3BA8D2722834E390AD271B
+命令：go test ./pkg/strategy -run TestKernelPurity -count=1
+退出码：1
+输出：
+  --- FAIL: TestKernelPurity (0.00s)
+      （缺特征 / dtype-unit 不一致 / 参数越界 / 缺数据依赖 四条子判据同时红）
+  FAIL  tellurion/pkg/strategy 0.068s
+
+还原：逐字节还原（删除 `return nil`），SHA256 复核
+      8A65F053D036073A68076212979104D804F911C53E3BA8D2722834E390AD271B = 改前值
+复绿命令：go test ./pkg/strategy -count=1
+退出码：0
+
+────────────────────────────────────────────────────────────────────
+M6 让 I/O 进入内核签名（被杀死 · 编译期）
+────────────────────────────────────────────────────────────────────
+改动：pkg/strategy/kernel.go · Kernel 接口
+      Decide(in KernelInput) → Decide(ctx context.Context, in KernelInput)
+      （不 import context，先证「签名里出现 I/O 类型时编译面就红」；
+      若同时 import context，则改由 TestKernelPurity/方法签名只含纯类型 判红）
+SHA256 改前：EDF8128975E02FB7A87837AF7F6EDE23242740A51A2250857DE65328952EDC78
+命令：go test ./pkg/strategy -count=1
+退出码：1
+输出：
+  pkg\strategy\kernel.go:74:13: undefined: context
+  FAIL  tellurion/pkg/strategy [build failed]
+
+还原：逐字节还原，SHA256 复核
+      EDF8128975E02FB7A87837AF7F6EDE23242740A51A2250857DE65328952EDC78 = 改前值
+复绿命令：go test ./pkg/strategy -count=1
+退出码：0
+
+────────────────────────────────────────────────────────────────────
+未覆盖（如实）
+────────────────────────────────────────────────────────────────────
+1. 「同一策略在 Go 内核与进程外内核上意图序列一致」的**对拍**判据不在本波次：
+   e2e/v2 · TestStrategyParity 为空套件（t.Skip，W2 填充）。
+2. 进程外内核（Python/nautilus）的进程/连接/超时管理归 pkg/backtest/nautilus，
+   本轮只交「纯适配器 + 同一监督树」的形状，未做真实侧车联调。

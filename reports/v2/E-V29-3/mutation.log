@@ -1,0 +1,42 @@
+E-V29-3 破坏验证（pkg/backtest · TestRunSpecHash，core 侧）
+依据：V2.0 实现设计 §0「判据纪律」。
+执行日：2026-12-01。执行人：core 仓 W0 施工（provenance 腿）。
+测试命令：go test ./pkg/backtest -run TestRunSpecHash -count=1
+
+────────────────────────────────────────────────────────────────────
+M5 声明指纹不入 run_spec_hash（被杀死）
+────────────────────────────────────────────────────────────────────
+改动：pkg/backtest/provenance.go · buildRunProvenance
+      分支 `if identity.Manifest != nil { h := strategy.ManifestHash(...); manifestHash = h }`
+      → `if identity.Manifest != nil { manifestHash = "" }`
+      （效果：声明存在但身份里不写声明帧 —— run_spec_hash 对声明变化不敏感）
+SHA256 改前：D63AB135EDF548E46BE23D2AAD07F877632489E707EDD5C52CAD44944C178AD6
+命令：go test ./pkg/backtest -run TestRunSpecHash -count=1
+退出码：1
+输出：
+  --- FAIL: TestRunSpecHash (0.06s)
+      Messages: 同一份输入只多了策略声明，run_spec_hash 必须变（声明是结果的决定性输入）
+      Messages: 声明版本变了，run_spec_hash 必须变
+  FAIL  tellurion/pkg/backtest 0.139s
+
+还原：逐字节还原，SHA256 复核
+      D63AB135EDF548E46BE23D2AAD07F877632489E707EDD5C52CAD44944C178AD6 = 改前值
+复绿命令：go test ./pkg/backtest -count=1
+退出码：0
+
+────────────────────────────────────────────────────────────────────
+历史口径不变的证据（同一次还原后的复绿里）
+────────────────────────────────────────────────────────────────────
+- TestRunSpecHash/无声明时身份稳定且不写声明帧：同一份输入的两次 run 得到同一
+  run_spec_hash（空声明 = 不写帧）。
+- pkg/backtest 既有 provenance 向量测试（-run TestProvenance / 向量夹具）在
+  `go test ./pkg/backtest -count=1` 中全绿：历史 hex 逐字未变。
+
+────────────────────────────────────────────────────────────────────
+未覆盖（如实）
+────────────────────────────────────────────────────────────────────
+1. 声明指纹的**上游解析**（kit / 入口把 run.StrategyManifest 放进
+   StrategyAssetIdentity.Manifest）本轮未接线：core 侧只交「有声明就入身份」的
+   可执行切片，端到端判据（真策略过闸后 hash 变化）仍为未覆盖。
+2. 契约侧 `RunSpecInput.StrategyManifestHash` 的空值不写帧行为由契约仓测试
+   （engine/provenance_manifest_test.go）钉住，本仓不重复。

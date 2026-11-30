@@ -1,0 +1,44 @@
+# E-V23-3 破坏验证日志（I-V23.P2：InfoSet）
+
+依据：设计 §3 的 E-V23-3 行与 §0 判据纪律（每条判据留 mutation.log）。
+判据测试：`TestInfoSet`（`go test ./pkg/state -run TestInfoSet -v`）
+
+## 基线
+
+```
+$ go test ./pkg/state -run TestInfoSet -count=1     → exit 0
+```
+
+## 破坏 1：用事件时间当可见性（前视偏差）
+
+文件：`pkg/state/infoset.go`
+原始 SHA256：`527FD21C730C67E9170E0066BADE607CB5668C7461581C1FBAAA9382D6C86EE0`
+
+改坏点：`AsOf` 里的可见性判据由 `!entry.VisibleBy(asOf)`（knowledge_time <= as_of）
+改为 `entry.EventTime().After(asOf)` —— 即「事实发生早于 as_of 就能看到」，
+这正是财报提前泄露的形态。
+
+```
+$ go test ./pkg/state -run TestInfoSet -count=1     → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestInfoSet/按_as_of_取最新可见值/任何值披露之前：expected false, actual true
+--- FAIL: TestInfoSet/知识时间晚于_as_of_的一律不可见：
+        取到了 2：知识时间未到的 q2 被提前泄露了（前视偏差）
+```
+
+还原：逐字节回滚 `infoset.go`
+还原后 SHA256：`527FD21C730C67E9170E0066BADE607CB5668C7461581C1FBAAA9382D6C86EE0`
+
+```
+$ go test ./pkg/state -run TestInfoSet -count=1     → exit 0
+```
+
+## 附：结构判据（同一条测试内）
+
+`TestInfoSet/只暴露按 as_of 取值的方法，不暴露底层序列` 用反射断言：
+InfoSet 无导出字段、方法集恰为 `{AsOf, Name}`。这就是「直接访问原表 → 编译失败」
+的 core 侧等价证明：没有取原始序列的方法，绕过 as_of 的路径在类型上不存在。

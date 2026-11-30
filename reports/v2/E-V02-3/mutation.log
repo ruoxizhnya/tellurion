@@ -1,0 +1,36 @@
+E-V02-3 破坏验证（internal/repoguard · TestExecutionPlaneImports）
+依据：V2.0 实现设计 §0「判据纪律」（结构护栏同样要证明自己是真闸）。
+执行日：2026-12-01。执行人：core 仓 W0 施工（执行面边界腿）。
+测试命令：go test ./internal/repoguard -run TestExecutionPlaneImports -count=1
+
+────────────────────────────────────────────────────────────────────
+M3 在执行面包里引入研究面依赖（被杀死）
+────────────────────────────────────────────────────────────────────
+改动：pkg/risk/checkorder.go（执行面 · 风控裁决）
+      import 块追加：_ "tellurion/pkg/feature"
+      （blank import 保证只改依赖边、不改行为，单独考验结构护栏）
+SHA256 改前：60EB2BBE8C732CF3410CF16F11F8FBECF0DFEBF38C0C3257222BA8A998778DAD
+命令：go test ./internal/repoguard -run TestExecutionPlaneImports -count=1
+退出码：1
+输出：
+  --- FAIL: TestExecutionPlaneImports (0.01s)
+      Error: Should be empty, but was [pkg/risk/checkorder.go -> tellurion/pkg/feature（研究面特征计算（V-19））]
+      Messages: I-V02.P4：执行面不得 import 控制面 / 研究面。……
+  FAIL  tellurion/internal/repoguard 0.058s
+
+还原：逐字节还原（删除该 import 行），SHA256 复核
+      60EB2BBE8C732CF3410CF16F11F8FBECF0DFEBF38C0C3257222BA8A998778DAD = 改前值
+      另以 `git status --short pkg/risk/checkorder.go` 复核：无改动（空输出）
+复绿命令：go test ./internal/repoguard -run TestExecutionPlaneImports -count=1
+退出码：0
+
+────────────────────────────────────────────────────────────────────
+补充说明
+────────────────────────────────────────────────────────────────────
+- 判据本身还有 TestExecutionPlaneImportMatcher（边界匹配：`pkg/ai` 命中、
+  `pkg/aiclient` 不命中、`pkg/backtest` 精确禁止而 `pkg/backtest/execution`
+  放行）。它防的是「守卫太宽把我们自己判红、太窄把越界放过」两种退化。
+- 正向腿（扫到的 Go 文件数 ≥ 20、import 数 > 0）保证本条不会因为扫描根走偏
+  而假绿。
+- 未覆盖：本守卫只覆盖**静态 import 边**。经 `plugin` 动态加载、经 msgbus
+  字符串路由的跨面调用不在 AST 可判范围内（属 V-02 的运行时隔离判据）。

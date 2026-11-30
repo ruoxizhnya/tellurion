@@ -1,0 +1,76 @@
+# E-V01-2 破坏验证日志（I-V01.P2：决策账本 + 订单引用 decision_id）
+
+依据：设计 §3 的 E-V01-2 行与 §0 判据纪律（每条判据留 mutation.log）。
+判据测试：`TestLedgerAppendOnly`（pkg/decision）、`TestOrderRequiresDecision`（pkg/trading）
+
+## 基线
+
+```
+$ go test ./pkg/decision -run TestLedgerAppendOnly -count=1        → exit 0
+$ go test ./pkg/trading  -run TestOrderRequiresDecision -count=1   → exit 0
+```
+
+## 破坏 1：订单允许空 decision_id
+
+文件：`pkg/trading/order_store.go`
+原始 SHA256：`C5F568BD6820E283AE7A791893D5579BD0FF0A78D2C0ED04DF7CAD8E8343EC54`
+
+改坏点：`OrderRecord.ValidateForWrite` 删掉 `decision_id` 非空校验（直接 `return nil`）。
+相应 `GuardedOrderStore.Save` 也不再拦。
+
+```
+$ go test ./pkg/trading -run TestOrderRequiresDecision -count=1    → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestOrderRequiresDecision/类型层：缺_decision_id_即可取证的失败（got nil）
+--- FAIL: TestOrderRequiresDecision/存储层：Save_前拒绝，内层未被调用（got nil）
+```
+
+还原：逐字节回滚 `order_store.go`
+还原后 SHA256：`C5F568BD6820E283AE7A791893D5579BD0FF0A78D2C0ED04DF7CAD8E8343EC54`
+
+```
+$ go test ./pkg/trading -run TestOrderRequiresDecision -count=1    → exit 0
+```
+
+## 破坏 2：账本同 id 覆盖而不是冲突
+
+文件：`pkg/decision/ledger.go`
+原始 SHA256：`F4B116D7E999BCA3C826264BD623204853804058C27BBDDD5FA10663170FC003`
+
+改坏点：`MemoryLedger.Append` 的重复 id 分支条件改为永不成立
+（`exists && rec.ID == ""`），于是同 id 第二次追加直接覆盖历史。
+
+```
+$ go test ./pkg/decision -run TestLedgerAppendOnly -count=1        → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestLedgerAppendOnly/同_id_重复追加是冲突而不是覆盖：
+      历史被覆盖了（"换一条完全不同的假设"）+ 失败追加不得留下第二条（[dec-200 dec-200]）
+```
+
+还原：逐字节回滚 `ledger.go`
+还原后 SHA256：`F4B116D7E999BCA3C826264BD623204853804058C27BBDDD5FA10663170FC003`
+
+```
+$ go test ./pkg/decision -run TestLedgerAppendOnly -count=1        → exit 0
+```
+
+## 一个失败的破坏尝试（如实登记）
+
+首版 M7 直接删掉 `fmt` 的使用导致**编译失败**（`fmt` imported and not used），
+那是脚手架错误而不是判据变红，已作废并换成上面的形状。教训与派工三律第 2 条一致：
+「护栏错」与「脚手架错」必须分清，编译不过不能算判据有效。
+
+## 无 DSN 腿的覆盖口径
+
+`TestLedgerAppendOnly` 走 `Ledger` 端口 + `MemoryLedger`，不依赖数据库；
+Postgres 实现（`pkg/storage/decision_ledger.go`）的「校验先于 I/O」由
+`pkg/storage` 的 `TestDecisionLedgerValidatesBeforeIO` 覆盖；SQL 往返需要 DSN，
+本次未跑真库腿（详见汇报「未覆盖/受阻点」）。
