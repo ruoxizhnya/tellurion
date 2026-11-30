@@ -1,0 +1,99 @@
+# 真鉴权隔离栈：无人干预通路验收（2026-12-01）
+
+> 状态：**已按主任要求停机**（停在上面的进度点，等通知再继续）。
+> 栈：compose project `tellurion-realauth`，覆盖层 [deploy/compose/real-auth.override.yml](../../deploy/compose/real-auth.override.yml)。
+> 与 `tellurion-next` 完全独立：独立 project / 端口 / 卷 / 库；全程未重启其容器、未改其 `.env`、未写其数据库（只做过一次 `pg_dump --schema=market` 只读导出）。
+
+## 1. 停机时的现场
+
+| 项 | 状态 |
+| --- | --- |
+| 容器 | 6 个全部 `Exited (0)`：`pg` / `data-service` / `broker` / `analysis-service` / `ai-service` / `strategy` |
+| 卷 | `tellurion-realauth_realauth-pgdata`、`tellurion-realauth_strategy-artifacts`（保留，未删） |
+| 镜像 | `tellurion-core:realauth`（167MB）、`tellurion-ai-service:realauth`（76.8MB） |
+| 端口（均未占用，容器已停） | 9081 data / 9085 analysis / 9086 ai / 9090 strategy / 9091 broker / 55432 pg |
+| 库内数据 | `market` schema 已从 `tellurion-next` 只读恢复：ohlcv 6,355,816 行、成分 3,679、日历 1,827、股票 5,925 |
+| 库内业务表 | `ai.experiments` 6 行、`ai.ai_costs` 8 calls、`public.users` 1 行（首个 admin） |
+| 凭证 | `JWT_SECRET` 与 8 个 `service:<repo>` token 只在启动进程内存中生成、以 env 注入容器；进程结束后**不可取回**（按策略不落盘）。因此当前库里那个 admin 的**口令不可再登录**，需重跑时重建账号 |
+
+## 2. 已完成的验收（真鉴权 / 第 1 态）
+
+### 2.1 鉴权确实在岗（A/B 差分，裸 HTTP）
+
+| 探针 | 结果 |
+| --- | --- |
+| 无 token `POST /api/backtest` | **401** `missing Authorization header` |
+| `service:agent` `POST /api/walkforward` | **400**（过策略层，倒在参数校验：`WalkForwardRequest.Strategy required`） |
+| 无 token `POST /api/walkforward` | **401** |
+| `service:agent` `POST /api/backtest` | **400**（过策略层，倒在参数校验） |
+| `service:agent` `POST /api/execution/orders` | **403** `insufficient role have=service need=[trader,admin]` |
+
+结论：`POST /api/walkforward` 归 Service 档的裁决在真栈上成立；同一条裸路由换主体即换结论，Trader 档没有被顺手放宽。原始输出见 `wf-probe3.log`。
+
+### 2.2 启动期两处「真鉴权才会犯」的断点已消除
+
+- `listing_seed windows=5925 delisted=344`（`service:core` 的 `DATA_SERVICE_TOKEN` 生效）。修复前该步 401，日志只报 degraded、回测票池退化成 `pool_source=current`（生存偏差），不阻塞启动。
+- `auth: JWT enabled (P1-2)`；`/healthz` 在真鉴权下 200（此前漏在白名单外 ⇒ 探针 401 ⇒ healthcheck 判 unhealthy ⇒ `depends_on: service_healthy` 卡死整栈）。
+
+### 2.3 三轮无人干预 explore
+
+固定参数：`stock_pool=["csi300"]`、`2026-10-01..2026-11-13`、`max_tries=2`、`proposer=tpe`，seed 1001/1002/1003。逐条 attempt 终态取自 `ai.experiments`（durable）。
+
+| 轮 | run_id | attempt 终态 | run 级 |
+| --- | --- | --- | --- |
+| 1 | `13d8131c-9695-4946-a84f-f99d563d1df0` | seq0 completed 165.9s / seq1 completed 166.4s | exhausted（2/2 ok） |
+| 2 | `a70435fc-a9a9-4f9d-bf22-d6f9f34b66e1` | seq0 completed 167.3s / seq1 completed 170.2s | exhausted（2/2 ok） |
+| 3 | `bacb7306-e906-4ea9-851f-e0b9fd38b9d5` | seq0 **invalid** 68.8s / seq1 **invalid** 165.5s | exhausted（0/2 ok） |
+
+失败分类（按 `CORE-S1-EXIT-EVIDENCE` ③ 的三类口径）：
+
+| 类别 | 条数 | 说明 |
+| --- | --- | --- |
+| completed | 4 | 动量族策略，票池 300 只、窗口 ~30 个交易日 |
+| invalid（研究结论不成立，非环境故障） | 2 | ① `yaml: ResolveExpression: only expression-type strategies are supported … (got type="custom")`；② `backtest produced an invalid run: zero_trades` |
+| 环境失败（401/403/超时/连不上） | **0** | 三轮全程没有一次因鉴权或依赖不可达而失败 |
+
+`ai.ai_costs` 增量：3 轮共 **8 次 LLM 调用、prompt 3,126 tok、completion 13,684 tok、$0.016303**（基线为 0）。
+
+> 口径说明：run 3 的 run 级 JSON 没取到——我这边驱动用的 admin access token（TTL 900s）在第 3 轮轮询期间过期，随后补轮询又被 core 读面限流成 429。**这是我驱动脚本的问题，不是栈的问题**：同一时刻 `ai.experiments` 里 run 3 的两条 attempt 已落库并有终态。run 1/2 的 run 级 JSON 见 `run1.json` / `run2.json`。
+
+## 3. 仓库改动（未提交，按要求保留）
+
+core（`c:\Users\ruoxi\Workspace\tellurion`）：
+- `cmd/analysis/route_policy.go`：`POST /api/walkforward` Trader → Service（带裁决注释）
+- `cmd/analysis/route_policy_rev17_test.go`：`TestRoutePolicy_WalkForwardIsServiceTier` + Service 档钉住两条
+- `cmd/analysis/healthz_test.go`：`TestHealthzIsReachableUnderRealAuth`
+- `pkg/auth/middleware.go`：`publicPaths` 补 `/healthz`
+- `docker-compose.yml`：analysis-service 注入 `DATA_SERVICE_TOKEN: ${CORE_DATA_SERVICE_TOKEN:-}`；ai-service 注入 `DATA_SERVICE_TOKEN: ${DATA_SERVICE_TOKEN:-}`
+- `deploy/compose/real-auth.override.yml`（新增，覆盖层）
+- `docs/TASKS.md`：新增 `CORE-S1-UNATTENDED-AUTH-PATH` 六字段条目
+
+agent（`c:\Users\ruoxi\Workspace\tellurion-agent`）：
+- `pkg/ai/tools/builtin/datafetch.go`：`WithServiceToken` + 空值不发头
+- `pkg/ai/tools/builtin/datafetch_test.go`：带头 / 空值两条用例
+- `cmd/ai/main.go`、`cmd/ai/builders.go`、`cmd/ai/lifecycle.go`、`config/ai-service.yaml`：注入与绑定 `DATA_SERVICE_TOKEN`
+
+破坏验证（均做过并还原）：
+- walk-forward 挪回 Trader 档 ⇒ `TestRoutePolicy_WalkForwardIsServiceTier` 红（实测 403 `have:service need:[trader,admin]`）；还原后绿。
+- `/healthz` 移出白名单 ⇒ `TestHealthzIsReachableUnderRealAuth` 红（401 `missing Authorization header`）；还原后绿。
+- 注释掉 `Authorization` 头设置 ⇒ `TestDataSourceClient_SendsServiceToken` 红（`expected "Bearer svc-agent" actual ""`）；还原后绿。
+
+## 4. 收尾状态（2026-12-01 续片）
+
+1. ✅ 已提交：core `313a532`（档位 + 探针白名单 + compose 注入 + 覆盖层）、agent（见其 `git log --grep AGENT-DATA-SERVICE-TOKEN`）。
+2. ✅ core `docs/runbook.md` §5.1「真鉴权隔离栈（第 1 态）」：起法、端口/卷隔离、凭证注入口径、探针期望表、两个坑。
+3. ✅ agent `docs/TASKS.md`（`completed-2026-12-01` 一行 + 指针）与 `docs/archive/tasks-archive-2026-12.md`（六字段 + 施工记录）、`docs/runbook.md` §4.1（`DATA_SERVICE_TOKEN`）。
+4. ⏳ walk-forward 完整链路（真跑 N 窗）：容器已停机，待 Docker 引擎可用后补跑。
+
+## 5. 复跑方式
+
+```bash
+docker compose -p tellurion-realauth \
+  -f docker-compose.yml -f deploy/compose/real-auth.override.yml up -d pg
+# 从 tellurion-next 只读导出并恢复到本栈（--schema=market）
+JWT_SECRET=<新生成> docker compose -p tellurion-realauth \
+  -f docker-compose.yml -f deploy/compose/real-auth.override.yml up -d data-service broker analysis-service ai-service
+# 首个管理员：POST http://127.0.0.1:9085/api/auth/bootstrap {"username":"admin","password":"<≥8位>"}
+```
+
+注意：`JWT_SECRET` 与各服务 token 必须同一进程内生成并注入（本机策略禁止落盘），换一个 secret 就得重启整套容器。

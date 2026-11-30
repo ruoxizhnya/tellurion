@@ -209,6 +209,19 @@ verified-by: 2026-12-01 `CORE-V2-P1A-DATA-VERSION-READSTATUS` 按 ADR-043 改判
 
 > 来源：`tellurion-docs:docs/reviews/2026-11-13/01-product-design.md`。本档每条先判性质（能力已具备未暴露 / 承诺写高 / 不该做 / 真缺功能），再决定立单或挂起；需主任拍板的标 ⏸ 并写重开条件。
 
+### CORE-S1-UNATTENDED-AUTH-PATH · 真鉴权（第 1 态）下「无人干预」通路的服务凭证与档位 [P1] ✅ 2026-12-01
+
+> 档 2（产品设计）· 来源：`CORE-S1-EXIT-EVIDENCE` 的前置缺口（隔离全栈已在真鉴权下跑通 3 轮 explore）· 顺序 2-1 前置 · 依赖：agent 数据读凭证、core 服务档位、data 读面鉴权
+
+- **① 目标**：把「无人干预」通路从开放态（无 `JWT_SECRET`）搬到**真鉴权**（第 1 态）下成立：服务身份能读 data、能起 backtest 与 walk-forward、能登记策略产物，且 `healthz` 探针与首个管理员照样可用。
+- **② 上下文**：2026-12-01 本地隔离栈（`tellurion-realauth`）冷启动实测出四处断点：① agent 的 `DataSourceClient` 完全不带 token，`JWT_SECRET` 一配就断在「指数别名 → 成分股」「lookback 日历」两处 401；② `POST /api/walkforward` 挂在 Trader 档，`service:agent` 403（与 `POST /api/backtest` 是同一个 `BacktestClient`、同一个 token）；③ `/healthz` 漏在 `pkg/auth.publicPaths` 外，第 1 态下探针 401 → compose healthcheck 判 unhealthy → `depends_on: service_healthy` 卡死整栈（开放态中间件 no-op 所以从未暴露）；④ compose 的 analysis-service 段没注入 `data_service.token`，`internal/listingseed` 拉 listing-windows 401，启动日志只报 degraded、回测票池退化成 `pool_source=current`（生存偏差）。
+- **③ 要求**：① core 把 walk-forward 移入 Service 档并留裁决理由；② core 的探针白名单补 `/healthz`；③ compose 给 analysis-service 注入 `service:core` 身份的 `DATA_SERVICE_TOKEN`（变量名 `CORE_DATA_SERVICE_TOKEN`，与 agent 的 `service:agent` 分开）；④ agent 的 `DataSourceClient` 支持 `data_service.token`，空值不发头（开放态行为不变、真鉴权态显式 401 而非静默降权）；⑤ 改档位、改白名单、加 token 三处各留一条回归用例 + 破坏验证；⑥ 交付一套可复跑的隔离覆盖层 `deploy/compose/real-auth.override.yml`（独立 project/端口/卷/库）。
+- **④ 约束与非目标**：不改 S1 出口定义（100 次连续实验仍是 `CORE-S1-EXIT-EVIDENCE` 的事）；不放宽任何既有档位（walk-forward 是 any-of 的**新增**档位，trader/admin 照旧可调）；不为「让服务 token 通过」把路由挪进 Public；不碰正在跑的 `tellurion-next`（不重启、不改其 .env、不写它的库）。
+- **⑤ 验收**：① `go test ./cmd/analysis -run 'TestRoutePolicy|TestHealthz'` 全绿，且破坏验证可复现（把 walk-forward 挪回 Trader 档 ⇒ service token 403；把 `/healthz` 移出白名单 ⇒ 探针 401）；② 真鉴权隔离栈冷启动：`POST /api/backtest` 无 token ⇒ 401、`service:agent` ⇒ 过策略层、`POST /api/execution/orders` 带服务 token ⇒ 403；③ 启动日志出现 `listing_seed windows=5925 delisted=344`（而非 degraded）与 `auth: JWT enabled`；④ 3 轮无人干预 explore 无环境失败，逐条 attempt 终态落在 `ai.experiments`。
+- **⑥ 边界**：凭证签发沿用 `tools/issue_service_token.go`（不新造签发路径）；服务身份拆分口径归 core（`service:core` vs `service:agent`），agent 侧只消费 `DATA_SERVICE_TOKEN`；LLM 生成的非法策略（`type=custom`、`zero_trades`）属「invalid」研究结果，不在本条修。
+
+- **施工记录（2026-12-01，提交 `313a532`）**：① `cmd/analysis/route_policy.go` 把 `POST /api/walkforward` 从 Trader 移入 Service 并写裁决注释；`route_policy_rev17_test.go` 新增 `TestRoutePolicy_WalkForwardIsServiceTier`（只挂中间件+策略层的裸路由：service⇒200、viewer⇒403），原「Service 档恰好一条」改为钉住两条。② `pkg/auth/middleware.go` 白名单补 `/healthz`；`cmd/analysis/healthz_test.go` 新增 `TestHealthzIsReachableUnderRealAuth`（真鉴权下 /healthz、/readyz 必须 200；非公开路径仍 401）。③ `docker-compose.yml` analysis-service 段注入 `DATA_SERVICE_TOKEN: ${CORE_DATA_SERVICE_TOKEN:-}`、ai-service 段注入 `DATA_SERVICE_TOKEN: ${DATA_SERVICE_TOKEN:-}`。④ `deploy/compose/real-auth.override.yml`：project `tellurion-realauth`，端口 9081/9085/9086/9090/9091、PG 55432，独立卷 `realauth-pgdata`（`!override` 覆盖宿主端口，避免与 `tellurion-next` 的 8081/15432 相撞）。⑤ 真栈实测：无 token `POST /api/backtest` ⇒ 401；`service:agent` 打 `/api/walkforward` 与 `/api/backtest` ⇒ 均非 403（400 = 过了策略层、倒在参数校验）；`service:agent` 打 `/api/execution/orders` ⇒ 403；启动 `listing_seed windows=5925 delisted=344`、`auth: JWT enabled`；3 轮 explore 6 条 attempt：4 completed / 2 invalid（`type=custom` YAML、`zero_trades`）/ 0 环境失败，`ai.ai_costs` 8 calls、$0.016303。证据与失败分类见 [`reports/realauth-2026-12-01/summary.md`](../reports/realauth-2026-12-01/summary.md)。
+
 ### CORE-S1-EXIT-EVIDENCE · S1 出口整链验收：无人干预连续 100 次实验 [P1] ⏸ 前置不成立（等隔离全栈 + LLM 配额）
 
 > 档 2（产品设计）· 来源：01-product-design P1-1 · 顺序 2-1 · 依赖：agent 探索循环、data 数据面、risk、orchestration；开工前先证伪 LLM 配额与数据覆盖

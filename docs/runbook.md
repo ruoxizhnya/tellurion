@@ -162,6 +162,86 @@ INFO ... risk limits loaded from tellurion-risk snapshot (SVC-CORE-RISK-RETIRE) 
 - 写端点 503 `auth_unavailable` 不是「服务坏了」，是第 2 态；要写就配 `JWT_SECRET`。
 - 拼错声明名（如 `loopback_published`）按「没声明」处理，不要靠猜。
 
+### 5.1 真鉴权隔离栈（第 1 态）——验「无人干预」通路用这一套
+
+第 1 态（有 `JWT_SECRET`）与本地默认栈的行为差异**只在鉴权面**，所以真鉴权的
+问题只有在这一态才会暴露（`/healthz` 401、读面 401、服务 token 403 都是这样
+被发现的）。为此提供一层覆盖文件 [deploy/compose/real-auth.override.yml](../deploy/compose/real-auth.override.yml)。
+
+它不是第二份部署形态，**必须叠加**在仓库根 `docker-compose.yml` 上：
+
+```bash
+DC="docker compose -p tellurion-realauth -f docker-compose.yml -f deploy/compose/real-auth.override.yml"
+
+# 首次：起库 → 从别处只读导一份 market schema 恢复进来 → 起其余服务
+$DC up -d pg
+$DC up -d data-service broker analysis-service ai-service
+$DC --profile full up -d strategy      # 只起 strategy，不拉起 full 里的其余三个
+
+# 以后（容器与卷都在）：直接 start，复用已有 env（含那份 JWT_SECRET）
+$DC --profile full start strategy
+$DC start data-service broker analysis-service ai-service
+```
+
+**三处独立性**（与正在跑百次预跑的 `tellurion-next` 互不影响）：
+
+| 维度 | realauth | tellurion-next |
+|---|---|---|
+| compose project | `tellurion-realauth` | `tellurion-next` |
+| 宿主端口 | 9081 / 9085 / 9086 / 9090 / 9091，PG **55432** | 8081 / 8085 / 8086 / 8090 / 8091，PG 15432 |
+| 卷 | `realauth-pgdata`、`realauth_strategy-artifacts` | `next-pgdata` 等 |
+
+纪律：**不要**重启/重建 `tellurion-next` 的容器、不要改它的 `.env`、不要写它的库
+（要种子数据就 `pg_dump --schema=market` 只读导出）。覆盖层里的 `ports:` 必须带
+`!override`——compose 对序列字段是**追加**，不写就会把宿主端口映射叠成两份。
+
+**凭证注入（本机策略禁止落盘，只在启动进程内存里生成）**：
+
+```bash
+export JWT_SECRET=$(openssl rand -base64 48 | tr '+/' '-_' | tr -d '=')
+# 8 个服务身份各签一个；本栈真正要用的是两个 sub
+JWT_SECRET=$JWT_SECRET go run ./tools/issue_service_token.go -sub service:core  -ttl 720h
+JWT_SECRET=$JWT_SECRET go run ./tools/issue_service_token.go -sub service:agent -ttl 720h
+```
+
+| 变量（compose 侧） | 注入到 | 身份 | 用途 |
+|---|---|---|---|
+| `CORE_DATA_SERVICE_TOKEN` | analysis-service（容器内 `DATA_SERVICE_TOKEN`） | `service:core` | 上市窗口种子、`/datasets/resolve` 探针 |
+| `DATA_SERVICE_TOKEN` | ai-service | `service:agent` | explore 读成分股 / 交易日历 |
+| `CORE_SERVICE_TOKEN` | ai-service | `service:agent` | `POST /api/backtest`、`POST /api/walkforward` |
+| `STRATEGY_ASSET_TOKEN` | ai-service | `service:agent` | 策略产物登记 |
+
+首个管理员（库为空时一次性窗口，只允许新建**第一个**）：
+
+```bash
+curl -sS -X POST http://127.0.0.1:9085/api/auth/bootstrap \
+  -H 'Content-Type: application/json' -d '{"username":"admin","password":"<≥8位>"}'
+curl -sS -X POST http://127.0.0.1:9085/api/auth/login \
+  -H 'Content-Type: application/json' -d '{"username":"admin","password":"<同上>"}'
+```
+
+**2026-12-01 实测口径（这支栈上验到的，改鉴权相关代码时按这张表回归）**：
+
+| 探针 | 期望 |
+|---|---|
+| 无 token `POST /api/backtest` | 401 `missing Authorization header` |
+| `service:agent` `POST /api/backtest` | 非 403（400 = 过了策略层、倒在参数校验） |
+| `service:agent` `POST /api/walkforward` | 非 403（同上） |
+| `service:agent` `POST /api/execution/orders` | 403 `insufficient role have=service need=[trader,admin]` |
+| `GET /healthz`（无 token） | 200（探针必须免鉴权，否则 healthcheck 判 unhealthy、整栈起不来） |
+| 启动日志 | `auth: JWT enabled (P1-2)`；`listing_seed windows=5925 delisted=344`（不是 degraded） |
+
+**两个已知坑**：
+
+- `JWT_SECRET` 换了就必须把**整套**容器 recreate 一遍（env 在容器创建时固化）：
+  只 `start` 会继续用旧 secret，一边签新 token 一边验旧 secret，表现为全线 401。
+- 管理员口令与 service token 都不落盘，进程结束后不可取回；同一套栈要重新登录，
+  只能重建账号。`bootstrap` 的开放条件是 `public.users` 为空（`BootstrapRequired`
+  = `CountUsers() == 0`），所以「删用户」这条路会被审计表的外键挡住，直接
+  `delete from public.users` 通常报 FK 冲突、接口则继续回 `bootstrap window is closed`
+  ——不是接口记了状态，是库里那个用户还在。真要重置，按「删审计引用 → 删用户 → 再 bootstrap」
+  的顺序来，别把这当成 bug 去改源码。
+
 ## 6. 常见现象速查
 
 | 现象 | 先看 | 去处 |
