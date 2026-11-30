@@ -34,6 +34,7 @@ import (
 	"github.com/ruoxizhnya/tellurion-contracts/fees"
 	"github.com/ruoxizhnya/tellurion-contracts/run"
 	"tellurion/pkg/domain"
+	"tellurion/pkg/feature"
 	"tellurion/pkg/persistence"
 	"tellurion/pkg/risk"
 	"tellurion/pkg/strategy"
@@ -443,8 +444,80 @@ func (e *Engine) buildRunProvenance(
 	}, nil
 }
 
-// ResolveStrategyParams 计算一次 run 的**生效策略参数** = 定义默认 ⊕ run 覆写。
+// ── V-20.P4（E-V20-3）：归一化口径的 provenance ──────────────────────
 //
+// 为什么要进 provenance：z-score 是「相对强弱」，同一份原始值用不同的
+// 方法版本 / 拟合窗口 / 拟合右端算出来的数不是同一个数。没有这条口径，
+// 「同输入同输出」只能靠人记，复现时无从判断差异来自数据还是来自归一化
+// （I-V20.P4 的失败条件就是「缺版本不可复现」）。
+
+// NormalizationProvenance 描述一个 run 实际使用的归一化口径。
+//
+// 字段一律由 `NewNormalizationProvenance` 从 `feature.Spec` 构造（fail-closed：
+// 未知方法、缺版本、负窗口当场报错），不接受手工拼装 —— 手工拼就会有人拼出
+// 一个「方法名对、版本号错」的形状。
+type NormalizationProvenance struct {
+	// Method 是归一化方法标识（取值域 = feature.NormKind）。
+	Method string `json:"method"`
+	// Version 是方法版本（当前 v1）。改数值语义必须升版本，不得原地改。
+	Version string `json:"version"`
+	// Window 是拟合窗长度（观测数）；0 = 全部可用历史。
+	Window int `json:"window"`
+	// AsOf 是拟合窗右端（含）；零值 = 未设上界。
+	AsOf time.Time `json:"as_of,omitempty"`
+}
+
+// NewNormalizationProvenance 从特征层口径构造 provenance（缺版本即错误）。
+//
+// 刻意**不**在这里补默认版本：provenance 要求调用方显式说明「用的是哪一版」，
+// 自动补默认值会把「没写版本」洗成「就是当前版本」，而复现时恰恰分不清这两件事。
+func NewNormalizationProvenance(spec feature.Spec) (NormalizationProvenance, error) {
+	if err := spec.Validate(); err != nil {
+		return NormalizationProvenance{}, err
+	}
+	return NormalizationProvenance{
+		Method:  string(spec.Kind),
+		Version: spec.Version,
+		Window:  spec.Window,
+		AsOf:    spec.AsOf,
+	}, nil
+}
+
+// Empty 报告本 run 是否没有派生过因子（零值 = 消费外部预计算值）。
+func (p NormalizationProvenance) Empty() bool {
+	return p.Method == "" && p.Version == "" && p.Window == 0 && p.AsOf.IsZero()
+}
+
+// Fingerprint 返回与 `feature.Spec.Fingerprint` 同一口径的稳定串；零值返回空串。
+func (p NormalizationProvenance) Fingerprint() string {
+	if p.Empty() {
+		return ""
+	}
+	return feature.Spec{
+		Kind:    feature.NormKind(p.Method),
+		Version: p.Version,
+		Window:  p.Window,
+		AsOf:    p.AsOf,
+	}.Fingerprint()
+}
+
+// setNormalizationProvenance 记录本 run 的归一化口径（run 内派生因子后调用）。
+func (e *Engine) setNormalizationProvenance(p NormalizationProvenance) {
+	e.mu.Lock()
+	e.normalization = p
+	e.mu.Unlock()
+}
+
+// NormalizationProvenance 返回本引擎最近一次派生因子使用的归一化口径。
+//
+// 零值 = 本引擎没有派生过因子（只消费外部预计算 z-score，或根本没用到因子）。
+func (e *Engine) NormalizationProvenance() NormalizationProvenance {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.normalization
+}
+
+// ResolveStrategyParams 计算一次 run 的**生效策略参数** = 定义默认 ⊕ run 覆写。
 // 三条口径（QT-20 · A3 / p0-remediation-design §A3）：
 //   - 浅合并：run 只覆写同名键，未覆写的键保留 manifest 声明的默认值。
 //     **不写空 map**：默认值同样决定结果，删掉它会让「同 hash 不同结果」。

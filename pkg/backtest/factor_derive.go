@@ -207,12 +207,36 @@ func (rc *runContext) deriveMissingFactors(
 	}
 	sort.Strings(names)
 
+	// V-20.P4：把「这批判出来的 z-score 是哪一版口径」记到引擎上。
+	// 口径常量写错 = 不可复现 ⇒ 直接失败，不静默跑出一批无身份的因子。
+	prov, perr := NewNormalizationProvenance(factorNormalizationSpec())
+	if perr != nil {
+		return 0, fmt.Errorf("因子派生：归一化口径非法（%w）", perr)
+	}
+	rc.e.setNormalizationProvenance(prov)
+
 	rc.e.logger.Info().
 		Str("strategy", strategyName).
 		Strs("factors", names).
 		Int("symbols", len(symbols)).
+		Str("normalization", prov.Fingerprint()).
 		Msg("按需求值完成：因子 z-score 已物化到本 run 内存（ADR-037 D2，不写库）")
 	return len(merged), nil
+}
+
+// factorNormalizationSpec 是本引擎派生因子时使用的归一化口径（唯一定义处）。
+//
+// 派生路径只做一件事：把原始因子值按日做横截面 z-score，方法/版本/窗口全部
+// 取自这里。改口径 = 改这里 + feature 里升版本，两处必须同时动（否则
+// provenance 与数值会各说一套）。
+func factorNormalizationSpec() feature.Spec {
+	return feature.Spec{
+		Kind:    feature.NormCrossSectionZScore,
+		Version: feature.NormVersionV1,
+		// Window = 0：截面归一化没有「拟合窗」维度（只用当日截面），
+		// 时间维度的前视风险由「当日截面只含当日 bar」保证（见 derivedDay）。
+		Window: 0,
+	}
 }
 
 // deriveFactorCrossSections 求一个因子的值并按日做横截面 z-score。

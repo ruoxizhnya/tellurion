@@ -1,0 +1,33 @@
+# E-V20-3 破坏验证（归一化口径 provenance）
+
+对象：`pkg/backtest/factor_derive.go` 的 `factorNormalizationSpec`（口径唯一定义处）
+入口：`go test ./pkg/backtest -run TestNormalizationProvenance`
+
+## 破坏：去掉口径里的版本号（模拟「缺版本」）
+
+`Version: feature.NormVersionV1` 整个删掉，其余不动：
+
+```
+sha256（改坏前）= 34BE4B441A53B67A28149D96E9783BCA87F524AA0A771B81CD54B36CF69B1BE8
+$ go test ./pkg/backtest -run TestNormalizationProvenance
+--- FAIL: TestNormalizationProvenance/引擎自带口径可复现：方法/版本/窗口齐全
+    Received unexpected error:
+    feature: 未知的归一化方法: 方法 cs_zscore 缺版本号（缺版本 = 不可复现）
+--- FAIL: TestNormalizationProvenance/引擎访问器：派生后记录、未派生为零值
+FAIL
+exit code : 1
+```
+
+还原后：
+
+```
+sha256（还原后）= 34BE4B441A53B67A28149D96E9783BCA87F524AA0A771B81CD54B36CF69B1BE8
+逐字节一致
+$ go test ./pkg/backtest -run TestNormalizationProvenance
+ok  tellurion/pkg/backtest
+exit code : 0
+```
+
+补充：这条破坏同时被生产路径消费 —— `deriveMissingFactors` 在派生完成后调用
+`NewNormalizationProvenance(factorNormalizationSpec())`，口径非法会让**本次派生
+直接失败**（而不是跑出一批没有身份、无法复现的 z-score）。
