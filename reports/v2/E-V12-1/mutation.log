@@ -1,0 +1,42 @@
+# E-V12-1 破坏验证日志（I-V12.P2：逻辑时钟与事件序确定性）
+
+依据：设计 §3 E-V12-1 行（判据 `go test ./pkg/event -run TestDeterministicOrder -v`，
+失败条件「任意位差」）与 §0 判据纪律（每条判据留 mutation.log）。
+
+判据测试：`TestDeterministicOrder`（`go test ./pkg/event -run TestDeterministicOrder -v`）。
+
+## 基线
+
+```
+$ go test ./pkg/event -run TestDeterministicOrder -count=1     → exit 0
+```
+
+## 破坏 1：同时间戳丢弃「类型优先级 + 序号」排序
+
+文件：`pkg/event/queue.go`
+原始 SHA256：`39F1EBF1CE4AF6BA83C7B69E422D9B8D10D228FABB3B8E7E14BC6A696A742426`
+
+改坏点：`priorityQueue.Less` 去掉 rank/seq 两个比较键，仅按时间戳比较
+（`if a.ts != b.ts { return a.ts < b.ts }; return false`）——同时间戳事件
+退化为「取决于堆内部/投递序」，违反 ADR-044 D3「同时间戳按类型+序号排序」。
+
+```
+$ go test ./pkg/event -run TestDeterministicOrder -count=1     → exit 1
+```
+
+失败举证：
+
+```
+expected: "signal"
+actual  : "market"
+--- FAIL: TestDeterministicOrder
+FAIL
+```
+
+还原：逐字节回滚 `queue.go`
+还原后 SHA256：`39F1EBF1CE4AF6BA83C7B69E422D9B8D10D228FABB3B8E7E14BC6A696A742426`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/event -run TestDeterministicOrder -count=1     → exit 0
+```

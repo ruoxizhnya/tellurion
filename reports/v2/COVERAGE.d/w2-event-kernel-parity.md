@@ -22,3 +22,6 @@ E-V22-3 冲击校准、E-V22-5 差异归因表）依赖 W3 的账本（`I-V17.P1
   事件序 `TestT1`，复用不重建，破坏验证留痕）
 - `E-V22-4` — 费用口径对账 + 版本化（`pkg/execution` 入口 `TestFees` +
   `FeeCaliberID` 口径版本，破坏验证留痕）
+- `E-V12-1` — 逻辑时钟严格单调 + 事件序确定性 + 两次 run 逐位一致
+  （`pkg/event` 入口 `TestDeterministicOrder`，破坏验证留痕；§3 归类为 X，但判据
+  入口在 `pkg/event` 单包，按 `[T]` 登记）
