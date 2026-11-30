@@ -97,7 +97,7 @@ FRONTEND_*.md
 reports/**/*.dump
 reports/**/*.json
 reports/**/*.txt
-reports/**/dualrun.md
+reports/**/*dualrun*.md
 
 # ── AI Session State (gitignored, per-session) ─────
 .session/

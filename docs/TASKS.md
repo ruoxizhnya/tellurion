@@ -101,7 +101,7 @@ verified-by: 2026-11-30 收口 `CORE-BACKTEST-ASYNC-WRITETIMEOUT`（长任务载
 - **⑥ 边界**：规则真相源归 `tellurion-risk`；本条只做 core 侧的消费与刷新。
 - **重开条件**：出现「不重启就要改风控」的运维需求，或 risk 侧提供版本化快照的推送端点。
 
-### CORE-AUDIT-FULLSTACK-2026-11 · 12 仓全面审查（产品→DDD→整洁度→最佳实践，W0~W7）[P1] 🔶
+### CORE-AUDIT-FULLSTACK-2026-11 · 12 仓全面审查（产品→DDD→整洁度→最佳实践，W0~W7）[P1] ✅ 2026-11-30（W7 总验收）
 
 - **① 目标**：按主任批准的计划完成 12 仓全维度审查，产出逐项判定表（P-1…X-3，每项带证据坐标），发现全部走 ODR（自 068 起编）+ 各仓六字段立单；Critical/High 当场修复或当场立单。
 - **② 上下文**：计划文件 = `C:\Users\ruoxi\.qoder-cn\plans\gentle-creek-tench.md`（主任已批，**不落仓**）；14 个工作流 / 风险分层 T0~T3 / 波次 W0~W7。去重基准 = 本文件 §一 开放项与 ⏸、§三 DDD C1~C13、ODR-043/065 闭项、第四轮目的对齐审计；工作件在 `C:\Users\ruoxi\.qoder-cn\plans\audit-w0\dedup.md`（仓外，非报告文件）。
@@ -146,6 +146,35 @@ verified-by: 2026-11-30 收口 `CORE-BACKTEST-ASYNC-WRITETIMEOUT`（长任务载
 > 4. **外部行情同步（tushare 拉取）**未跑 —— 会写入行情表并依赖外部配额，不属"复用运行中栈"的验收范围。
 > **结论**：全栈运行时验收通过（7 项通过 / 0 失败 / 4 项未覆盖且各有原因）；
 > **本条 W1~W7 审查波次仍未完成**，保持 🔶。
+
+> **施工记录（2026-11-30，W7 总验收，E1 真跑 + E3 只读核对）**：按
+> `docs/COMPREHENSIVE-TEST-PLAN-2026-11-13.md` §0 W7 行与 §4 Wave 7 的判据补跑收尾波次，
+> 证据蒸馏在 [`reports/test-2026-11-30/summary.md`](../reports/test-2026-11-30/summary.md)
+> （原始日志与两份 dualrun 报告留工作区、不入库，口径同 2026-11-13）。
+> **环境**：隔离栈 `tellurion-next` 未重建（9 容器 healthy）；对齐库 `tellurion_align`
+> 建在同一隔离 PG（`:15432`），灌 `tools/ci/seed_alignment_fixture.sql` **522 行**；
+> 对齐 catalog 导出到 `%TEMP%\align-catalog`（**不开** `nt-sidecar/catalog` 既有生成物）；
+> 侧车 `127.0.0.1:9100`；宿主部署库全程未连接。
+> **① 对齐门**：`dualrun -gate` 两条腿（`bh` / `quarterly`，2024 全年、`000001.SZ,600000.SH`）
+> 均 **exit 0** —— K15 六项阈内（bh `total_return` 相对差 +0.01135%、`max_drawdown` +0.1582%、
+> `sharpe` −0.0123；quarterly −0.006068% / +0.2647% / −0.0065）、两腿 `mismatch=0`、
+> fills 相对差 1.11% / 1.83%（≤5%）、两侧确定性腿一致；数字与 2026-11-13 记录逐位相同（合成 fixture 可复现）。
+> **② 破坏验证 3 项**（临时 worktree，主工作区未改，逐项还原后 `git diff --exit-code`=0）：
+> 删 `RateLimitExemptPaths` 的 `/api/auth/status` ⇒ `TestRateLimitExemptPaths_AreExactlyTheDocumentedSet`
+> FAIL(1)；`gate.go` 把 `total_return` 相对阈改 1e-9 ⇒ `dualrun -gate` **exit 2** 并点名该指标
+> （阈值腿：证明门禁真执法）；`ci.yml` 把 `govulncheck@v1.9.0` 改回 `@latest` ⇒
+> `TestCIToolVersionsArePinned` FAIL(1)。三项还原后全部复绿。
+> **③ 判定表**：五角审查 core 侧 21 条发现逐条重核（不看台账自述、按 HEAD `ec6866d` 代码事实）——
+> 成立 15、已裁例外/裁决不做 3、非 core 归属 5、**部分不成立 1**；无悬空项。
+> **④ W7 新发现 R1（登记不修复）**：`CORE-TEST-HERMETIC` 当时只修了「不依赖工作目录」，
+> **没有**实现「只扫被跟踪文件」—— `cmd/analysis/rate_limit_budget_test.go:144-168` 仍 `WalkDir`
+> 整个工作区（跳过 `.git/node_modules/reports/vendor`）。本轮实证：放一个**未跟踪**的
+> `deploy/compose/*.yml`（含写死的 `100000`）⇒ 该用例 FAIL(1)，删掉即 `ok`，与 2026-11-13 F1 同机理。
+> 按本条 ④「审查只立案、代码修复另立单」的边界，**不在本审查 commit 里改代码**，待另立单把扫描面
+> 收成 `git ls-files`（或显式白名单）。
+> **⑤ 未覆盖 + 归属**：W7.2 的 orchestration policy 与 agent conformance 两条破坏腿属
+> `tellurion-orchestration` / `tellurion-agent` 仓（本轮按要求只动 core），由另路按同配方执行。
+> **⑥ 清理**：`tellurion_align` 已 drop、临时 catalog 已删、侧车已停、worktree 已 remove、探针 yml 已删。
 
 - **施工记录（W0 基线，2026-11-11）**：12 仓工作树全干净（in-place = 干净 checkout），HEAD 锚定：core `27e0c15` / agent `8ace9b9` / analytics `cc440f0` / broker `fbaa9fe` / contracts `fb19870` / data `2fdf48b` / docs `975a403` / kit `7d7c3a8` / orchestration `ab2ee94` / risk `693f590` / strategy `03a5d91` / ui `90d0a2c`。**基线红名单 = 空**：10 Go 仓 gofmt/build/vet/test 全 EXIT=0；contracts 5 护栏 + conformance 全 0；kit 2 护栏全 0；core 4 Python 检查器全 0；docs 3 检查器 + 38 条自测全 0（guide_refs 首跑 GBK 假红，UTF-8 复跑绿）；ui lint/typecheck/vitest 全 0（**945 条 eslint warnings 不红**，T-1/K-7 候选发现留 W6 立案；vitest 38 文件全过）。agent 两条历史红（QT-17 ③ 端点字面量）已随数据面退役消解（grep 零命中）。DB 依赖腿无 DSN 按设计 skip，留 W3/W5/W6；-race 本机无 gcc，只认 CI。**W0-3 C2 核实**：research_tool vault 镜像回落有契约授权（legacy §3.3/§3.5 + agent db-schema.md:73 + hermes tools yaml:445），不构成违规；治理观察一条（C2 规范文本住归档层）留 W1 G-4。日志：`C:\Users\ruoxi\.qoder-cn\plans\audit-w0\<repo>.log`。
 
