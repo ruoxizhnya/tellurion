@@ -185,9 +185,16 @@ func (p *Pipeline) runOne(ctx context.Context, c Candidate) Record {
 		return rec
 	}
 
-	// (3) 登记：必须带凭证（admit 内校验）。
+	// (3) 登记：必须带凭证（admit 内校验）。登记产出 draft。
 	if _, err := p.admit(c, att, at); err != nil {
 		rec.RejectReason = fmt.Sprintf("registration failed: %v", err)
+		return rec
+	}
+	// 海选通过只把版本推到 screened —— 取得「可进精验」的资格，不是转正
+	// （ADR-045 D8：海选只有淘汰权；approved 需要证据包与审批）。
+	if _, err := p.book.Transition(c.Name, rec.VersionHash, domain.RegistrationScreened,
+		p.registrar, "海选通过：沙箱 + 过拟合 + 样本外", at); err != nil {
+		rec.RejectReason = fmt.Sprintf("lifecycle: %v", err)
 		return rec
 	}
 	rec.Admitted = true

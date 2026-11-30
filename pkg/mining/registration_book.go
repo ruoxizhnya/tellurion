@@ -75,6 +75,9 @@ func NewRegistrationBookFrom(regs []domain.FactorRegistration) (*RegistrationBoo
 // 注册表的表达式闸门（公式可解析 / 过 L1 / identifier ↔ 输入字段双向
 // 相等 / 输入字段 ⊆ 规范层字段词表）。登记不是「写个字符串进库」，是
 // 「这一版定义真的能算」——与注册表判据同源。
+//
+// 登记产出的是 **draft**（ADR-045 D3）：进库不等于可用，参与计算必须走完
+// 六态迁移到 approved/production。旧语义「登记即生效」已随 ADR-045 退役。
 func (b *RegistrationBook) Register(def domain.FactorDefinition, registrar, reason string, at time.Time) (*domain.FactorRegistration, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -82,7 +85,7 @@ func (b *RegistrationBook) Register(def domain.FactorDefinition, registrar, reas
 		Definition:   def,
 		VersionHash:  def.VersionHash(),
 		Registrar:    registrar,
-		Status:       domain.RegistrationActive,
+		Status:       domain.RegistrationDraft,
 		RegisteredAt: at,
 	}
 	if err := reg.Validate(); err != nil {
@@ -115,7 +118,9 @@ func (b *RegistrationBook) Register(def domain.FactorDefinition, registrar, reas
 
 // Rollback 回滚某一版登记：新引用不再命中，历史引用照旧命中。
 //
-// 找不到版本、已回滚、或缺 actor（审计「谁」）都 fail-closed 报错。
+// 只有**可解析**（approved / production）的版本能回滚——draft/screened 之类
+// 本来就没参与计算，谈不上回滚。找不到版本、状态不可回滚、已回滚、或
+// 缺 actor（审计「谁」）都 fail-closed 报错。
 func (b *RegistrationBook) Rollback(name cdom.FactorType, versionHash, actor, reason string, at time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -126,6 +131,10 @@ func (b *RegistrationBook) Rollback(name cdom.FactorType, versionHash, actor, re
 	}
 	if reg.Status == domain.RegistrationRolledBack {
 		return fmt.Errorf("factor %q: version %s already rolled back", name, versionHash)
+	}
+	if !reg.Status.Resolvable() {
+		return fmt.Errorf("factor %q: version %s is %s; only approved/production versions can be rolled back (nothing resolved it)",
+			name, versionHash, reg.Status)
 	}
 	if strings.TrimSpace(actor) == "" {
 		return fmt.Errorf("factor %q: rollback actor missing (audit trail requires 'who')", name)
@@ -146,14 +155,15 @@ func (b *RegistrationBook) Rollback(name cdom.FactorType, versionHash, actor, re
 	return nil
 }
 
-// ResolveEffective 解析一个因子的「新引用」应命中哪一版：最新的**在册**
-// （active）版本。被回滚的版本不参与。无在册版本 → ok=false。
+// ResolveEffective 解析一个因子的「新引用」应命中哪一版：最新的**可解析**
+// （approved / production）版本。draft/screened/validated 不参与计算，
+// 回滚/退役的版本也不参与。无可解析版本 → ok=false。
 func (b *RegistrationBook) ResolveEffective(name cdom.FactorType) (domain.FactorDefinition, string, bool) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	var best *domain.FactorRegistration
 	for _, reg := range b.ordered {
-		if reg.Definition.Name != name || reg.Status != domain.RegistrationActive {
+		if reg.Definition.Name != name || !reg.Status.Resolvable() {
 			continue
 		}
 		// 登记序里越靠后的越新；同刻登记（RegisteredAt 相等）取后者。

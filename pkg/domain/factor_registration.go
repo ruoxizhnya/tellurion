@@ -21,26 +21,98 @@ import (
 // 时候把它接进来的」（治理）。一条登记 = 一份**定义快照** + 登记人 ——
 // 快照让「老版本可复现」自包含（不必依赖别处还留着旧定义对象）。
 
-// RegistrationStatus 是登记的生命周期态。
+// RegistrationStatus 是因子版本在账本上的生命周期态（ADR-045 D2）。
+//
+// 六态迁移：draft → screened → validated → approved → production → retired。
+// `rolled_back` 不是第七个「阶段」，而是账本上的回滚标记：任何**可解析**
+// 状态（approved / production）都能被回滚，回滚后新引用不再命中。
+//
+// 旧的 `active`（登记即生效）已随 ADR-045 退役：登记只产出 draft，参与计算
+// 必须有走完证据链的 approved/production（D3「未批准不参与计算」）。
 type RegistrationStatus string
 
 const (
-	// RegistrationActive：登记生效，参与「新引用」的解析。
-	RegistrationActive RegistrationStatus = "active"
+	// RegistrationDraft：候选刚进账本，不参与任何回测/生产计算。
+	RegistrationDraft RegistrationStatus = "draft"
+	// RegistrationScreened：过了海选（沙箱 + 治理两件），只取得「可进精验」
+	// 的资格，仍不参与计算（海选只有淘汰权，ADR-045 D8）。
+	RegistrationScreened RegistrationStatus = "screened"
+	// RegistrationValidated：精验通过（OOS/5+1 等验证结果已产出），待审批。
+	RegistrationValidated RegistrationStatus = "validated"
+	// RegistrationApproved：审批通过并带齐证据包（ADR-045 D5）。此后无需
+	// 发版即可被回测/生产按名解析到。
+	RegistrationApproved RegistrationStatus = "approved"
+	// RegistrationProduction：已上线（回填/调度完成）。与 approved 同为可解析态。
+	RegistrationProduction RegistrationStatus = "production"
+	// RegistrationRetired：退役。新引用不再命中；历史钉住引用仍可解析。
+	RegistrationRetired RegistrationStatus = "retired"
 	// RegistrationRolledBack：已回滚。新引用不再命中该版本；**历史引用**
 	// （按版本哈希锁定）仍能引到——回滚不破坏历史回测复现。
 	RegistrationRolledBack RegistrationStatus = "rolled_back"
 )
 
+// lifecycleOrder 是六态的推进序（rolled_back 不在其中，它是回滚标记）。
+var lifecycleOrder = []RegistrationStatus{
+	RegistrationDraft,
+	RegistrationScreened,
+	RegistrationValidated,
+	RegistrationApproved,
+	RegistrationProduction,
+	RegistrationRetired,
+}
+
+// LifecycleStates 返回六态迁移序（不含 rolled_back 回滚标记）。
+func LifecycleStates() []RegistrationStatus {
+	out := make([]RegistrationStatus, len(lifecycleOrder))
+	copy(out, lifecycleOrder)
+	return out
+}
+
 // Valid reports whether the status is one of the declared kinds.
 // An unknown status fails closed rather than defaulting to anything.
 func (s RegistrationStatus) Valid() bool {
 	switch s {
-	case RegistrationActive, RegistrationRolledBack:
+	case RegistrationDraft, RegistrationScreened, RegistrationValidated,
+		RegistrationApproved, RegistrationProduction, RegistrationRetired,
+		RegistrationRolledBack:
 		return true
 	default:
 		return false
 	}
+}
+
+// Resolvable 报告该状态的版本能否被「新引用」解析到（ADR-045 D3）。
+//
+// 只有 approved / production 可解析：draft / screened / validated 是「还没
+// 走完证据链」，retired / rolled_back 是「不再对外」。一个状态在任一时刻只有
+// 一个值，因此「能不能参与计算」只有这一处判定，不在调用方各写一份。
+func (s RegistrationStatus) Resolvable() bool {
+	return s == RegistrationApproved || s == RegistrationProduction
+}
+
+// lifecycleEdges 是六态迁移的**唯一**允许边表（进程内账本与库写路径共用）。
+//
+// 只允许沿链前进（draft→screened→validated→approved→production→retired），
+// 外加 approved/production 可提前 retired（批了但没上线的版本可以退役）。
+// 跳步（draft→approved）被拒绝：审批不能绕过海选与精验——「海选直接转正」
+// 正是 V-11 要堵的那条路。rolled_back 是回滚标记，不走本表（见 Rollback）。
+var lifecycleEdges = map[RegistrationStatus][]RegistrationStatus{
+	RegistrationDraft:      {RegistrationScreened},
+	RegistrationScreened:   {RegistrationValidated},
+	RegistrationValidated:  {RegistrationApproved},
+	RegistrationApproved:   {RegistrationProduction, RegistrationRetired},
+	RegistrationProduction: {RegistrationRetired},
+	RegistrationRetired:    nil,
+}
+
+// CanTransition 报告 from → to 是否是一条允许的生命周期迁移。
+func CanTransition(from, to RegistrationStatus) bool {
+	for _, allowed := range lifecycleEdges[from] {
+		if allowed == to {
+			return true
+		}
+	}
+	return false
 }
 
 // FactorRegistration 是一条登记记录。
@@ -105,9 +177,17 @@ func (r FactorRegistration) Validate() error {
 	// 生效日（四样之四）：Definition.Validate 已校验格式与非空
 	// （"effective_from must be YYYY-MM-DD"），此处不再重复解析。
 
-	// 状态：只认 active / rolled_back。
+	// 状态：只认六态 + rolled_back；未知状态 fail-closed。
 	if !r.Status.Valid() {
 		return fmt.Errorf("registration %q: unknown status %q", r.Definition.Name, r.Status)
+	}
+	// 回滚留痕与状态一致：rolled_back 必须带「谁/何时」，其余状态不得带。
+	if r.Status == RegistrationRolledBack {
+		if r.RolledBackAt == nil || strings.TrimSpace(r.RolledBackBy) == "" {
+			return fmt.Errorf("registration %q: rolled_back requires rolled_back_at and rolled_back_by (audit trail requires 'who/when')", r.Definition.Name)
+		}
+	} else if r.RolledBackAt != nil || r.RolledBackBy != "" || r.RollbackReason != "" {
+		return fmt.Errorf("registration %q: rollback trail present on status %q (rollback is a ledger operation, not a text field)", r.Definition.Name, r.Status)
 	}
 	return nil
 }
@@ -118,10 +198,15 @@ func (r FactorRegistration) Validate() error {
 type RegistrationAction string
 
 const (
-	// ActionRegister：登记（把一版定义接进库）。
+	// ActionRegister：登记（把一版定义接进库，产出 draft）。
 	ActionRegister RegistrationAction = "register"
 	// ActionRollback：回滚（让新引用不再命中该版本）。
 	ActionRollback RegistrationAction = "rollback"
+	// ActionTransition：生命周期迁移（六态推进，谁/何时/为什么/依据哪份证据）。
+	ActionTransition RegistrationAction = "transition"
+	// ActionTransitionRejected：非法迁移被拒绝也要留痕——「试过但被挡」同样是
+	// 审计信息（哪一种越权/跳步发生过，事后能数得出来）。
+	ActionTransitionRejected RegistrationAction = "transition_rejected"
 )
 
 // RegistrationAuditEntry 是一条审计留痕。

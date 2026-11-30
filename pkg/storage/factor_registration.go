@@ -71,8 +71,9 @@ func (s *PostgresStore) SaveFactorRegistration(ctx context.Context, reg domain.F
 
 // RollbackFactorRegistration 回滚某一版登记：新引用不再命中，历史引用照旧。
 //
-// 只有仍在册（status='active'）的版本可回滚；找不到或已回滚 → 报错
-// （fail-closed）。actor 为空 → 报错（审计「谁」不可缺）。成功后追加审计留痕。
+// 只有**可解析**（approved / production）的版本可回滚；找不到、状态不可
+// 回滚、已回滚 → 报错（fail-closed）。actor 为空 → 报错（审计「谁」不可缺）。
+// 成功后追加审计留痕。
 func (s *PostgresStore) RollbackFactorRegistration(ctx context.Context, name cdom.FactorType, versionHash, actor, reason string, at time.Time) error {
 	if strings.TrimSpace(actor) == "" {
 		return fmt.Errorf("factor %q: rollback actor missing (audit trail requires 'who')", name)
@@ -80,14 +81,14 @@ func (s *PostgresStore) RollbackFactorRegistration(ctx context.Context, name cdo
 	const query = `
 		UPDATE factor_registrations
 		SET status = 'rolled_back', rolled_back_at = $3, rolled_back_by = $4, rollback_reason = $5
-		WHERE factor_name = $1 AND version_hash = $2 AND status = 'active'
+		WHERE factor_name = $1 AND version_hash = $2 AND status IN ('approved', 'production')
 	`
 	tag, err := s.pool.Exec(ctx, query, string(name), versionHash, at, actor, reason)
 	if err != nil {
 		return fmt.Errorf("rollback factor registration %s@%s: %w", name, versionHash, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("factor %q: version %s not registered as active; nothing to roll back", name, versionHash)
+		return fmt.Errorf("factor %q: version %s is not approved/production; nothing to roll back", name, versionHash)
 	}
 	return s.appendRegistrationAudit(ctx, domain.RegistrationAuditEntry{
 		Name:        name,

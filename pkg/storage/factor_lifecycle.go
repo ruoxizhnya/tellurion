@@ -1,0 +1,85 @@
+package storage
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
+)
+
+import "tellurion/pkg/domain"
+
+// 因子生命周期（I-V13.P1 / ADR-045 D2）的库侧落点。
+//
+// 账本的持久化真相是 factor_registrations.status：一条记录只有一个状态，
+// 进程内 RegistrationBook 是它的投影（重启从库重建）。状态迁移必须同时
+// 写状态与审计（同一张表 factor_registration_audit，与登记/回滚共用一条流）。
+//
+// 边表（哪条迁移合法）的唯一权威在 `pkg/domain.CanTransition` —— 库写路径
+// 与进程内账本共用一张表，不在两处各写一份规则。
+
+// FactorLifecycleSchemaDDL 是 Migration 069：把 status 枚举从「登记即生效」
+// （active / rolled_back）升级为六态 + rolled_back，并扩展审计动作枚举。
+//
+// 为什么不新增列：一个版本在任一时刻只有一个状态。若保留 status='active'
+// 再另加 lifecycle 列，就会出现「哪一列决定能不能参与计算」的双真相，
+// 与 ADR-045 D2「唯一的生命周期记录」冲突。
+//
+// 存量映射：旧 `active` = 「登记即生效，被回测/生产读取过」，在六态模型里
+// 对应 production（已上线）。映射到 approved 等于凭空声称走过证据审批，
+// 映射到 draft 会让存量因子突然从计算里消失 —— production 是唯一既保语义
+// 又不伪造证据的落点。
+var FactorLifecycleSchemaDDL = []string{
+	`DO $$
+	BEGIN
+		ALTER TABLE factor_registrations DROP CONSTRAINT IF EXISTS factor_registrations_status_known;
+		UPDATE factor_registrations SET status = 'production' WHERE status = 'active';
+		ALTER TABLE factor_registrations ADD CONSTRAINT factor_registrations_status_known
+			CHECK (status IN ('draft', 'screened', 'validated', 'approved', 'production', 'retired', 'rolled_back'));
+		ALTER TABLE factor_registration_audit DROP CONSTRAINT IF EXISTS factor_registration_audit_action_known;
+		ALTER TABLE factor_registration_audit ADD CONSTRAINT factor_registration_audit_action_known
+			CHECK (action IN ('register', 'rollback', 'transition', 'transition_rejected'));
+	END $$`,
+}
+
+// TransitionFactorRegistration 持久化一次生命周期迁移。
+//
+// 语义与进程内 `RegistrationBook.Transition` 逐条对齐（拒绝同三类：目标态
+// 未知/回滚标记、非法边、缺 actor），差别只有「真相在库」：UPDATE 带
+// `AND status = $3` 做乐观并发——库里的状态已经不是 from 时拒绝，绝不把
+// 一条过期的迁移写进账本（状态机只能从它实际所在的态往前走）。
+func (s *PostgresStore) TransitionFactorRegistration(ctx context.Context, name cdom.FactorType, versionHash string, from, to domain.RegistrationStatus, actor, reason string, at time.Time) error {
+	if !to.Valid() || to == domain.RegistrationRolledBack {
+		return fmt.Errorf("factor %q: version %s → %q: 未知状态（回滚走 RollbackFactorRegistration）", name, versionHash, to)
+	}
+	if strings.TrimSpace(actor) == "" {
+		return fmt.Errorf("factor %q: transition actor missing (audit trail requires 'who')", name)
+	}
+	if !domain.CanTransition(from, to) {
+		return fmt.Errorf("factor %q: version %s: %s → %s 不是允许的生命周期迁移", name, versionHash, from, to)
+	}
+	const query = `
+		UPDATE factor_registrations
+		SET status = $4
+		WHERE factor_name = $1 AND version_hash = $2 AND status = $3
+	`
+	tag, err := s.pool.Exec(ctx, query, string(name), versionHash, string(from), string(to))
+	if err != nil {
+		return fmt.Errorf("transition factor registration %s@%s: %w", name, versionHash, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("factor %q: version %s is not in state %s; refusing %s → %s (stale ledger projection)",
+			name, versionHash, from, from, to)
+	}
+	return s.appendRegistrationAudit(ctx, domain.RegistrationAuditEntry{
+		Name:        name,
+		VersionHash: versionHash,
+		Action:      domain.ActionTransition,
+		Actor:       actor,
+		Reason:      reason,
+		Detail:      fmt.Sprintf("%s → %s", from, to),
+		At:          at,
+	})
+}

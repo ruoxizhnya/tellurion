@@ -16,7 +16,10 @@ package main
 //   - 登记人取自 JWT（`auth.CtxUsername`），**不接受**已认证客户端自报；
 //     只有鉴权关闭的本地开发态才回落到请求体的 `registrar`，且仍非空才收；
 //   - 幂等：同一 `(factor_name, version_hash)` 重复登记是 no-op（由存储层
-//     `ON CONFLICT DO NOTHING` 保证），客户端可安全重试。
+//     `ON CONFLICT DO NOTHING` 保证），客户端可安全重试；
+//   - **登记产出 draft**（ADR-045 D3）：进库不等于可用。参与计算必须先经
+//     生命周期迁移到 approved（带证据包与审批）/ production；本端点不提供
+//     转正路径——「登记即生效」的旧语义已随 ADR-045 退役。
 //
 // 敏感写：管理员档（`route_policy.go` 的 Admin），因为它改变所有后续回测
 // 能引用到的因子定义集合。
@@ -107,7 +110,7 @@ func (h *FactorRegistrationHandler) register(c *gin.Context) {
 		Definition:   req.Definition,
 		VersionHash:  req.Definition.VersionHash(),
 		Registrar:    registrar,
-		Status:       domain.RegistrationActive,
+		Status:       domain.RegistrationDraft,
 		RegisteredAt: time.Now().UTC(),
 	}
 	// 先校验再落库：四样缺任一样是**客户端**问题（400），不是 500。

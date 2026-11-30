@@ -666,6 +666,10 @@ func allMigrationStatements() []string {
 	// 只追加（decision_id 主键 + ON CONFLICT DO NOTHING），审计字段齐全；
 	// 写入/读取经 pkg/storage/decision_ledger.go 的 PostgresDecisionLedger。
 	migrations = append(migrations, DecisionLedgerSchemaDDL...)
+	// Migration 069（V2.0 W3 / I-V13.P1）：因子生命周期六态 + 审计动作枚举。
+	// status 的旧枚举（active / rolled_back）升级为六态 + rolled_back，存量
+	// active 映射为 production；见 pkg/storage/factor_lifecycle.go。
+	migrations = append(migrations, FactorLifecycleSchemaDDL...)
 	return migrations
 }
 

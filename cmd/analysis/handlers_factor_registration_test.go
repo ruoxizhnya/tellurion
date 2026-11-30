@@ -116,7 +116,8 @@ func TestFactorRegistration_DerivesHashAndSaves(t *testing.T) {
 	assert.Equal(t, def.VersionHash(), saved.VersionHash,
 		"version_hash 必须由服务端从定义派生，客户端不能自带")
 	assert.Equal(t, "local-dev", saved.Registrar)
-	assert.Equal(t, domain.RegistrationActive, saved.Status)
+	assert.Equal(t, domain.RegistrationDraft, saved.Status,
+		"登记产出 draft（ADR-045 D3）：参与者必须走完生命周期才可参与计算")
 	assert.False(t, saved.RegisteredAt.IsZero())
 
 	var resp registerFactorResponse

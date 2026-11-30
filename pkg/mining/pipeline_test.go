@@ -128,10 +128,25 @@ func TestPipeline_EndToEnd_MineTestUse(t *testing.T) {
 		t.Fatalf("admitted evidence must carry the sandbox hash bound to the version: %+v", ev)
 	}
 
-	// 用一条：策略按名解析到刚登记的版本，并在只读快照上算出值（零代码改动）。
+	// 用一条（ADR-045 D3）：海选通过只到 screened —— 不参与计算；走完
+	// validated → approved 才按名解析到刚登记的版本（零代码改动）。
+	if got, ok := p.book.Status(cdom.FactorMomentum, rec.VersionHash); !ok || got != domain.RegistrationScreened {
+		t.Fatalf("mined candidate must land as screened, got %q (ok=%v)", got, ok)
+	}
+	if _, _, ok := p.Effective(cdom.FactorMomentum); ok {
+		t.Fatalf("screened (未批准) 版本不得参与计算")
+	}
+	advance := func(to domain.RegistrationStatus) {
+		t.Helper()
+		if _, err := p.book.Transition(cdom.FactorMomentum, rec.VersionHash, to, "unit-test-approver", "lifecycle test", rec.At); err != nil {
+			t.Fatalf("transition to %s: %v", to, err)
+		}
+	}
+	advance(domain.RegistrationValidated)
+	advance(domain.RegistrationApproved)
 	def, hash, ok := p.Effective(cdom.FactorMomentum)
 	if !ok || hash != rec.VersionHash {
-		t.Fatalf("effective resolution must return the just-registered version, got ok=%v hash=%s", ok, hash)
+		t.Fatalf("effective resolution must return the approved version, got ok=%v hash=%s", ok, hash)
 	}
 	// 登记的定义能被 D3 注册表接纳（即「策略可引用」的前置）。
 	reg, err := NewRegistry([]domain.FactorDefinition{def})

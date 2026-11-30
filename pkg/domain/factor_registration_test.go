@@ -14,7 +14,7 @@ func validRegistration() FactorRegistration {
 		Definition:   def,
 		VersionHash:  def.VersionHash(),
 		Registrar:    "alice",
-		Status:       RegistrationActive,
+		Status:       RegistrationApproved,
 		RegisteredAt: time.Date(2026, 10, 14, 9, 0, 0, 0, time.UTC),
 	}
 }
@@ -109,6 +109,35 @@ func TestFactorRegistration_Validate_UnknownStatus(t *testing.T) {
 	r.Status = "limbo"
 	if err := r.Validate(); err == nil {
 		t.Fatal("unknown registration status must fail closed")
+	}
+	// 旧 `active` 已退役：它不能当「差不多」的状态混进来（否则存量写入
+	// 路径可以绕过六态治理）。
+	r.Status = "active"
+	if err := r.Validate(); err == nil {
+		t.Fatal("retired 'active' status must fail closed after ADR-045 D2")
+	}
+}
+
+// 回滚留痕与状态必须一致（回滚是账本操作，不是随手填的文本）。
+func TestFactorRegistration_Validate_RollbackTrailCoherent(t *testing.T) {
+	at := time.Date(2026, 10, 16, 9, 0, 0, 0, time.UTC)
+
+	rolled := validRegistration()
+	rolled.Status = RegistrationRolledBack
+	if err := rolled.Validate(); err == nil {
+		t.Fatal("rolled_back without who/when must fail closed")
+	}
+	rolled.RolledBackAt = &at
+	rolled.RolledBackBy = "alice"
+	rolled.RollbackReason = "window too short"
+	if err := rolled.Validate(); err != nil {
+		t.Fatalf("complete rollback trail must validate, got %v", err)
+	}
+
+	stray := validRegistration()
+	stray.RollbackReason = "leftover"
+	if err := stray.Validate(); err == nil {
+		t.Fatal("rollback trail on a non-rolled_back status must fail closed")
 	}
 }
 

@@ -1,4 +1,4 @@
-package storage
+﻿package storage
 
 import (
 	"context"
@@ -60,7 +60,7 @@ func govReg(lookback int, registrar string, at time.Time) domain.FactorRegistrat
 		Definition:   def,
 		VersionHash:  def.VersionHash(),
 		Registrar:    registrar,
-		Status:       domain.RegistrationActive,
+		Status:       domain.RegistrationApproved,
 		RegisteredAt: at,
 	}
 }
@@ -89,7 +89,7 @@ func TestFactorRegistrations_SaveLoadRoundTripWithAudit(t *testing.T) {
 	if got.Definition.Name != reg.Definition.Name || got.VersionHash != reg.VersionHash {
 		t.Fatalf("round trip drifted: got %+v want %+v", got, reg)
 	}
-	if got.Registrar != "alice" || got.Status != domain.RegistrationActive {
+	if got.Registrar != "alice" || got.Status != domain.RegistrationApproved {
 		t.Fatalf("registrar/status drifted: %+v", got)
 	}
 	// 定义快照自包含（回滚后老版本可复现的载体）。
@@ -228,7 +228,7 @@ func TestFactorRegistrations_SaveRejectsMissingFour(t *testing.T) {
 			Name: cdom.FactorSize, Kernel: domain.KernelPending,
 			Caliber: domain.CaliberZScore, EffectiveFrom: "2026-10-14", Lookahead: "trade_date",
 		},
-		Registrar: "alice", Status: domain.RegistrationActive, RegisteredAt: regAt(14),
+		Registrar: "alice", Status: domain.RegistrationApproved, RegisteredAt: regAt(14),
 	}
 	pending.VersionHash = pending.Definition.VersionHash()
 	if err := store.SaveFactorRegistration(ctx, pending); err == nil {
