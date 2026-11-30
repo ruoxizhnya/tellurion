@@ -495,6 +495,11 @@ verified-by: 2026-11-30 收口 `CORE-BACKTEST-ASYNC-WRITETIMEOUT`（长任务载
 > 必须全部打 `/healthz`（strategy 用 `nc -z` TCP 探针，不在判据内），并断言探针
 > 条数恰为 7，防抓漏后假绿。破坏验证：把 ai-service 探针改回 `/health` ⇒ FAIL
 > 并点名 `ai-service … /health`；还原 ⇒ PASS。
+> **部署现状（如实）**：隔离栈里正在跑的 ai-service 仍是 2026-11-12 的旧镜像
+> （容器内 `/healthz` 实测 404，`/health` 200），本次**未现场 recreate**（共享栈，
+> 避免打断其它会话）；已用 agent HEAD 重建并同网络冒烟（`/healthz`、`/readyz`
+> 均 200）后重打 `tellurion-ai-service:latest`，下次 `docker compose up -d`
+> 重建 ai-service 即生效。
 
 ### X-COVERAGE-FLOOR · 12 仓覆盖率门统一抬到实测低 5 点 [P2] ✅ 2026-11-30（11 个有测试的仓逐仓落地，见施工记录表）
 
