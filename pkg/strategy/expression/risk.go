@@ -88,12 +88,20 @@ func (r *RiskController) Check(weights map[string]float64, portfolio *domain.Por
 			symbol string
 			weight float64
 		}
+		// 遍历顺序必须定序（sortedSymbols）：Go 的 map 迭代顺序随机，而
+		// sort.Slice 是不稳定排序 —— 等权 sizing 下大量 weight 完全相同，
+		// 「谁进 top-N」若由 map 序决定，同一请求重跑就会选中不同的 N 只
+		// （实测 114 笔 vs 108 笔）。排序键补 symbol 升序作为平手裁决，
+		// 让 top-N 的取舍只由输入决定。
 		entries := make([]entry, 0, len(clamped))
-		for s, w := range clamped {
-			entries = append(entries, entry{s, w})
+		for _, s := range sortedSymbols(clamped) {
+			entries = append(entries, entry{s, clamped[s]})
 		}
 		sort.Slice(entries, func(i, j int) bool {
-			return entries[i].weight > entries[j].weight
+			if entries[i].weight != entries[j].weight {
+				return entries[i].weight > entries[j].weight
+			}
+			return entries[i].symbol < entries[j].symbol
 		})
 		// Keep only the top MaxOpenPositions.
 		kept := make(map[string]float64, r.cfg.MaxOpenPositions)
@@ -105,9 +113,12 @@ func (r *RiskController) Check(weights map[string]float64, portfolio *domain.Por
 
 	// Step 3: enforce MinCashBuffer (sum ≤ 1 - MinCashBuffer).
 	maxTotal := 1.0 - r.cfg.MinCashBuffer
+	// 求和同样按定序遍历：浮点加法不满足结合律，换一种顺序尾数就不同
+	// （tracker 包对同一个坑有过实测记录 P1-14）。顺序一旦漂移，缩放比
+	// 就漂移，最后变成不同的股数。
 	sum := 0.0
-	for _, w := range clamped {
-		sum += w
+	for _, s := range sortedSymbols(clamped) {
+		sum += clamped[s]
 	}
 	if sum > maxTotal && sum > 0 {
 		scale := maxTotal / sum
@@ -117,4 +128,17 @@ func (r *RiskController) Check(weights map[string]float64, portfolio *domain.Por
 	}
 
 	return clamped, nil
+}
+
+// sortedSymbols 返回 map 的键，按字典序排好。
+//
+// 与 pkg/backtest 的 sortedKeys 同一个理由：任何「遍历 map 后做取舍 /
+// 做浮点累加」的路径，不先定序就等于把结果交给运行时的随机迭代顺序。
+func sortedSymbols[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

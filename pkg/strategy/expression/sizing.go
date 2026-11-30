@@ -156,9 +156,12 @@ func (p *PositionSizer) Size(signals []strategy.Signal, portfolioValue float64) 
 	}
 
 	// Enforce MaxTotal: if sum exceeds it, scale down proportionally.
+	//
+	// 求和必须按定序累加：浮点加法不满足结合律，`for _, w := range weights`
+	// 的 map 迭代顺序随运行变，缩放比尾数就跟着变，最终变成不同的股数。
 	sum := 0.0
-	for _, w := range weights {
-		sum += w
+	for _, s := range symbols {
+		sum += weights[s]
 	}
 	if sum > p.cfg.MaxTotal && sum > 0 {
 		scale := p.cfg.MaxTotal / sum
