@@ -71,16 +71,18 @@ func runWalkForwardHandler(wfEngine *backtest.WalkForwardEngine, logger zerolog.
 
 		// 不用 c.JSON 的原因：gin 的 Context.Render 在 json.Marshal 出错时只把错误
 		// 记进 c.Errors 然后 Abort，等请求收尾时再 WriteHeaderNow —— 客户端拿到的
-		// 是 **200 + 空 body**，错误被吞掉。walk-forward 报告的 OOSvsTrain 在
-		// trainSharpe ≈ 0 时取 math.NaN()（见 pkg/backtest/walkforward 的 REV-20
-		// 注释），真实窗口几乎必然命中：2026-12-01 真鉴权隔离栈上 3 次调用
-		// （1 窗 / 5 窗 / 300 只票）全部 200 + Content-Length: 0，agent 侧只会看到
-		// "unexpected end of JSON input"。显式 marshal 把这种失败变成可读的 500。
+		// 是 **200 + 空 body**，错误被吞掉。2026-12-01 真鉴权隔离栈上 3 次真实调用
+		// （1 窗 / 5 窗 / 300 只票）全部命中过这条路径。
+		//
+		// 现在 NaN/Inf 由 contracts 的 WalkForwardReport.MarshalJSON 负责（写 null +
+		// undefined_metrics，见 CORE-WALKFORWARD-REPORT-NONFINITE 裁决），所以这里
+		// 正常不会再因为「指标未定义」失败；500 只留给**真正畸形**的报告（结构本身
+		// 无法序列化）。失败时也不能写半截响应，故交给调用方回完整错误体。
 		if err := writeWalkForwardReport(c, report); err != nil {
 			logger.Error().Err(err).Str("strategy", req.Strategy).
-				Msg("walk-forward report is not JSON-encodable")
+				Msg("walk-forward report is structurally un-encodable")
 			httpserver.Fail(c, http.StatusInternalServerError,
-				"walk-forward report contains non-finite metrics (NaN/Inf) and cannot be JSON-encoded: "+err.Error())
+				"walk-forward report is structurally un-encodable (500 is reserved for malformed reports, not for undefined metrics): "+err.Error())
 			return
 		}
 	}
@@ -88,9 +90,9 @@ func runWalkForwardHandler(wfEngine *backtest.WalkForwardEngine, logger zerolog.
 
 // writeWalkForwardReport 把报告写成 200 + JSON body。
 //
-// 序列化失败时**不写任何响应**、只把错误返回给调用方决定状态码：这样「报告里有
-// 非有限浮点」不会退化成 200 + 空 body。接受 any 而非具体类型是为了不在这里
-// 复述 engine 的返回类型，同时便于单测直接喂一个含 NaN 的报告。
+// 序列化失败时**不写任何响应**、只把错误返回给调用方决定状态码：这样失败不会
+// 退化成 200 + 空 body。接受 any 而非具体类型是为了不在这里复述 engine 的返回
+// 类型，同时便于单测直接喂一个结构上无法序列化的值。
 func writeWalkForwardReport(c *gin.Context, report any) error {
 	body, err := json.Marshal(report)
 	if err != nil {

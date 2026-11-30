@@ -83,9 +83,11 @@ agent（`c:\Users\ruoxi\Workspace\tellurion-agent`）：
 1. ✅ 已提交：core `313a532`（档位 + 探针白名单 + compose 注入 + 覆盖层）、agent（见其 `git log --grep AGENT-DATA-SERVICE-TOKEN`）。
 2. ✅ core `docs/runbook.md` §5.1「真鉴权隔离栈（第 1 态）」：起法、端口/卷隔离、凭证注入口径、探针期望表、两个坑。
 3. ✅ agent `docs/TASKS.md`（`completed-2026-12-01` 一行 + 指针）与 `docs/archive/tasks-archive-2026-12.md`（六字段 + 施工记录）、`docs/runbook.md` §4.1（`DATA_SERVICE_TOKEN`）。
-4. ⏳ walk-forward 完整链路：**已补测，链路两端都通，但报告序列化这一环发现真缺陷**——`POST /api/walkforward` 在真实窗口下返回 `200 + Content-Length: 0`（详见 §6）。handler 侧的「吞错」已修并单测钉住；`NaN` 的对外契约待裁决，见台账 `CORE-WALKFORWARD-REPORT-NONFINITE`。
+4. ✅ walk-forward 完整链路：**已补测并收口**——`POST /api/walkforward` 在真实窗口下曾返回 `200 + Content-Length: 0`（详见 §6）；按主任裁决落地「非有限值 ⇒ `null` + `undefined_metrics`、500 只留给畸形报告」，contracts `2fb395f` + core + agent 三仓改完后重建镜像复验，三形状全部 `200` 且 body 非空。台账 `CORE-WALKFORWARD-REPORT-NONFINITE` 已按裁决口径写全。
 
-## 6. walk-forward 真实链路补测（2026-12-01 续片）
+## 6. walk-forward 真实链路补测与 NaN 契约收口（2026-12-01 续片）
+
+### 6.1 修复前：真实窗口下 200 + 空 body
 
 栈用 `compose start` 复用（未 recreate、未 dump），`service:agent` 直接从 ai-service 容器内已有的 `CORE_SERVICE_TOKEN` 发起，全程不落盘：
 
@@ -97,10 +99,30 @@ agent（`c:\Users\ruoxi\Workspace\tellurion-agent`）：
 
 对照组（同一 token、同一 router）：`GET /api/health` ⇒ 200 + body、`POST /api/backtest` ⇒ 200 + 793B、`POST /api/walkforward` 空 body 的 `{}` ⇒ 400 + body、未知路径 ⇒ 404。所以不是路由、不是鉴权、不是响应写坏的通用问题。
 
-**根因**：`pkg/backtest/walkforward` 的 `oosVsTrain := math.NaN()`（trainSharpe ≤ 1e-9 即赋值）进入报告；`encoding/json` 不支持 NaN ⇒ `json.Marshal` 报错 ⇒ gin 的 `Context.Render` 只记 `c.Errors` 再 `Abort`，收尾 `WriteHeaderNow` 补 `200` ⇒ 客户端拿到空 body。**在旧档位下这条路不可达**（服务 token 直接 403），所以一直没人遇到——正是这次把 walk-forward 放进 Service 档才暴露出来。
+**根因**：`pkg/backtest/walkforward` 的 `oosVsTrain := math.NaN()`（trainSharpe ≤ 1e-9 即赋值）进入报告；`encoding/json` 不支持 NaN ⇒ `json.Marshal` 报错 ⇒ gin 的 `Context.Render` 只记 `c.Errors` 再 `Abort`，收尾 `WriteHeaderNow` 补 `200` ⇒ 客户端拿到空 body。**在旧档位下这条路不可达**（服务 token 直接 403），正是把 walk-forward 放进 Service 档才暴露出来。
 
-**已做**：handler 改为显式 `json.Marshal`，失败回 500 并点名「报告含非有限指标」，不再伪装成功；`TestWriteWalkForwardReport_RejectsNonFinite` / `_WritesBody` 两条用例 + 破坏验证（去掉 `return err` ⇒ 「An error is expected but got nil」）。
-**未做**：`NaN` 的对外表示（`null` / 省略 / 保留 500）是契约决策，未替主任拍板；运行时复验需要重建镜像并 recreate 容器（会丢本代 `JWT_SECRET`），留到下一代隔离栈。
+### 6.2 契约（主任 2026-12-01 裁决，不再二选一）
+
+- 非有限值**取值写 `null`，字段保留不省略**——省略会与「字段不存在」混淆；500 不因一个窗口指标未定义而废掉整份报告。
+- 同一明细对象上附 `undefined_metrics`（`{"metric": "...","reason": "..."}`），逐项写明哪个指标未定义、为什么（如 `oos_vs_train` 因 `train_sharpe≈0` 无定义），避免消费端把 `null` 静默当 0。
+- **500 只留给真正畸形的报告**（marshal 失败但并非非有限值导致、或结构非法），报错点名原因。
+- 消费端（agent）把 `null` 显式映射成「未定义」态，不得落 0：L4 门在指标未定义时不再给数值结论，`reason` 改为 `not enough defined metrics to judge: …`。
+
+### 6.3 落地与复验
+
+- contracts `2fb395f`：`domain/walkforward_json.go` 给 `WalkForwardResult` / `WalkForwardReport` 各实现 `MarshalJSON`（逐字段判有限性，非有限写 `null` 并登记 `UndefinedMetric{Metric,Reason}`），`windows` 恒存在、嵌套窗口各带自己的清单。
+- core：`handlers_walkforward.go` 的 `c.JSON` 换成 `writeWalkForwardReport`（显式 marshal；失败 500 且点名「500 只留给畸形报告，不为未定义指标」）；两条用例钉住「畸形必错」与「NaN 可编码」。
+- agent：`walkforward_tool.go` 透传 `undefined_metrics`，gate 对未定义指标显式判「无法判定」，不再把 `null` 解成 `0` 当数值用。
+
+**运行时复验**（重建镜像 + recreate 一套新栈，新代 `JWT_SECRET` 与 admin 口令未保留，按 runbook §5.1 重建即可；日志 `wf-verify.log`）：
+
+| 输入 | 结果 |
+| --- | --- |
+| 单窗（2 只票 / Train5-Test3） | **200 / 2,095 B** |
+| 多窗（10 只票 / Train30-Test15） | **200 / 16,284 B** |
+| 小票池（6 只票 / Train10-Test5，5 窗） | **200 / 33,458 B** |
+
+解析体：`avg_degradation=null` 且报告级 `undefined_metrics` 带 `{"metric":"avg_degradation","reason":"train_sharpe ≈ 0 ⇒ 分母 ≈ 0 ⇒ 比值无定义"}`；`windows[0].oos_vs_train=null` 且窗口级清单同样有名有姓。同一批形状在修复前全部是 `200 + Content-Length: 0`。
 
 ## 5. 复跑方式
 
