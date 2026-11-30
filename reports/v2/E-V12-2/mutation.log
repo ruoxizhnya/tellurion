@@ -1,0 +1,46 @@
+# E-V12-2 破坏验证日志（I-V12.P4 / K2：制度对拍表逐条通过）
+
+依据：设计 §3 E-V12-2 行（判据 `go test ./e2e/v2 -run TestK2RulesParity -v`，
+失败条件「任一规则不一致」）与 §0 判据纪律（每条判据留 mutation.log）。
+
+判据测试：
+- 跨包对拍 `TestK2RulesParity`（`go test ./e2e/v2 -run TestK2RulesParity -v`，设计钉定）
+- 包内委派 `TestFillUsesRuleSet`（`go test ./pkg/event -run TestFillUsesRuleSet -v`，I-V12.P4 验收列）
+
+## 基线
+
+```
+$ go test ./e2e/v2 -run TestK2RulesParity -count=1        → exit 0
+$ go test ./pkg/event -run TestFillUsesRuleSet -count=1   → exit 0
+```
+
+## 破坏 1：涨停边界从「≥」放宽为「>」（涨停可买进）
+
+文件：`pkg/event/fill.go`
+原始 SHA256：`4B5422DAD02407C8A49DB2DD67E74669FFF806215245DB7D1ED21699C0C69C23`
+
+改坏点：撮合层的涨停判定 `if bar.Close() >= upper` 改成 `if bar.Close() > upper`
+（= 收盘恰在涨停价时被误判为可成交，规则对拍表「涨停买入不得成交」不一致）。
+
+```
+$ go test ./pkg/event -run TestFillUsesRuleSet -count=1   → exit 1
+$ go test ./e2e/v2 -run TestK2RulesParity -count=1        → exit 1
+```
+
+失败举证：
+
+```
+    Messages:   涨停买入不得成交
+--- FAIL: TestFillUsesRuleSet
+--- FAIL: TestK2RulesParity
+FAIL
+```
+
+还原：逐字节回滚 `fill.go`
+还原后 SHA256：`4B5422DAD02407C8A49DB2DD67E74669FFF806215245DB7D1ED21699C0C69C23`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/event -run TestFillUsesRuleSet -count=1   → exit 0
+$ go test ./e2e/v2 -run TestK2RulesParity -count=1        → exit 0
+```

@@ -25,3 +25,6 @@ E-V22-3 冲击校准、E-V22-5 差异归因表）依赖 W3 的账本（`I-V17.P1
 - `E-V12-1` — 逻辑时钟严格单调 + 事件序确定性 + 两次 run 逐位一致
   （`pkg/event` 入口 `TestDeterministicOrder`，破坏验证留痕；§3 归类为 X，但判据
   入口在 `pkg/event` 单包，按 `[T]` 登记）
+- `E-V12-2` — 制度对拍（涨跌停 / 整手 / 参与率 / 停牌 / 费用）
+  （`e2e/v2` 入口 `TestK2RulesParity` + `pkg/event` 包内 `TestFillUsesRuleSet`，
+  破坏验证留痕）
