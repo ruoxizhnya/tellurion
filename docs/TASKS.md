@@ -222,6 +222,19 @@ verified-by: 2026-12-01 `CORE-V2-P1A-DATA-VERSION-READSTATUS` 按 ADR-043 改判
 
 - **施工记录（2026-12-01，提交 `313a532`）**：① `cmd/analysis/route_policy.go` 把 `POST /api/walkforward` 从 Trader 移入 Service 并写裁决注释；`route_policy_rev17_test.go` 新增 `TestRoutePolicy_WalkForwardIsServiceTier`（只挂中间件+策略层的裸路由：service⇒200、viewer⇒403），原「Service 档恰好一条」改为钉住两条。② `pkg/auth/middleware.go` 白名单补 `/healthz`；`cmd/analysis/healthz_test.go` 新增 `TestHealthzIsReachableUnderRealAuth`（真鉴权下 /healthz、/readyz 必须 200；非公开路径仍 401）。③ `docker-compose.yml` analysis-service 段注入 `DATA_SERVICE_TOKEN: ${CORE_DATA_SERVICE_TOKEN:-}`、ai-service 段注入 `DATA_SERVICE_TOKEN: ${DATA_SERVICE_TOKEN:-}`。④ `deploy/compose/real-auth.override.yml`：project `tellurion-realauth`，端口 9081/9085/9086/9090/9091、PG 55432，独立卷 `realauth-pgdata`（`!override` 覆盖宿主端口，避免与 `tellurion-next` 的 8081/15432 相撞）。⑤ 真栈实测：无 token `POST /api/backtest` ⇒ 401；`service:agent` 打 `/api/walkforward` 与 `/api/backtest` ⇒ 均非 403（400 = 过了策略层、倒在参数校验）；`service:agent` 打 `/api/execution/orders` ⇒ 403；启动 `listing_seed windows=5925 delisted=344`、`auth: JWT enabled`；3 轮 explore 6 条 attempt：4 completed / 2 invalid（`type=custom` YAML、`zero_trades`）/ 0 环境失败，`ai.ai_costs` 8 calls、$0.016303。证据与失败分类见 [`reports/realauth-2026-12-01/summary.md`](../reports/realauth-2026-12-01/summary.md)。
 
+### CORE-WALKFORWARD-REPORT-NONFINITE · walk-forward 报告含 NaN 时被吞成「200 + 空 body」 [P1] 🔶 一半已修（吞错已堵，NaN 契约待裁）
+
+> 档 3（实现）· 来源：`CORE-S1-UNATTENDED-AUTH-PATH` 的真实链路补测（真鉴权隔离栈）· 顺序 2-2 · 依赖：无
+
+- **① 目标**：`POST /api/walkforward` 的成功路径不得返回「200 + 空 body」；报告里的非有限浮点要有明确的契约（`null` / 省略 / 报错），并让 agent 侧能区分「指标未定义」与「调用失败」。
+- **② 上下文**：`pkg/backtest/walkforward` 的 `oosVsTrain := math.NaN()`（trainSharpe ≤ 1e-9 即赋值，见该文件 REV-20 注释）会原样进入 `domain.WalkForwardResult.OOSvsTrain`。`encoding/json` 不支持 NaN/Inf，`json.Marshal` 必然报错；而 gin 的 `Context.Render` 在 Render 返回错误时只记进 `c.Errors` 再 `Abort`，收尾时 `WriteHeaderNow` 补 `200` —— 于是客户端收到 **200 + `Content-Length: 0`**。2026-12-01 在 `tellurion-realauth`（第 1 态）实测 3 次真实调用（1 窗 / 5 窗 / 300 只票 × 30 日）全部命中，`service:agent` 完全合规却拿不到报告；agent 的 `RunWalkForward` 只会报 `unexpected end of JSON input`。
+- **③ 要求**：(a) 已做——handler 不再用 `c.JSON`，改为显式 `json.Marshal`，失败即 `500` 且消息点名「报告含非有限指标」，杜绝伪装成功的空响应；(b) 待裁——非有限值的对外表示：`null`（语义最忠实，agent 侧 `null → float64` 会落 0）/ 直接省略字段 / 保留 500 让上游感知「该窗口指标未定义」；(c) 选定后同步 contracts 的字段类型或 `MarshalJSON`，并补 agent 侧解码用例。
+- **④ 约束与非目标**：不改 `OOSvsTrain` 的既有 json tag（REV-20 已明确「字段名是历史遗留、含义以注释为准」）；不把 NaN 静默替换成 0 又不留痕（那会把「未定义」伪装成「跑输了」）。
+- **⑤ 验收**：(a) 已达成——`TestWriteWalkForwardReport_RejectsNonFinite` 红→绿（破坏验证：去掉 helper 里的 `return err` ⇒ 「An error is expected but got nil」）；`TestWriteWalkForwardReport_WritesBody` 保证正常报告仍是 200 + 可解析 JSON；(b) 待裁项达成判据：1 窗与 ≥2 窗两种输入下，agent 的 `RunWalkForward` 都能拿到可解析报告，且未定义指标有显式表示。
+- **⑥ 边界**：引擎侧「NaN 代表什么」由本仓定义；agent 侧只消费；报告字段增删要走 contracts 的兼容性口径，不在 handler 里做字段级改写。
+
+- **施工记录（2026-12-01）**：(a) `cmd/analysis/handlers_walkforward.go` 新增 `writeWalkForwardReport(c, report any) error`，失败时不写任何响应、由调用方回 500 并点名原因；新增 `cmd/analysis/handlers_walkforward_report_test.go`（两条用例 + 破坏验证）。运行时复验受限于「改二进制度必须重建镜像 → 容器 recreate → 丢失本代 `JWT_SECRET`」，本轮未重建，留待下一代隔离栈验。(b) 未做，等主任裁决 NaN 表示。
+
 ### CORE-S1-EXIT-EVIDENCE · S1 出口整链验收：无人干预连续 100 次实验 [P1] ⏸ 前置不成立（等隔离全栈 + LLM 配额）
 
 > 档 2（产品设计）· 来源：01-product-design P1-1 · 顺序 2-1 · 依赖：agent 探索循环、data 数据面、risk、orchestration；开工前先证伪 LLM 配额与数据覆盖

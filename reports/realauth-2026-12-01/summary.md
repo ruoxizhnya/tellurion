@@ -83,7 +83,24 @@ agent（`c:\Users\ruoxi\Workspace\tellurion-agent`）：
 1. ✅ 已提交：core `313a532`（档位 + 探针白名单 + compose 注入 + 覆盖层）、agent（见其 `git log --grep AGENT-DATA-SERVICE-TOKEN`）。
 2. ✅ core `docs/runbook.md` §5.1「真鉴权隔离栈（第 1 态）」：起法、端口/卷隔离、凭证注入口径、探针期望表、两个坑。
 3. ✅ agent `docs/TASKS.md`（`completed-2026-12-01` 一行 + 指针）与 `docs/archive/tasks-archive-2026-12.md`（六字段 + 施工记录）、`docs/runbook.md` §4.1（`DATA_SERVICE_TOKEN`）。
-4. ⏳ walk-forward 完整链路（真跑 N 窗）：容器已停机，待 Docker 引擎可用后补跑。
+4. ⏳ walk-forward 完整链路：**已补测，链路两端都通，但报告序列化这一环发现真缺陷**——`POST /api/walkforward` 在真实窗口下返回 `200 + Content-Length: 0`（详见 §6）。handler 侧的「吞错」已修并单测钉住；`NaN` 的对外契约待裁决，见台账 `CORE-WALKFORWARD-REPORT-NONFINITE`。
+
+## 6. walk-forward 真实链路补测（2026-12-01 续片）
+
+栈用 `compose start` 复用（未 recreate、未 dump），`service:agent` 直接从 ai-service 容器内已有的 `CORE_SERVICE_TOKEN` 发起，全程不落盘：
+
+| 输入 | 结果 | 耗时 |
+| --- | --- | --- |
+| 10 只票 / 2026-06-01..11-13 / Train30-Test15-Step15 | **200 + Content-Length: 0** | 42.7s（真跑了回测，core 访问日志有 ATR 告警） |
+| 2 只票 / 2026-11-02..11-13 / Train5-Test3-Step3 | **200 + Content-Length: 0** | 34.7ms |
+| 6 只票 / 2026-09-01..11-13 / Train10-Test5-Step5 | **200 + Content-Length: 0** | 10.2s |
+
+对照组（同一 token、同一 router）：`GET /api/health` ⇒ 200 + body、`POST /api/backtest` ⇒ 200 + 793B、`POST /api/walkforward` 空 body 的 `{}` ⇒ 400 + body、未知路径 ⇒ 404。所以不是路由、不是鉴权、不是响应写坏的通用问题。
+
+**根因**：`pkg/backtest/walkforward` 的 `oosVsTrain := math.NaN()`（trainSharpe ≤ 1e-9 即赋值）进入报告；`encoding/json` 不支持 NaN ⇒ `json.Marshal` 报错 ⇒ gin 的 `Context.Render` 只记 `c.Errors` 再 `Abort`，收尾 `WriteHeaderNow` 补 `200` ⇒ 客户端拿到空 body。**在旧档位下这条路不可达**（服务 token 直接 403），所以一直没人遇到——正是这次把 walk-forward 放进 Service 档才暴露出来。
+
+**已做**：handler 改为显式 `json.Marshal`，失败回 500 并点名「报告含非有限指标」，不再伪装成功；`TestWriteWalkForwardReport_RejectsNonFinite` / `_WritesBody` 两条用例 + 破坏验证（去掉 `return err` ⇒ 「An error is expected but got nil」）。
+**未做**：`NaN` 的对外表示（`null` / 省略 / 保留 500）是契约决策，未替主任拍板；运行时复验需要重建镜像并 recreate 容器（会丢本代 `JWT_SECRET`），留到下一代隔离栈。
 
 ## 5. 复跑方式
 
