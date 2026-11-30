@@ -5,9 +5,7 @@
 
 ## [R]/[Q] 登记项
 
-none
-
-理由：W1 期 core 没有产物类（`[R]`/`[Q]`）验收 —— 派单表 §7/§8 的产物腿全部落在 data
+[R] none —— 本文件无产物类验收，原因：W1 期 core 的产物腿全部落在 data
 （D-07/D-09/D-11/D-13/D-19/D-20/D-21/D-22 的 `reports/v2/*`）与 risk（R-01 的
 `reports/v2/E-V32-1`）；core 在 W1 的验收一律是 `go test -run` 单测（`pkg/decision`、
 `pkg/state`、`pkg/feature` 等），由用例自身守护，不入本清单，W2 起改登记。
