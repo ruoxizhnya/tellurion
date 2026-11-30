@@ -38,9 +38,10 @@ func newWiringModules(order *[]string) (data *DataEngineModule, riskM *RiskEngin
 		return marketdata.NewHTTPProvider("http://test:8081", logger),
 			marketdata.NewDataAdapter(nil, nil, nil, logger), nil
 	})
-	riskM = NewRiskEngineModule(func() (*risk.RiskManager, error) {
+	riskM = NewRiskEngineModule(func() (risk.Policy, *risk.RiskManager, error) {
 		*order = append(*order, "risk-engine")
-		return risk.NewRiskManager(risk.RiskManagerConfig{}, logger)
+		rm, err := risk.NewRiskManager(risk.RiskManagerConfig{}, logger)
+		return risk.BuiltinPolicy(), rm, err
 	})
 	exec = NewExecEngineModule(func() (trading.LiveTrader, error) {
 		*order = append(*order, "exec-engine")

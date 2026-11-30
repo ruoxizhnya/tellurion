@@ -15,6 +15,7 @@ import (
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 	apperrors "github.com/ruoxizhnya/tellurion-kit/errors"
 	"tellurion/pkg/auth"
+	"tellurion/pkg/risk"
 	"tellurion/pkg/trading"
 )
 
@@ -51,6 +52,11 @@ type ExecutionHandler struct {
 	// RegisterRoutes for why that endpoint keeps its token-only gate.
 	authSvc *auth.Service
 
+	// riskGate 是订单报送前的同步裁决闸门（P1a④，ODR-075 D1）：
+	// `risk.RiskEngine.CheckOrder`。nil = 未装配 ⇒ createOrder **拒绝**
+	// （503），不做「没闸门就直接发」的静默旁路。
+	riskGate risk.RiskEngine
+
 	mu     sync.RWMutex
 	orders map[string]*trading.OrderResult
 	// orderQueue 维护 orders 的插入顺序（REV-23(2)）：封顶驱逐时按它
@@ -75,6 +81,16 @@ type ExecutionHandlerOption func(*ExecutionHandler)
 // When svc is nil or disabled this is a no-op (open-access mode).
 func WithExecutionAuth(svc *auth.Service) ExecutionHandlerOption {
 	return func(h *ExecutionHandler) { h.authSvc = svc }
+}
+
+// WithExecutionRiskGate 注入订单报送前的同步裁决闸门（P1a④，ODR-075 D1）。
+//
+// 这是**必填**装配项：生产由 `assembleKernel` 构造（限额来自 risk 快照或
+// 出厂默认，持仓事实来自 broker 通道）。未注入时 createOrder 一律 503 ——
+// 宁可拒绝，也不让订单绕过 `risk.CheckOrder` 直达 broker（那正是 P1a④
+// 要钉住的边界）。handler 单测可用真实的 `*risk.StandardRiskEngine` 注入。
+func WithExecutionRiskGate(gate risk.RiskEngine) ExecutionHandlerOption {
+	return func(h *ExecutionHandler) { h.riskGate = gate }
 }
 
 // NewExecutionHandler constructs an ExecutionHandler. The trader is
@@ -190,6 +206,45 @@ func (h *ExecutionHandler) createOrder(c *gin.Context) {
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
+
+	// P1a④（ODR-075 D1）：报送前必须先过 core 进程内的同步裁决。
+	// 三条出口都要分清：未装配（503，不静默放行）、裁决失败（503，闸门故障）、
+	// 裁决拒绝（422 + code=risk_rejected，专用错误码而不是模糊 400）。
+	if h.riskGate == nil {
+		httpserver.Fail(c, http.StatusServiceUnavailable,
+			"pre-trade risk gate not configured — refusing to submit an unchecked order")
+		return
+	}
+	intent := risk.OrderIntent{
+		Symbol:    req.Symbol,
+		Side:      req.Direction,
+		OrderType: req.OrderType,
+		Qty:       req.Quantity,
+		Price:     req.Price,
+		Ts:        time.Now().UTC(),
+	}
+	verdict, riskErr := h.riskGate.CheckOrder(ctx, intent)
+	if riskErr != nil {
+		h.logger.Error().Err(riskErr).Str("symbol", req.Symbol).
+			Msg("pre-trade risk check failed — order NOT submitted")
+		httpserver.FailCause(c, http.StatusServiceUnavailable, "pre-trade risk check failed", riskErr)
+		return
+	}
+	if !verdict.Allowed {
+		rejection := risk.NewRejectionError(verdict.Reason)
+		h.logger.Warn().
+			Str("symbol", req.Symbol).
+			Str("rule", rejection.Rule).
+			Str("reason", rejection.Reason).
+			Msg("order rejected by pre-trade risk gate — NOT submitted to broker")
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error":  rejection.Reason,
+			"status": "rejected",
+			"code":   risk.ErrCodeRiskRejected,
+			"rule":   rejection.Rule,
+		})
+		return
+	}
 
 	result, err := h.trader.SubmitOrder(ctx, req.Symbol, req.Direction, req.OrderType, req.Quantity, req.Price)
 	if err != nil {

@@ -26,7 +26,8 @@ func newOrderRouter(t *testing.T, brokerURL string) *gin.Engine {
 		AccountID:    "acc-test",
 	})
 	require.NoError(t, err)
-	h := NewExecutionHandler(trader, zerolog.Nop(), "")
+	h := NewExecutionHandler(trader, zerolog.Nop(), "",
+		WithExecutionRiskGate(newTestRiskGate(t)))
 	router := gin.New()
 	router.POST("/api/execution/orders", h.createOrder)
 	return router

@@ -65,6 +65,11 @@ type ServerDeps struct {
 	// RiskManager — in-process risk manager (P1-15, /api/risk/*).
 	RiskManager *risk.RiskManager
 
+	// RiskGate — 订单报送前的同步裁决闸门（P1a④，ODR-075 D1）。
+	// 手工下单（POST /api/execution/orders）在调用 trader 之前必须过它；
+	// nil = 未装配 —— 该端点 fail-closed 返回 503，不做无闸门报送。
+	RiskGate risk.RiskEngine
+
 	// ExecutionTrader — broker HTTP 通道（P1-15, /api/execution/*）。
 	ExecutionTrader trading.LiveTrader
 

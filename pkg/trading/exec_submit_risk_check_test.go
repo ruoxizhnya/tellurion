@@ -37,13 +37,11 @@ package trading_test
 //	3. 只看本包：`ExecEngine` 的其它实现若放在别的包（例如 NT 侧车的 Go 适配
 //	   器），本护栏看不见。真出现时把扫描根参数化到 pkg/trading 之外，或补同类护栏。
 //
-// ─── 现状（如实记录，别把它当成绿证明）─────────────────────────────
-// HEAD 上唯一的 Submit 仍是 K1 契约 stub（body 只有 panic("contract stub:
-// not implemented")），所以 A/B/C 现在没有活体对象。stub 必须逐条登记在
-// execSubmitStubSlots 并写明理由，TestExecEngineSubmitGuardSeesTheTree 盯着
-// 每条登记都仍有对应实体。于是「把 panic 换成随便一个实现」（假装 K1 已落地）
-// 会**立刻变红** —— 这正是本次改动期间最可能发生的破口。K1 真实现填上时必须
-// 同时满足 A/B/C，并把该条登记删掉。
+// ─── 现状（2026-11-30，P1a④ / ODR-075 D1 之后）─────────────────────
+// HEAD 上唯一的 Submit 已是真实现（interfaces.go 的 *StandardExecEngine）：
+// 先 risk.CheckOrder、接住裁决、被拒不报送 —— A/B/C 三条判定在活体上成立，
+// 因此 execSubmitStubSlots 为空表。空表不是「豁免」，而是「当前没有允许的
+// 例外」：谁再往包里放一个 panic-stub 的 Submit，扫描会立刻红（stub 未登记）。
 //
 // 判据本身是不是永真的，由 TestExecEngineSubmitGuardIsNotVacuous 的合成源码
 // 腿证明（正例反例都有），不靠「扫完了没找到问题」这种假绿。
@@ -81,9 +79,9 @@ var execBrokerExitSelectors = map[string]bool{"SubmitOrder": true}
 // 型名。这是**允许表**而不是装饰：登记是一个会过期的声明，里面的每一条都必须
 // 还能在包里找到实体（由 TestExecEngineSubmitGuardSeesTheTree 盯住），一旦实
 // 体不再是 stub（被实现了）就必须同时满足 A/B/C 并把登记删掉。
-var execSubmitStubSlots = map[string]string{
-	"*StandardExecEngine": "K1 未落地（interfaces.go 的 contract stub）；K1 实现填进来时必须先过 risk.CheckOrder，届时删掉本条登记",
-}
+//
+// 2026-11-30（P1a④）：*StandardExecEngine.Submit 已落地并满足 A/B/C，登记清空。
+var execSubmitStubSlots = map[string]string{}
 
 // execSubmitSite 是一个被判定过的 Submit 方法体。
 type execSubmitSite struct {

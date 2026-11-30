@@ -2780,6 +2780,16 @@ GET  /account                        - legacy alias
 ```
 
 > **Source**: `cmd/analysis/handlers_execution.go` — `ExecutionHandler.RegisterRoutes`
+>
+> **报送前同步裁决（2026-11-30，P1a④ / ODR-075 D1）**：`POST /api/execution/orders`
+> 在调用 broker 之前先过 `risk.RiskEngine.CheckOrder`（最小裁决集：数量合法 →
+> 停牌/不可交易 → 单票权重上限，`Policy.Config.MaxPositionWeight`）。三种结果：
+> - 放行 → 照常报送（201）；
+> - **裁决拒绝** → `422`，body 含 `{"status":"rejected","code":"risk_rejected","rule":"quantity|position_weight|not_tradable","error":"..."}`，
+>   broker **零调用**（不复用模糊的 400 rejected，便于调用方区分「改参数重试」与「这笔单不该下」）；
+> - 闸门缺失或裁决自身报错 → `503`（fail-closed，不静默放行）。
+>
+> 不在此列（留 K1+）：T+1、自成交、涨跌停等实盘合规规则。
 
 ### 5. ~~Paper Trading Service~~ — 已删除（AUD-19, 2026-09-22）
 

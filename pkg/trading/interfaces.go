@@ -18,6 +18,7 @@ package trading
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
@@ -104,28 +105,78 @@ type ExecEngine interface {
 	Broker() Broker
 }
 
-// ─── Contract stubs（K1 实现替换，勿在此写实现逻辑） ────────────────
+// ─── K1 实现（P1a④，ODR-075 D1）────────────────────────────────────
 
-// StandardExecEngine 是 K1 执行引擎实现的契约 stub。
-type StandardExecEngine struct{}
+// StandardExecEngine 是执行引擎的进程内实现：Submit 是唯一被 K1 填充的方法，
+// 其余三个（Cancel 之外）仍是契约 stub（对账需要 BrokerQuerier /
+// LocalSnapshotter 拼装，属另一件事，见 pkg/trading/reconciliation）。
+//
+// 为什么 Submit 必须先过 CheckOrder：见 ExecEngine 的方法语义注释
+// （interfaces.go 上方）与 pkg/risk/interfaces.go:59-66 的冻结契约；
+// 护栏测试 pkg/trading/exec_submit_risk_check_test.go 用 AST 判定
+// 「存在 / 先后 / 实义」三条，本实现必须一直满足。
+type StandardExecEngine struct {
+	riskEngine risk.RiskEngine
+	broker     Broker
+}
 
-// Submit 经过风控挂点后报送订单。
+// NewStandardExecEngine 构造执行引擎。
+//
+// 两个依赖都必填：没有风控挂点的执行引擎等价于「无闸门的报送」，没有 broker
+// 则无处可送。构造期拒而不是运行时静默放过 —— 与 risk.NewStandardRiskEngine
+// 同一条取舍。
+func NewStandardExecEngine(riskEngine risk.RiskEngine, broker Broker) (*StandardExecEngine, error) {
+	if riskEngine == nil {
+		return nil, fmt.Errorf("exec engine: risk engine is required —— 报送前必须有 risk.CheckOrder 挂点")
+	}
+	if broker == nil {
+		return nil, fmt.Errorf("exec engine: broker is required")
+	}
+	return &StandardExecEngine{riskEngine: riskEngine, broker: broker}, nil
+}
+
+// Submit 经过风控挂点后报送订单：被拒则返回 *risk.RejectionError（专用错误码
+// risk_rejected），**不调用** broker。
 func (e *StandardExecEngine) Submit(ctx context.Context, intent OrderIntent) (string, error) {
-	panic("contract stub: not implemented")
+	verdict, err := e.riskEngine.CheckOrder(ctx, intent)
+	if err != nil {
+		return "", fmt.Errorf("exec engine: pre-trade risk check failed for %s: %w", intent.Symbol, err)
+	}
+	if !verdict.Allowed {
+		return "", risk.NewRejectionError(verdict.Reason)
+	}
+	return e.broker.SubmitOrder(orderFromIntent(intent))
 }
 
-// Cancel 撤销订单。
-func (e *StandardExecEngine) Cancel(ctx context.Context, orderID string) error {
-	panic("contract stub: not implemented")
+// Cancel 撤销订单：薄委派给 broker（无额外语义）。
+func (e *StandardExecEngine) Cancel(_ context.Context, orderID string) error {
+	return e.broker.CancelOrder(orderID)
 }
 
-// Reconcile 跑一次对账。
+// Reconcile 跑一次对账（K1 未填：需要 BrokerQuerier / LocalSnapshotter 拼装）。
 func (e *StandardExecEngine) Reconcile(ctx context.Context, asOf time.Time) (*ReconReport, error) {
 	panic("contract stub: not implemented")
 }
 
 // Broker 返回底层 broker 契约入口。
-func (e *StandardExecEngine) Broker() Broker { panic("contract stub: not implemented") }
+func (e *StandardExecEngine) Broker() Broker { return e.broker }
+
+// orderFromIntent 把冻结的订单意图转成落库 / 报送用的 domain.Order。
+//
+// 只做字段搬运：意图里没有成交结果字段（FilledQty / FillPrice / Status），
+// 它们由 broker 回填。市价单的 intent.Price=0 直接进 LimitPrice=0（domain.Order
+// 的既有语义：0 = 市价）。
+func orderFromIntent(intent OrderIntent) domain.Order {
+	return domain.Order{
+		ID:         intent.OrderID,
+		Symbol:     intent.Symbol,
+		Direction:  intent.Side,
+		OrderType:  intent.OrderType,
+		Quantity:   intent.Qty,
+		LimitPrice: intent.Price,
+		Timestamp:  intent.Ts,
+	}
+}
 
 // StandardReconciler 是 K1 对账实现的契约 stub（底层拼装
 // pkg/trading/reconciliation 的 BrokerQuerier + LocalSnapshotter + 纯函数

@@ -53,7 +53,31 @@ func newTestRiskHandler(t *testing.T) *RiskHandler {
 
 func newTestExecutionHandler(t *testing.T) *ExecutionHandler {
 	t.Helper()
-	return NewExecutionHandler(newFakeExecutionTrader(), zerolog.New(nil), "")
+	trader := newFakeExecutionTrader()
+	return NewExecutionHandler(trader, zerolog.New(nil), "",
+		WithExecutionRiskGate(newTestRiskGate(t)))
+}
+
+// stubPortfolioReader 是 handler 测试用的账户事实替身：权益 100 万、
+// 无持仓、参考价恒 10。它服务的是 handler 层语义（闸门接线、状态码），
+// 裁决规则本身由 pkg/risk 的用例覆盖。
+type stubPortfolioReader struct{}
+
+func (stubPortfolioReader) AccountView(context.Context) (risk.AccountView, error) {
+	return risk.AccountView{Equity: 1_000_000}, nil
+}
+
+func (stubPortfolioReader) ReferencePrice(context.Context, string) (float64, error) {
+	return 10, nil
+}
+
+// newTestRiskGate 返回真实的 *risk.StandardRiskEngine（限额 = 出厂值 10%）。
+// 用真引擎而不是「恒放行替身」：handler 的拒绝路径必须真的经过裁决。
+func newTestRiskGate(t *testing.T) risk.RiskEngine {
+	t.Helper()
+	gate, err := risk.NewStandardRiskEngine(risk.BuiltinPolicy(), stubPortfolioReader{}, nil)
+	require.NoError(t, err)
+	return gate
 }
 
 // fakeExecutionTrader 是 handler 测试用的最小成交通道：下单即全额成交，

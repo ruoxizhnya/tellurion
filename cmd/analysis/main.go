@@ -202,6 +202,7 @@ func main() {
 		PluginLoader:    pluginLoader,
 		AuthSvc:         authSvc,
 		RiskManager:     riskManager,
+		RiskGate:        ak.Wiring.RiskGate,
 		ExecutionTrader: executionTrader,
 		EmergencyToken:  v.GetString("trading.emergency_token"),
 		Metrics:         m,
@@ -460,8 +461,11 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 	// endpoints (POST /orders, POST /orders/:id/cancel) behind
 	// RequireRole(trader, admin) — on both /api/execution/* and the
 	// legacy root paths.
+	// P1a④（ODR-075 D1）：手工下单与 ExecEngine.Submit 共用同一个同步裁决
+	// 闸门。deps.RiskGate 为 nil 时 createOrder 返回 503（fail-closed），
+	// 不留「没闸门就直接报送」的旁路。
 	NewExecutionHandler(deps.ExecutionTrader, deps.Logger, deps.EmergencyToken,
-		WithExecutionAuth(deps.AuthSvc)).RegisterRoutes(router)
+		WithExecutionAuth(deps.AuthSvc), WithExecutionRiskGate(deps.RiskGate)).RegisterRoutes(router)
 
 	// P2-4 (ODR-028): investor suitability (compliance) endpoints.
 	// The handler is read-only — it does not block order submission

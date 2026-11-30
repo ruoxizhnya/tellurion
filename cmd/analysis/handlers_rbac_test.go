@@ -45,7 +45,7 @@ func rbacTestRouter(t *testing.T, svc *auth.Service) *gin.Engine {
 	r := gin.New()
 	r.Use(svc.Middleware())
 	NewExecutionHandler(newRBACTestTrader(), zerolog.New(nil), "",
-		WithExecutionAuth(svc)).RegisterRoutes(r)
+		WithExecutionAuth(svc), WithExecutionRiskGate(newTestRiskGate(t))).RegisterRoutes(r)
 	return r
 }
 
@@ -186,7 +186,7 @@ func TestExecution_AuthOpenAccess_SubmitsWithoutToken(t *testing.T) {
 	r := gin.New()
 	r.Use(svc.Middleware())
 	NewExecutionHandler(newRBACTestTrader(), zerolog.New(nil), "",
-		WithExecutionAuth(svc)).RegisterRoutes(r)
+		WithExecutionAuth(svc), WithExecutionRiskGate(newTestRiskGate(t))).RegisterRoutes(r)
 
 	w := postOrder(t, r, "/api/execution/orders", "")
 	assert.Equal(t, http.StatusCreated, w.Code,
@@ -205,7 +205,7 @@ func TestExecution_AuthUnavailable_503(t *testing.T) {
 	r := gin.New()
 	r.Use(svc.Middleware())
 	NewExecutionHandler(newRBACTestTrader(), zerolog.New(nil), "",
-		WithExecutionAuth(svc)).RegisterRoutes(r)
+		WithExecutionAuth(svc), WithExecutionRiskGate(newTestRiskGate(t))).RegisterRoutes(r)
 
 	w := postOrder(t, r, "/api/execution/orders", "")
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())

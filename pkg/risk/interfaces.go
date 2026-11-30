@@ -73,8 +73,8 @@ type RiskEngine interface {
 
 // ─── Contract stubs（K1 实现替换，勿在此写实现逻辑） ────────────────
 
-// StandardRiskEngine 是 K1 风控实现的契约 stub。
-type StandardRiskEngine struct{}
+// StandardRiskEngine 是 K1 风控实现（类型定义在 checkorder.go：它要持有
+// Policy 与装配期注入的持仓读取依赖，空结构体放不下）。
 
 // CalculatePosition 计算仓位大小（冻结自 domain.RiskManager）。
 func (r *StandardRiskEngine) CalculatePosition(ctx context.Context, signal domain.Signal, portfolio *domain.Portfolio, regime *cdom.MarketRegime, currentPrice float64, ohlcv []domain.OHLCV) (domain.PositionSize, error) {
@@ -92,9 +92,10 @@ func (r *StandardRiskEngine) CheckStopLoss(ctx context.Context, positions []doma
 }
 
 // CheckOrder 订单报送前的风控挂点：放行 / 拒绝。
-func (r *StandardRiskEngine) CheckOrder(ctx context.Context, intent OrderIntent) (Verdict, error) {
-	panic("contract stub: not implemented")
-}
+//
+// K1 已实现（P1a④，ODR-075 D1）：见 checkorder.go —— 实现从本文件移出，
+// 因为契约文件只冻结形状，裁决集（数量 / 停牌 / 单票权重）与 fail-closed
+// 细节不该写进「只声明」的文件。
 
 // ─── 编译期合规检查 + 方法存在性守卫 ────────────────────────────────
 //

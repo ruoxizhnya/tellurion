@@ -105,8 +105,9 @@ func TestStrategyRuntimeModule_AttachesRouter(t *testing.T) {
 		return marketdata.NewHTTPProvider("http://test:8081", logger),
 			marketdata.NewDataAdapter(nil, nil, nil, logger), nil
 	})
-	riskM := NewRiskEngineModule(func() (*risk.RiskManager, error) {
-		return risk.NewRiskManager(risk.RiskManagerConfig{}, logger)
+	riskM := NewRiskEngineModule(func() (risk.Policy, *risk.RiskManager, error) {
+		rm, err := risk.NewRiskManager(risk.RiskManagerConfig{}, logger)
+		return risk.BuiltinPolicy(), rm, err
 	})
 	exec := NewExecEngineModule(func() (trading.LiveTrader, error) {
 		return &fakeTrader{name: "exec"}, nil

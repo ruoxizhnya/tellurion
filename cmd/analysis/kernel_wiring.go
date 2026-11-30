@@ -70,7 +70,12 @@ type AnalysisWiring struct {
 	// walk-forward 的窗口引擎与主引擎共用这一个实例。
 	Router *marketdata.Router
 
-	RiskManager     *risk.RiskManager
+	RiskManager *risk.RiskManager
+	// RiskPolicy 是本次进程采用的限额（= risk 快照或出厂默认）。
+	RiskPolicy risk.Policy
+	// RiskGate 是订单报送前的同步裁决闸门（P1a④）：手工下单与
+	// ExecEngine.Submit 共用。nil = 未装配（消费点必须 fail-closed 拒绝）。
+	RiskGate        *risk.StandardRiskEngine
 	ExecutionTrader trading.LiveTrader
 	// ExecutionPort 是引擎实际使用的出站执行端口：由 ExecutionTrader
 	// （broker HTTP 通道）经装配层适配，walk-forward 窗口工厂用它保证
@@ -127,12 +132,12 @@ func assembleKernel(v *viper.Viper, store *storage.PostgresStore, logger zerolog
 	// risk-engine（第 5 位）。SVC-CORE-RISK-RETIRE（2026-11-09）：14 个限额
 	// 从 risk 服务快照加载（resolve_enabled=false 才回代码内置默认值）；
 	// 取不到即 Boot 失败，不拿兜底值假装接入。
-	riskMod := wiring.NewRiskEngineModule(func() (*risk.RiskManager, error) {
+	riskMod := wiring.NewRiskEngineModule(func() (risk.Policy, *risk.RiskManager, error) {
 		policy, err := wiring.LoadRiskPolicy(v, logger)
 		if err != nil {
-			return nil, err
+			return risk.Policy{}, nil, err
 		}
-		return bootstrap.BuildRiskManager(policy.Config, logger), nil
+		return policy, bootstrap.BuildRiskManager(policy.Config, logger), nil
 	})
 
 	// exec-engine（第 6 位）。SVC-CORE-BROKER-RETIRE 之后 core 只有
@@ -203,12 +208,36 @@ func assembleKernel(v *viper.Viper, store *storage.PostgresStore, logger zerolog
 	// 一一对应）。执行端口由 broker HTTP 通道经装配层适配得到
 	// （SVC-CORE-BROKER-RETIRE：只剩这一条通道）。
 	execPort := wiring.NewLiveTraderPort(execMod.Trader)
+
+	// P1a④（ODR-075 D1）：同步裁决闸门。手工下单与 ExecEngine.Submit 两个
+	// 消费点共用这一个实例（同一份限额、同一个持仓读取依赖）。
+	//
+	// 构造失败 = 启动失败：裁决闸门拿不到限额或持仓依赖时，唯一诚实的选项是
+	// 不提供服务，而不是让订单在无闸门状态下发出去。
+	riskGate, gateErr := risk.NewStandardRiskEngine(
+		riskMod.Policy,
+		wiring.NewLivePortfolioReader(execMod.Trader, dataMod.Provider),
+		nil, // 停牌事实源：core 今天没有该数据面（见 wiring/risk_gate.go 头部）
+	)
+	if gateErr != nil {
+		return nil, fmt.Errorf("kernel: 同步裁决闸门构造失败: %w", gateErr)
+	}
+	logger.Info().
+		Str("risk_policy_source", riskMod.Policy.Source).
+		Str("risk_gate_policy", riskMod.Policy.String()).
+		Float64("max_position_weight", riskMod.Policy.Config.MaxPositionWeight).
+		Str("tradability_check", "not_configured").
+		Msg("pre-trade CheckOrder gate assembled (P1a④) — manual orders and ExecEngine.Submit share it; " +
+			"halt/suspension facts are not wired in core today, so that rule is skipped (logged, not silent)")
+
 	artifacts := &AnalysisWiring{
 		Engine:          strategyMod.Engine,
 		Provider:        dataMod.Provider,
 		Adapter:         dataMod.Adapter,
 		Router:          mdRouter,
 		RiskManager:     riskMod.RiskManager,
+		RiskPolicy:      riskMod.Policy,
+		RiskGate:        riskGate,
 		ExecutionTrader: execMod.Trader,
 		ExecutionPort:   execPort,
 	}

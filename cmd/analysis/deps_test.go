@@ -44,6 +44,8 @@ func TestServerDeps_HasExpectedFields(t *testing.T) {
 		"PluginLoader",
 		"AuthSvc",
 		"RiskManager",
+		// P1a④（ODR-075 D1）：手工下单的同步裁决闸门。
+		"RiskGate",
 		"ExecutionTrader",
 		"EmergencyToken",
 		"Metrics",

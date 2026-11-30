@@ -91,17 +91,21 @@ func (m *DataEngineModule) Stop(context.Context) error { return nil }
 
 // ─── risk-engine（BootOrder 第 5 位）────────────────────────────────
 
-// RiskEngineModule 持有进程内风控管理器（P1-15 合并形态）。
+// RiskEngineModule 持有进程内风控管理器（P1-15 合并形态）与它的限额来源。
 type RiskEngineModule struct {
-	build func() (*risk.RiskManager, error)
+	// build 返回（限额, 管理器）：限额要留给同批装配的同步裁决闸门
+	// （P1a④ CheckOrder），管理器给引擎的仓位计算 / regime 用。
+	build func() (risk.Policy, *risk.RiskManager, error)
 
+	// Policy 是本次进程实际采用的限额（Policy.Source 进启动日志）。
+	Policy risk.Policy
 	// RiskManager 产出。engine 的 SetRiskManager 注入发生在
 	// strategy-runtime（第 7 位），本模块只负责「风控就位」。
 	RiskManager *risk.RiskManager
 }
 
 // NewRiskEngineModule 构造 risk-engine 模块。
-func NewRiskEngineModule(build func() (*risk.RiskManager, error)) *RiskEngineModule {
+func NewRiskEngineModule(build func() (risk.Policy, *risk.RiskManager, error)) *RiskEngineModule {
 	return &RiskEngineModule{build: build}
 }
 
@@ -110,11 +114,11 @@ func (m *RiskEngineModule) Name() string { return "risk-engine" }
 
 // Init 执行构造闭包。
 func (m *RiskEngineModule) Init(context.Context) error {
-	rm, err := m.build()
+	policy, rm, err := m.build()
 	if err != nil {
 		return fmt.Errorf("kernel: risk-engine 构造失败: %w", err)
 	}
-	m.RiskManager = rm
+	m.Policy, m.RiskManager = policy, rm
 	return nil
 }
 
