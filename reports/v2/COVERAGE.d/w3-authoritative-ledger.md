@@ -1,0 +1,10 @@
+# V2.0 W3 权威执行账本（V-17）· core 仓登记
+
+- 会话/任务：`CORE-V2-W3-EXECUTION-LEDGER`（§2.2 W3 串行组 ①`I-V17.*`）
+- 登记日：2026-12-01
+- 设计来源：`tellurion-docs:docs/design/v2-0-implementation-design.md` §1 V-17、§2.2 W3 ①、§3 验收矩阵
+- 本会话边界：只动 core；`I-V17.P4`（broker 仓对账）不在本会话范围。
+
+## [T] 单测证据
+
+- `E-V17-1` — 账本模型（主键/外键、`arrival_price` 显式未覆盖、守恒校验），入口 `TestLedgerModel`（`pkg/ledger`）；破坏验证留痕在 `reports/v2/E-V17-1/` 目录

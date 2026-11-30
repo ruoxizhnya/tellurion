@@ -1,0 +1,44 @@
+# E-V17-1 破坏验证日志（权威执行账本：I-V17.P1 / P2 / P6）
+
+依据：设计 §3 E-V17-1 行（判据 `go test ./pkg/ledger -run TestLedgerModel -v`、
+`-run TestDualAudit -v`、`go test ./pkg/trading -run TestPaperLedger -v`）与
+§0 判据纪律（每条判据至少一次「改坏必红、逐字节还原后必绿」）。
+
+本文件按施工顺序增量追加：每条 Pn 落地时补一节，不改前文。
+
+## 基线（I-V17.P1 模型）
+
+```
+$ go test ./pkg/ledger -run TestLedgerModel -count=1        → exit 0
+```
+
+## 破坏 1（I-V17.P1）：删除订单的 decision_id 校验
+
+文件：`pkg/ledger/model.go`
+原始 SHA256：`F4AB428A2D07A4E730CF02FA6F9279CD9E0651592378286DA1EA23D5FA26DE36`
+
+改坏点：`OrderLedgerEntry.Validate` 里 `if strings.TrimSpace(e.DecisionID) == ""`
+改成 `if false && ...`（= 无决策引用的订单也能入账）。
+
+```
+$ go test ./pkg/ledger -run TestLedgerModel -count=1        → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestLedgerModel (0.00s)
+    --- FAIL: TestLedgerModel/订单：缺_decision_id_/_数量非正_/_缺时报一律拒绝 (0.00s)
+        model_test.go:82:
+            	Error:      	Expected error with "ledger: 记录不合法" in chain but got nil.
+FAIL
+exit status 1
+```
+
+还原：逐字节回滚 `model.go`
+还原后 SHA256：`F4AB428A2D07A4E730CF02FA6F9279CD9E0651592378286DA1EA23D5FA26DE36`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/ledger -run TestLedgerModel -count=1        → exit 0
+```
