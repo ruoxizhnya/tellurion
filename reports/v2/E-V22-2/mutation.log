@@ -1,0 +1,53 @@
+# E-V22-2 破坏验证日志（I-V22.P2：T+1 交收不变量，复用不重建）
+
+依据：设计 §3 E-V22-2 行（判据 `go test ./pkg/settlement -run TestT1 -v`，
+失败条件「当日买入可卖」）与 §0 判据纪律（每条判据留 mutation.log）。
+
+判据测试：
+- 入口 `TestT1`（`go test ./pkg/settlement -run TestT1 -v`，设计 §3 钉定）
+- 事件序落地 `TestT1`（`go test ./pkg/backtest/tracker -run TestT1 -v`，设计 I-V22.P2 验收列第二条）
+
+## 基线
+
+```
+$ go test ./pkg/settlement -run TestT1 -count=1              → exit 0
+$ go test ./pkg/backtest/tracker -run TestT1 -count=1        → exit 0
+```
+
+## 破坏 1：收盘滚动把「当日量」错置到「今日」而非「昨日」
+
+文件：`pkg/settlement/settlement.go`
+原始 SHA256：`D36EC972FA11BBA20304315ECCBEDEDCD62EB096B40E363F8793902EB936F2E0`
+
+改坏点：`RollOver` 的返回由 `return qtyToday, 0`
+改成 `return 0, qtyToday`（= 当日买入永远停在「今日」，次日仍不可卖，
+T+1 被永久锁死）。
+
+```
+$ go test ./pkg/settlement -run TestT1 -count=1              → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestT1 (0.00s)
+    t1_test.go:33: 收盘滚动后当日持仓必须清零，得到 500
+FAIL
+```
+
+说明（诚实记录）：`pkg/backtest/tracker` 的 `AdvanceDay` 用的是**多批次累加**
+（`QuantityYesterday += QuantityToday`），而 `settlement.RollOver` 是**替换**
+语义（`newYesterday = oldToday`，丢弃旧昨日量）——二者在「已有昨日持仓 + 当日
+再加仓」时结果不同，故 tracker 并未调用 `RollOver`，本条破坏不影响 tracker 用例。
+这是「设计取证说 tracker 调用 settlement.RollOver，实测为各自实现」的口径差异，
+按实测处理、不改既有语义（复用不重建）；tracker 的 T+1 **行为**仍由本地
+`TestT1`（事件序）钉住，破坏该行为即红。
+
+还原：逐字节回滚 `settlement.go`
+还原后 SHA256：`D36EC972FA11BBA20304315ECCBEDEDCD62EB096B40E363F8793902EB936F2E0`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/settlement -run TestT1 -count=1              → exit 0
+$ go test ./pkg/backtest/tracker -run TestT1 -count=1        → exit 0
+```
