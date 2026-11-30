@@ -279,6 +279,13 @@ var publicPaths = []string{
 	"/api/auth/bootstrap",
 	"/health",
 	"/api/health",
+	// `/healthz` 是 X-PROBE-CANONICAL-HEALTHZ 之后的规范探针名，compose 的
+	// healthcheck 与 k8s/systemd 探针都打它。它此前**漏在这份名单里** ——
+	// 开放态（无 secret）下中间件是 no-op，所以一直是 200；一旦配上 JWT_SECRET
+	// 进第 1 态，探针立刻 401，容器被判 unhealthy，`depends_on: service_healthy`
+	// 把整条栈卡死。2026-12-01 真鉴权隔离栈冷启动实测到这条（analysis-service
+	// 日志里连排 `GET /healthz 401`）。探针必须免鉴权，与 /health、/readyz 同档。
+	"/healthz",
 	// 就绪探针必须免鉴权：k8s / systemd / 负载均衡不持有用户 token。它只返回
 	// 「库能否 ping + 关键表是否在」，不含业务数据。
 	"/readyz",

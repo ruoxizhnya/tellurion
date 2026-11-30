@@ -14,8 +14,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/auth"
 )
 
 func getProbe(t *testing.T, path string) (*httptest.ResponseRecorder, map[string]string) {
@@ -54,4 +57,44 @@ func TestHealthzIsCanonicalProbe(t *testing.T) {
 		assert.Contains(t, resp.Header().Get("Warning"), "/healthz",
 			"%s 的 Warning 要指向规范名", alias)
 	}
+}
+
+// TestHealthzIsReachableUnderRealAuth 钉住「第 1 态（有 JWT_SECRET）下探针
+// 仍免鉴权」。
+//
+// 为什么必须单列：探针路径的公开性由 `pkg/auth.publicPaths` 这份**手抄名单**
+// 决定，而中间件先于路由匹配运行。名单里少了 `/healthz` 时，开放态（中间件
+// no-op）一切正常，**只有真鉴权栈**才会 401 —— 于是 compose 的 healthcheck
+// 判 unhealthy、`depends_on: service_healthy` 把整栈卡死。2026-12-01 真鉴权
+// 隔离栈冷启动实测到这条（analysis-service 日志连排 `GET /healthz 401`）。
+//
+// 破坏验证锚点：把 `/healthz` 从 publicPaths 删掉 ⇒ 这里变 401 红。
+func TestHealthzIsReachableUnderRealAuth(t *testing.T) {
+	t.Parallel()
+
+	svc := auth.NewService(nil, auth.Config{JWTSecret: []byte("probe-real-auth")})
+	require.True(t, svc.Enabled(), "本用例的前提是第 1 态")
+
+	r := gin.New()
+	r.Use(svc.Middleware())
+	// 生产里 healthHandler 是 main() 内的闭包，这里用等价形状（同三键）即可：
+	// 本用例测的是**公开名单**，不是 body 形状（那是 TestHealthzIsCanonicalProbe）。
+	r.GET("/healthz", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "healthy", "service": "analysis-service"})
+	})
+	r.GET("/readyz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ready"}) })
+
+	for _, path := range []string{"/healthz", "/readyz"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		assert.NotEqual(t, http.StatusUnauthorized, w.Code,
+			"%s 在真鉴权下必须免鉴权可达（探针不持有用户 token）：%s", path, w.Body.String())
+		assert.Equal(t, http.StatusOK, w.Code, "%s 应回 200", path)
+	}
+
+	// 反证腿：非公开路径仍然必须 401，否则上面的 200 分不清「名单生效」与
+	// 「中间件整体没生效」。
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/backtest/bt-1/report", nil))
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
 }

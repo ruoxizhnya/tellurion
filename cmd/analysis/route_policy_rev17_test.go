@@ -101,24 +101,59 @@ func TestRoutePolicy_CoversEveryMutatingRoute(t *testing.T) {
 	assert.Equal(t, total, len(policy), "策略表里有重复条目（同一路由登记了两次）")
 }
 
-// TestRoutePolicy_ServiceTierIsExactlyOneRoute 钉裁-17 的登记面：
-// service 只出现在 Service 档，且整个 core 只有一条。
-func TestRoutePolicy_ServiceTierIsExactlyOneRoute(t *testing.T) {
+// TestRoutePolicy_ServiceTierIsPinned 钉裁-17 + 2026-12-01 裁决的登记面：
+// service 只出现在 Service 档，且整个 core 只有「无人干预出网腿」这两条。
+func TestRoutePolicy_ServiceTierIsPinned(t *testing.T) {
 	t.Parallel()
 
-	assert.Len(t, analysisRoutePolicy.Service, 1,
-		"core 的 service 档只该有 POST /api/backtest 一条（裁-17）")
-	assert.Equal(t, []string{"POST /api/backtest"}, analysisRoutePolicy.Service)
+	assert.Equal(t, []string{"POST /api/backtest", "POST /api/walkforward"}, analysisRoutePolicy.Service,
+		"core 的 service 档只该有 POST /api/backtest 与 POST /api/walkforward 两条"+
+			"（裁-17 + 2026-12-01 walk-forward 归 Service 档）")
 
 	// 同一条路由不得同时出现在 Trader / Admin（否则「配置泄露 = 下单权」的
 	// 那道闸就被人从另一侧绕过了）。
-	assert.NotContains(t, analysisRoutePolicy.Trader, "POST /api/backtest")
-	assert.NotContains(t, analysisRoutePolicy.Admin, "POST /api/backtest")
+	for _, route := range analysisRoutePolicy.Service {
+		assert.NotContains(t, analysisRoutePolicy.Trader, route)
+		assert.NotContains(t, analysisRoutePolicy.Admin, route)
+	}
 
 	// 反向：service token 不得落到交易端点所在的 Trader 档。
 	if tier, ok := analysisRoutePolicy.Entries()["POST /api/execution/orders"]; ok {
 		assert.Equal(t, "trader", tier)
 	}
+}
+
+// TestRoutePolicy_WalkForwardIsServiceTier 是 2026-12-01 裁决的回归钉：
+// agent 的 HTTPWalkForwardRunner 与 HTTPBacktestRunner 共用同一个服务 token，
+// 若 walk-forward 退回 Trader 档，无人干预链路会在「解完参数后的第一次
+// walk-forward」处 403 —— 这条用例把那个回归钉红。
+func TestRoutePolicy_WalkForwardIsServiceTier(t *testing.T) {
+	t.Parallel()
+
+	tier, ok := analysisRoutePolicy.Entries()["POST /api/walkforward"]
+	require.True(t, ok, "POST /api/walkforward 必须在策略表里表态")
+	assert.Equal(t, "service", tier,
+		"walk-forward 与 POST /api/backtest 同属无人干预出网腿，必须落在 Service 档")
+
+	svc := auth.NewService(nil, auth.Config{JWTSecret: []byte("wf-service")})
+	require.True(t, svc.Enabled())
+	service := tokenFor(t, svc, auth.RoleService)
+
+	// 只留策略层（剥掉业务 handler），坏掉时这里是唯一能变红的锚点：
+	// 把 walk-forward 挪回 Trader 档 ⇒ service 变成 403。
+	mr := gin.New()
+	mr.Use(svc.Middleware())
+	mr.Use(authz.Middleware(svc, analysisRoutePolicy))
+	mr.POST("/api/walkforward", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	w := policyPost(mr, "/api/walkforward", `{}`, service)
+	assert.Equal(t, http.StatusOK, w.Code,
+		"service token 调 walk-forward 必须过策略层：%s", w.Body.String())
+
+	// 反向：viewer 依旧被挡（Service 档不是「谁都能过」）。
+	viewer := tokenFor(t, svc, auth.RoleViewer)
+	w = policyPost(mr, "/api/walkforward", `{}`, viewer)
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 }
 
 // TestRoutePolicy_ServiceTokenCannotTrade 是裁-17 的行为腿：

@@ -105,13 +105,20 @@ var analysisRoutePolicy = authz.Policy{
 		// 异步路径提交到编排的 run.backtest_jobs）。调用方是 worker /
 		// analytics 这类服务；真人 trader 与 admin 照旧可调。
 		"POST /api/backtest",
+		// walk-forward 与 POST /api/backtest 是**同一条无人干预出网腿**：
+		// agent 的 HTTPWalkForwardRunner 用同一个 BacktestClient + 同一个服务
+		// token（sub=service:agent）串行发起「N 个窗口 × 每窗一次回测」。
+		// 2026-12-01 主任裁决：归 Service 档。留在 Trader 档会让服务 token 直接
+		// 403，把「无人干预」这条通路断在解参数后的第一次真跑上。
+		// 档位语义是 any-of，trader / admin 照旧可调，不构成功能回退。
+		"POST /api/walkforward",
 	},
 
 	// ── Trader：其余全部变更端点 ──
 	Trader: []string{
-		// 回测 / 批量 / 走查
+		// 回测 / 批量（walk-forward 已按 2026-12-01 裁决移入 Service 档：
+		// 它与 POST /api/backtest 同属无人干预出网腿，见 Service 档注释）
 		"POST /api/batch", // 批量回测：任务数 × 并发，资源放大
-		"POST /api/walkforward",
 
 		// 执行面（AUD-02 已挂 trader，此处登记同一条规则）
 		"POST /api/execution/orders",

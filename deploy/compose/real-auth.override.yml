@@ -1,0 +1,108 @@
+# 真鉴权（第 1 态：`JWT_SECRET` 在岗）下的隔离验收栈覆盖层（2026-12-01）────
+#
+# ⚠️ 这不是第二份部署形态：必须**叠加**在仓库根的 docker-compose.yml 上使用，
+#    单独 `-f` 本文件起不了栈（缺少全部服务定义）。与
+#    `isolated-test.override.yml` 同一定位：测试覆盖层，不是可替代的部署清单。
+#
+# 为什么另起一套：`tellurion-next` 正在跑百次预跑，**不许重启它的容器、不许改
+# 它的 .env**。要验「真鉴权下的无人干预通路」只能另起一套，且三处必须独立：
+#
+#   project   `tellurion-realauth` —— 网络/卷按 project 前缀隔离，与
+#             `tellurion-next` 不共享任何卷（`realauth-pgdata` vs `next-pgdata`）
+#   端口      全部换到 90xx 段；PG 55432（**不碰**宿主 5432，也不与
+#             tellurion-next 的 15432 冲突）
+#   库        本栈自带一次性 PG 容器，数据从 tellurion-next 只读 dump 一份
+#             market schema 过来（读、不写它的库）
+#
+# 起法（顺序与前置见 docs/runbook.md §5.1）：
+#   docker compose -p tellurion-realauth \
+#     -f docker-compose.yml -f deploy/compose/real-auth.override.yml \
+#     --env-file .env.real-auth up -d pg
+#   ... 恢复 market 数据 ...
+#   docker compose ... up -d data-service broker analysis-service ai-service
+#   docker compose ... --profile full up -d strategy      # 只起 strategy
+#
+# 端口对应（容器内端口不变，只换宿主发布口）：
+#   data-service 9081←8081 / analysis-service 9085←8085 / ai-service 9086←8086
+#   strategy 9090←8090 / broker 9091←8091 / pg 55432←5432
+services:
+  pg:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: tellurion
+    # !override 是必须的：compose 对序列字段是**追加**，不写 !override 会把
+    # 宿主机端口和 tellurion-next 的映射叠在一起（端口冲突）。
+    ports: !override
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - realauth-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d tellurion"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  data-service:
+    ports: !override
+      - "127.0.0.1:9081:8081"
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@pg:5432/tellurion?sslmode=disable
+    depends_on:
+      pg:
+        condition: service_healthy
+
+  analysis-service:
+    image: tellurion-core:realauth
+    ports: !override
+      - "127.0.0.1:9085:8085"
+    environment:
+      DATABASE_HOST: pg
+      DATABASE_PORT: "5432"
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_DATABASE: tellurion
+      # 本栈不带 risk 快照依赖：显式 false，否则装配期会 POST localhost:8089 后拒起
+      RISK_SERVICE_RESOLVE_ENABLED: "false"
+      # 资产解析目标：strategy 在本栈内，用 compose 服务名（容器内 8090）；
+      # 基线的默认值 host.docker.internal:8090 是本机直跑 strategy 的视角，
+      # 在本栈里会打到宿主 8090（没东西/或撞别的会话），必须覆盖。
+      STRATEGY_ASSET_RESOLVE_URL: http://strategy:8090
+    depends_on:
+      pg:
+        condition: service_healthy
+
+  ai-service:
+    image: tellurion-ai-service:realauth
+    ports: !override
+      - "127.0.0.1:9086:8086"
+    environment:
+      DATABASE_HOST: pg
+      DATABASE_PORT: "5432"
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_DATABASE: tellurion
+      # 资产登记的服务地址：strategy 在本栈内（compose 服务名 + 容器内端口 8090，
+      # 宿主映射换到 9090 不影响容器网络内的地址）。
+      STRATEGY_ASSET_URL: http://strategy:8090
+    depends_on:
+      pg:
+        condition: service_healthy
+
+  strategy:
+    ports: !override
+      - "127.0.0.1:9090:8090"
+    environment:
+      STRATEGY_DATABASE_URL: postgres://postgres:postgres@pg:5432/tellurion?sslmode=disable
+    depends_on:
+      pg:
+        condition: service_healthy
+
+  broker:
+    ports: !override
+      - "127.0.0.1:9091:8091"
+
+volumes:
+  realauth-pgdata:

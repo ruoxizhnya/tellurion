@@ -215,6 +215,13 @@ services:
       DATABASE_DATABASE: ${DATABASE_NAME:-tellurion}
       # 本仓无 Redis 依赖（2026-11-12 CORE-REDIS-EXIT 已删 go-redis 与读取点）。
       DATA_SERVICE_URL: http://data-service:8081
+      # 调 data-service 的服务 token（sub=service:core，role=service）。同一份
+      # `data_service.token` 配置键还喂「上市窗口种子」与 `/datasets/resolve`
+      # 探针：真鉴权栈下不注入 ⇒ listing-windows 拉取 401，启动日志只报
+      # degraded（回测票池退化成 current，生存偏差），所以它是**条件必需**。
+      # 变量名与 ai-service 段分开（CORE_ 前缀）：两个容器的身份不同
+      # （service:core vs service:agent），共用一个值会把两个主体混成一个。
+      DATA_SERVICE_TOKEN: ${CORE_DATA_SERVICE_TOKEN:-}
       # STRATEGY_SERVICE_URL 已随 OBS-11（2026-10-09）删除：策略服务 standby
       # （ADR-012），per-day HTTP 信号 fallback 不复存在。
       #
@@ -322,6 +329,12 @@ services:
       # fail-closed 拒绝（不静默降权）。第 3 态（AUTH_INSECURE）下公开链路照旧。
       # 仓库里只留空占位，不得写默认明文。
       CORE_SERVICE_TOKEN: ${CORE_SERVICE_TOKEN:-}
+      # 读 data-service 的服务 token（sub=service:agent，role=service，同一
+      # issue_service_token 签发）。data 读面要求 service|viewer|trader|admin
+      # 之一，无人干预的 explore 没有入站 JWT 可转发，只能用自己的服务身份；
+      # 空值 = 不发 Authorization（第 3 态开放链路照旧），真鉴权栈下会在
+      # 「指数别名 → 成分股」「lookback 日历」两处 401（不静默降权）。
+      DATA_SERVICE_TOKEN: ${DATA_SERVICE_TOKEN:-}
       SERVER_CORS_ALLOWED_ORIGINS: ${SERVER_CORS_ALLOWED_ORIGINS:-}
       DATABASE_HOST: host.docker.internal
       DATABASE_PORT: 5432
