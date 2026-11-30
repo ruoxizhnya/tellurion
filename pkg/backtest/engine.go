@@ -120,13 +120,6 @@ type Engine struct {
 	// runContext 里的副本（FactorCacheAccessor.Copy）。
 	factor *FactorCacheAccessor
 
-	// normalization 是本引擎最近一次派生因子时使用的归一化口径（V-20.P4）。
-	//
-	// 它回答「这批判出来的 z-score 是哪一版、多长窗口、以哪天为拟合右端算的」——
-	// 没有这条信息，同一份输入用不同归一化口径跑出来的结果无法区分。读写都过
-	// mu；零值 = 本 run 没有派生任何因子（消费的是外部预计算值）。
-	normalization NormalizationProvenance
-
 	// In-process risk manager — when set, position sizing, stop-loss, and
 	// regime detection are computed locally without HTTP calls to risk-service.
 	// Pass nil (default) to fall back to HTTP-based risk service calls.

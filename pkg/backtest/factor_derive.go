@@ -213,7 +213,7 @@ func (rc *runContext) deriveMissingFactors(
 	if perr != nil {
 		return 0, fmt.Errorf("因子派生：归一化口径非法（%w）", perr)
 	}
-	rc.e.setNormalizationProvenance(prov)
+	rc.normalization = prov
 
 	rc.e.logger.Info().
 		Str("strategy", strategyName).

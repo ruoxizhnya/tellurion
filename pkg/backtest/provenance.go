@@ -501,22 +501,9 @@ func (p NormalizationProvenance) Fingerprint() string {
 	}.Fingerprint()
 }
 
-// setNormalizationProvenance 记录本 run 的归一化口径（run 内派生因子后调用）。
-func (e *Engine) setNormalizationProvenance(p NormalizationProvenance) {
-	e.mu.Lock()
-	e.normalization = p
-	e.mu.Unlock()
-}
-
-// NormalizationProvenance 返回本引擎最近一次派生因子使用的归一化口径。
-//
-// 零值 = 本引擎没有派生过因子（只消费外部预计算 z-score，或根本没用到因子）。
-func (e *Engine) NormalizationProvenance() NormalizationProvenance {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.normalization
-}
-
+// 本 run 的归一化口径挂在 runContext 上，**不挂 Engine**：Engine 字段面受
+// `TestEngineFieldsMatchFrozenWhitelist` 冻结，且同一台 Engine 会被并发 run
+// 共享 —— 把「本 run 用了哪版口径」放在 Engine 上，B run 会覆盖 A run 的。
 // ResolveStrategyParams 计算一次 run 的**生效策略参数** = 定义默认 ⊕ run 覆写。
 // 三条口径（QT-20 · A3 / p0-remediation-design §A3）：
 //   - 浅合并：run 只覆写同名键，未覆写的键保留 manifest 声明的默认值。

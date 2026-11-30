@@ -51,6 +51,13 @@ type runContext struct {
 	// Warm 是整体替换语义，共享 map 等于 A run 写进 B run 正在读的那份。
 	factor *FactorCacheAccessor
 
+	// normalization 是本 run 派生因子时实际使用的归一化口径（V-20.P4）。
+	//
+	// 挂在 runContext 而不是 Engine：口径是「这一次回测私有的可变态」，
+	// 同一台 Engine 会被并发 run 共享，放 Engine 上会被别的 run 覆盖。
+	// 零值 = 本 run 没有派生因子（只消费外部预计算 z-score）。
+	normalization NormalizationProvenance
+
 	// mu 护下面三张表：run 内是单线程日循环，但快照方法在导出面上
 	// （Snapshot / 注入 provider 的 method value）可能被并发读。
 	mu           sync.RWMutex

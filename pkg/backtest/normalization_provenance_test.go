@@ -80,17 +80,19 @@ func TestNormalizationProvenance(t *testing.T) {
 		assert.Empty(t, zero.Fingerprint(), "没有口径就不该编一个指纹")
 	})
 
-	t.Run("引擎访问器：派生后记录、未派生为零值", func(t *testing.T) {
+	t.Run("run 级记录：派生后写 runContext、未派生为零值", func(t *testing.T) {
 		t.Parallel()
-		e := &Engine{}
-		assert.True(t, e.NormalizationProvenance().Empty(), "未派生因子时必须是零值（不得编口径）")
+		rc := &runContext{}
+		assert.True(t, rc.normalization.Empty(), "未派生因子时必须是零值（不得编口径）")
 
 		prov, err := NewNormalizationProvenance(factorNormalizationSpec())
 		require.NoError(t, err)
-		e.setNormalizationProvenance(prov)
+		rc.normalization = prov
 
-		got := e.NormalizationProvenance()
-		assert.Equal(t, prov.Fingerprint(), got.Fingerprint())
-		assert.Equal(t, "cs_zscore/v1/w=0", got.Fingerprint())
+		assert.Equal(t, prov.Fingerprint(), rc.normalization.Fingerprint())
+		assert.Equal(t, "cs_zscore/v1/w=0", rc.normalization.Fingerprint())
+
+		// 口径挂在 runContext 上而不是 Engine 上：Engine 的字段面受
+		// TestEngineFieldsMatchFrozenWhitelist 冻结，且被并发 run 共享。
 	})
 }
