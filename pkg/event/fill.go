@@ -38,6 +38,9 @@ type FillConfig struct {
 	PrevClose map[string]float64
 	// TradeDays 是 symbol -> 上市交易日数（用于新股档位）。
 	TradeDays map[string]int
+	// NewStockDays 是「上市多少个交易日内算新股」的窗口；<=0 时取
+	// contracts 的立法默认值（60）。TradeDays 缺失时也用它当「成熟股」下限。
+	NewStockDays int
 	// AsOf 是当前交易日（用于 ST 分档）。
 	AsOf time.Time
 	// LiquidityFactor 是参与率上限（占当日成交量的比例）；<=0 时回升 0.1。
@@ -61,6 +64,9 @@ func NewMatcher(cfg FillConfig) *Matcher {
 	}
 	if cfg.PriceLimit == (tradingrule.PriceLimitConfig{}) {
 		cfg.PriceLimit = tradingrule.DefaultPriceLimitConfig()
+	}
+	if cfg.NewStockDays <= 0 {
+		cfg.NewStockDays = tradingrule.DefaultNewStockDays
 	}
 	return &Matcher{cfg: cfg}
 }
@@ -88,15 +94,16 @@ func (m *Matcher) Fill(order market.OrderEvent, bar market.MarketBar) (market.Fi
 	if prevClose, ok := m.cfg.PrevClose[order.Symbol()]; ok && prevClose > 0 {
 		// 未知上市天数按「成熟股」处理：只有显式给出且确属新股时才套用新股档位，
 		// 否则缺失的 TradeDays=0 会被误判成「上市 0 天的新股」而放宽到 20%。
-		tradeDays := m.cfg.PriceLimit.NewStockDays
+		tradeDays := m.cfg.NewStockDays
 		if v, ok := m.cfg.TradeDays[order.Symbol()]; ok {
 			tradeDays = v
 		}
 		rate := tradingrule.ResolvePriceLimit(tradingrule.PriceLimitInput{
-			Symbol:    order.Symbol(),
-			Name:      m.cfg.Names[order.Symbol()],
-			TradeDays: tradeDays,
-			AsOf:      m.cfg.AsOf,
+			Symbol:       order.Symbol(),
+			Name:         m.cfg.Names[order.Symbol()],
+			TradeDays:    tradeDays,
+			NewStockDays: m.cfg.NewStockDays,
+			AsOf:         m.cfg.AsOf,
 		}, m.cfg.PriceLimit)
 		upper, lower := tradingrule.LimitPrices(prevClose, rate)
 		switch order.Side() {

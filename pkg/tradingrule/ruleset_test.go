@@ -79,7 +79,33 @@ func TestDefaultPriceLimitConfig(t *testing.T) {
 	assert.InDelta(t, 0.10, cfg.ST, 1e-9)
 	assert.InDelta(t, 0.05, cfg.STBefore, 1e-9)
 	assert.InDelta(t, 0.20, cfg.New, 1e-9)
-	assert.Equal(t, 60, cfg.NewStockDays)
+	// 新股窗口不在契约的 PriceLimitConfig 上（契约那边属 TradingConfig），
+	// 但仍要有立法默认值，且必须与契约常量同源。
+	assert.Equal(t, 60, DefaultNewStockDays, "新股窗口默认值必须来自 contracts.DefaultNewStockDays")
+}
+
+// TestResolvePriceLimit_NewStockWindow 钉住新股档位：窗口在输入侧，<=0 关闭。
+func TestResolvePriceLimit_NewStockWindow(t *testing.T) {
+	t.Parallel()
+	cfg := DefaultPriceLimitConfig()
+
+	// 上市 5 个交易日 ⇒ 新股档位（优先于 ST/板别）。
+	assert.InDelta(t, cfg.New, ResolvePriceLimit(PriceLimitInput{
+		Symbol: "600000.SH", Name: "*ST某某", TradeDays: 5,
+		NewStockDays: DefaultNewStockDays,
+	}, cfg), 1e-9, "新股优先于 ST")
+
+	// 刚好满窗口 ⇒ 不再算新股，回到板别档位。
+	assert.InDelta(t, 0.10, ResolvePriceLimit(PriceLimitInput{
+		Symbol: "600000.SH", Name: "浦发银行", TradeDays: DefaultNewStockDays,
+		NewStockDays: DefaultNewStockDays,
+	}, cfg), 1e-9, "满窗口即成熟股")
+
+	// 窗口 <=0 ⇒ 关闭新股档位（历史语义）。
+	assert.InDelta(t, 0.10, ResolvePriceLimit(PriceLimitInput{
+		Symbol: "600000.SH", Name: "浦发银行", TradeDays: 1,
+		NewStockDays: 0,
+	}, cfg), 1e-9, "窗口为 0 时不得套用新股档位")
 }
 
 func TestNormalizeAndValidateQuantity(t *testing.T) {

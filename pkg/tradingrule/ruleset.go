@@ -64,18 +64,24 @@ type PriceLimitInput struct {
 	Name string
 	// TradeDays 是上市以来的交易日数（调用方估计），仅与 NewStockDays 比较。
 	TradeDays int
+	// NewStockDays 是「上市多少个交易日内算新股」的窗口；<=0 表示关闭新股档位。
+	// 该维度在 contracts 里属于 TradingConfig 而不是 PriceLimitConfig，所以放在
+	// 判定输入侧，涨跌停档位本身仍直接使用契约类型。
+	NewStockDays int
 	// AsOf 是被评估的交易日，驱动 ST 分档。零值按「所有已知规则变更之后」处理。
 	AsOf time.Time
 }
 
-// PriceLimitConfig 是涨跌停判定所需的配置子集（来自 contracts/engine TradingConfig）。
-type PriceLimitConfig struct {
-	Normal       float64
-	ST           float64 // 主板 ST 在 STLimitChangeDate 之后的档位
-	STBefore     float64 // 主板 ST 在 STLimitChangeDate 之前的档位
-	New          float64
-	NewStockDays int
-}
+// PriceLimitConfig 直接复用 contracts/engine 的契约类型。
+//
+// 契约是唯一形状来源：本仓不得再定义一份同名结构（repoguard 的
+// TestNoUnlistedShadowContractTypeDeclarations 正是挡「同名两份形状」）。
+// 与涨跌停档位耦合的 `NewStockDays` 在契约里挂在 TradingConfig 上，故改由
+// PriceLimitInput 承载（见上）。
+type PriceLimitConfig = contracts.PriceLimitConfig
+
+// DefaultNewStockDays 是 contracts 的新股窗口默认值（60 个交易日）。
+const DefaultNewStockDays = contracts.DefaultNewStockDays
 
 // ResolvePriceLimit 返回给定股票在给定交易日的日涨跌幅档位（0.10 = ±10%）。
 //
@@ -86,7 +92,7 @@ type PriceLimitConfig struct {
 //  3. 普通板别档位（创业板/科创板 20%、北交所 30%、其余 10%，经 marketdata）。
 func ResolvePriceLimit(in PriceLimitInput, cfg PriceLimitConfig) float64 {
 	// 1. 新股：保留历史（不精确）语义，仅钉住优先级。
-	if cfg.NewStockDays > 0 && in.TradeDays < cfg.NewStockDays && cfg.New > 0 {
+	if in.NewStockDays > 0 && in.TradeDays < in.NewStockDays && cfg.New > 0 {
 		return cfg.New
 	}
 
@@ -153,10 +159,9 @@ func ValidateQuantity(shares float64, symbol string, isSell bool) error {
 // 字面量——默认值真相在 contracts/engine。
 func DefaultPriceLimitConfig() PriceLimitConfig {
 	return PriceLimitConfig{
-		Normal:       contracts.DefaultPriceLimitNormal,
-		ST:           contracts.DefaultPriceLimitST,
-		STBefore:     contracts.DefaultPriceLimitSTBefore,
-		New:          contracts.DefaultPriceLimitNew,
-		NewStockDays: contracts.DefaultNewStockDays,
+		Normal:   contracts.DefaultPriceLimitNormal,
+		ST:       contracts.DefaultPriceLimitST,
+		STBefore: contracts.DefaultPriceLimitSTBefore,
+		New:      contracts.DefaultPriceLimitNew,
 	}
 }

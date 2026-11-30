@@ -49,14 +49,14 @@ type PriceLimitConfigValues struct {
 	NewStockDays int
 }
 
-// toRule 映射到叶子包的配置形状（字段一一对应）。
+// toRule 映射到叶子包的配置形状（涨跌停档位直接用 contracts 契约类型；
+// `NewStockDays` 在契约里挂 TradingConfig，故随判定输入一起传）。
 func (cfg PriceLimitConfigValues) toRule() tradingrule.PriceLimitConfig {
 	return tradingrule.PriceLimitConfig{
-		Normal:       cfg.Normal,
-		ST:           cfg.ST,
-		STBefore:     cfg.STBefore,
-		New:          cfg.New,
-		NewStockDays: cfg.NewStockDays,
+		Normal:   cfg.Normal,
+		ST:       cfg.ST,
+		STBefore: cfg.STBefore,
+		New:      cfg.New,
 	}
 }
 
@@ -64,10 +64,11 @@ func (cfg PriceLimitConfigValues) toRule() tradingrule.PriceLimitConfig {
 // stock on the given day. 唯一实现在 pkg/tradingrule.ResolvePriceLimit。
 func resolvePriceLimit(in PriceLimitInput, cfg PriceLimitConfigValues) float64 {
 	return tradingrule.ResolvePriceLimit(tradingrule.PriceLimitInput{
-		Symbol:    in.Symbol,
-		Name:      in.Name,
-		TradeDays: in.TradeDays,
-		AsOf:      in.AsOf,
+		Symbol:       in.Symbol,
+		Name:         in.Name,
+		TradeDays:    in.TradeDays,
+		NewStockDays: cfg.NewStockDays,
+		AsOf:         in.AsOf,
 	}, cfg.toRule())
 }
 
