@@ -1,0 +1,50 @@
+# E-V22-3 破坏验证日志（冲击模型缺失语义 I-V22.P4）
+
+依据：设计 §3 E-V22-3 行（`[R]`：`go test ./pkg/marketimpact -run TestImpactCalibration -v`
++ `reports/v2/E-V22-3/impact-calibration.md` + `TestV2Evidence`，失败条件
+「缺失默认零冲击」）与 §0 判据纪律（改坏必红、逐字节还原后必绿）。
+
+## 基线（I-V22.P4）
+
+```
+$ go test ./pkg/marketimpact -run TestImpactCalibration -count=1        → exit 0
+$ go test ./pkg/marketimpact -count=1                                   → exit 0
+$ go test ./pkg/backtest/execution -count=1                             → exit 0
+```
+
+## 破坏 1（I-V22.P4）：`adv<=0` 不再拒绝（缺失退化为可算）
+
+文件：`pkg/marketimpact/market_impact.go`
+原始 SHA256：`FEC04A05CBDBDE0A90DFB9DC50943C0C37D479B1180F4460D8E7C3896C5C9544`
+
+改坏点：`EstimateImpact` 里流动性校验分支加上 `&& false`
+（= `adv=0` 不再返回 `ErrLiquidityUnknown`，直接进 sqrt，算出 +Inf）。
+
+```
+$ go test ./pkg/marketimpact -run TestImpactCalibration -count=1        → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestImpactCalibration (0.00s)
+    --- FAIL: TestImpactCalibration/缺失语义：缺流动性拒绝；非法参数拒绝（不返回_0_冲击） (0.00s)
+        impact_calibration_test.go:86: ADV=0 必须拒绝（旧 API 在此返回 0，正是 E-V22-3 的失败条件），实际 got=+Inf
+FAIL
+exit status 1
+```
+
+还原：逐字节回滚 `market_impact.go`
+还原后 SHA256：`FEC04A05CBDBDE0A90DFB9DC50943C0C37D479B1180F4460D8E7C3896C5C9544`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/marketimpact -run TestImpactCalibration -count=1        → exit 0
+```
+
+## 附：Sigma=0 边界为什么要保留
+
+改造过程中曾把 `Sigma==0` 也判为非法，`pkg/backtest/execution` 的既有契约用例
+`TestImpact_SigmaZeroNoImpact` 立即变红（该用例文档化「Sigma=0 = 未选冲击模型」，
+且 `pkg/backtest` 本会话禁改）。按「设计点名缺陷是 `adv<=0 返回 0`」收窄后，
+该边界保持零冲击，`pkg/backtest/execution` 全绿；`Sigma<0`/NaN 仍拒绝。

@@ -1,37 +1,94 @@
 package marketimpact
 
+// I-V22.P4 改写：把「缺失默认零冲击」的旧断言换成「缺失必须报错」。
+//
+// 旧用例 `TestMarketImpact_ZeroADV` 断言 `CalculateImpact(1000, 0) == 0` ——
+// 它把 ADR-048 D5 明令禁止的行为（缺失伪装成零）写成了期望值。现在同一场景
+// 必须是 `ErrLiquidityUnknown`。
+
 import (
+	"errors"
 	"math"
 	"testing"
 )
 
-func TestMarketImpact_CalculateImpact(t *testing.T) {
+func TestMarketImpact_EstimateImpact(t *testing.T) {
 	m := MarketImpactModel{Sigma: 0.02, LiquidityFactor: 1.0}
 	// frac = 1000/100000 = 0.01, sqrt(0.01) = 0.1
 	// impact = 0.02 * 0.1 * 1.0 = 0.002
-	got := m.CalculateImpact(1000, 100000)
-	want := 0.002
-	if math.Abs(got-want) > 1e-9 {
-		t.Errorf("CalculateImpact = %v, want %v", got, want)
+	got, err := m.EstimateImpact(1000, 100000)
+	if err != nil {
+		t.Fatalf("EstimateImpact 返回错误: %v", err)
+	}
+	if math.Abs(got-0.002) > 1e-9 {
+		t.Errorf("EstimateImpact = %v, want %v", got, 0.002)
 	}
 }
 
-func TestMarketImpact_ZeroADV(t *testing.T) {
+func TestMarketImpact_MissingLiquidityRejected(t *testing.T) {
 	m := MarketImpactModel{Sigma: 0.02, LiquidityFactor: 1.0}
-	if got := m.CalculateImpact(1000, 0); got != 0 {
-		t.Errorf("CalculateImpact(adv=0) = %v, want 0", got)
+	for _, adv := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+		got, err := m.EstimateImpact(1000, adv)
+		if !errors.Is(err, ErrLiquidityUnknown) {
+			t.Errorf("ADV=%v 必须返回 ErrLiquidityUnknown（不得静默 0），实际 err=%v got=%v", adv, err, got)
+		}
+		if got != 0 {
+			t.Errorf("ADV=%v 错误路径不得带出冲击值（got=%v）", adv, got)
+		}
 	}
-	// Negative ADV must not produce NaN; it returns 0.
-	if got := m.CalculateImpact(1000, -1); got != 0 {
-		t.Errorf("CalculateImpact(adv=-1) = %v, want 0", got)
+}
+
+func TestMarketImpact_MissingParameterRejected(t *testing.T) {
+	for _, sigma := range []float64{-0.02, math.NaN(), math.Inf(1)} {
+		m := MarketImpactModel{Sigma: sigma}
+		if _, err := m.EstimateImpact(1000, 100000); !errors.Is(err, ErrParameterMissing) {
+			t.Errorf("Sigma=%v 非法必须返回 ErrParameterMissing，实际 %v", sigma, err)
+		}
+	}
+	if _, err := (&MarketImpactModel{Sigma: 0.02, LiquidityFactor: -1}).EstimateImpact(1000, 100000); !errors.Is(err, ErrParameterMissing) {
+		t.Errorf("负 LiquidityFactor 必须拒绝，实际 %v", err)
+	}
+}
+
+// TestMarketImpact_SigmaZeroDisablesModel 钉住文档化边界：Sigma==0 是
+// 「没选冲击模型」的零冲击，与「流动性缺失」是两件事（后者必须报错）。
+// 该边界与既有 pkg/backtest/execution 的约定一致，改动它会破坏回测侧契约。
+func TestMarketImpact_SigmaZeroDisablesModel(t *testing.T) {
+	m := MarketImpactModel{Sigma: 0}
+	got, err := m.EstimateImpact(100000, 100000)
+	if err != nil {
+		t.Fatalf("Sigma=0 是显式禁用，不应报错: %v", err)
+	}
+	if got != 0 {
+		t.Errorf("Sigma=0 冲击应为 0，实际 %v", got)
+	}
+}
+
+func TestMarketImpact_ZeroOrderIsTrueZero(t *testing.T) {
+	m := MarketImpactModel{Sigma: 0.02}
+	got, err := m.EstimateImpact(0, 100000)
+	if err != nil {
+		t.Fatalf("零委托量不是「缺数据」，不应报错: %v", err)
+	}
+	if got != 0 {
+		t.Errorf("零委托量冲击应为 0，实际 %v", got)
+	}
+	if _, err := m.EstimateImpact(-5, 100000); !errors.Is(err, ErrInvalidOrderQty) {
+		t.Errorf("负委托量必须拒绝，实际 %v", err)
 	}
 }
 
 func TestMarketImpact_LargeOrder(t *testing.T) {
 	m := MarketImpactModel{Sigma: 0.02, LiquidityFactor: 1.0}
 	const adv = 100000
-	small := m.CalculateImpact(1000, adv)  // 1% of ADV
-	large := m.CalculateImpact(10000, adv) // 10% of ADV
+	small, err := m.EstimateImpact(1000, adv) // 1% of ADV
+	if err != nil {
+		t.Fatalf("EstimateImpact small: %v", err)
+	}
+	large, err := m.EstimateImpact(10000, adv) // 10% of ADV
+	if err != nil {
+		t.Fatalf("EstimateImpact large: %v", err)
+	}
 	if small <= 0 {
 		t.Fatalf("small order impact = %v, want > 0", small)
 	}
@@ -43,9 +100,14 @@ func TestMarketImpact_LargeOrder(t *testing.T) {
 func TestMarketImpact_SlippageCost(t *testing.T) {
 	m := MarketImpactModel{Sigma: 0.02, LiquidityFactor: 1.0}
 	// impact = 0.002, cost = 0.002 * 1000 * 50 = 100 CNY
-	got := m.CalculateSlippageCost(1000, 100000, 50)
-	want := 100.0
-	if math.Abs(got-want) > 1e-6 {
-		t.Errorf("CalculateSlippageCost = %v, want %v", got, want)
+	got, err := m.EstimateSlippageCost(1000, 100000, 50)
+	if err != nil {
+		t.Fatalf("EstimateSlippageCost: %v", err)
+	}
+	if math.Abs(got-100.0) > 1e-6 {
+		t.Errorf("EstimateSlippageCost = %v, want %v", got, 100.0)
+	}
+	if _, err := m.EstimateSlippageCost(1000, 0, 50); !errors.Is(err, ErrLiquidityUnknown) {
+		t.Errorf("成本口径同样不得在缺流动性时静默返回 0，实际 %v", err)
 	}
 }

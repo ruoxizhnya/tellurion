@@ -116,7 +116,17 @@ func (m *CostModel) SlippagePrice(price float64, direction cdom.Direction, order
 			Sigma:           m.config.ImpactSigma,
 			LiquidityFactor: m.config.ImpactLiquidityFactor,
 		}
-		impact := model.CalculateImpact(orderQty, adv)
+		impact, err := model.EstimateImpact(orderQty, adv)
+		if err != nil {
+			// I-V22.P4：模型拒绝（参数未校准 / 流动性非法）时同样退到 fixed
+			// haircut —— 与上面 adv<=0 同一条保守语义，绝不把「算不出来」
+			// 当「零冲击」。
+			slippage := fees.FixedSlippageRate
+			if direction == cdom.DirectionLong {
+				return price * (1 + slippage)
+			}
+			return price * (1 - slippage)
+		}
 		if direction == cdom.DirectionLong {
 			return price * (1 + impact)
 		}

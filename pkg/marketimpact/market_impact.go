@@ -13,9 +13,36 @@
 // backtest / live / portfolio / domain / ai 共用，故独立成顶层包。本包同理。
 // 包名不变（marketimpact），仅 import path 从
 // `.../pkg/backtest/marketimpact` 变为 `.../pkg/marketimpact`。
+//
+// ─── I-V22.P4（V2.0 W3）：缺失不再伪装成「零冲击」 ───────────────────
+//
+// 旧 API `CalculateImpact` 在 `adv <= 0`（流动性未知）时返回 0，而 0 会被
+// 下游读成「没有冲击 = 这笔大单免费」。这与 ADR-048 D5 的「缺失不得伪装成
+// 零」正面冲突，也是 E-V22-3 的失败条件（「缺失默认零冲击」）。
+//
+// 现在只有一种算法入口 `EstimateImpact`：拿不到流动性就返回
+// `ErrLiquidityUnknown`，参数没校准就返回 `ErrParameterMissing`，
+// **不再存在返回 0 表示缺失的路径**。调用方必须显式决定缺数据怎么办
+// （见 `pkg/execution/cost.go` 的保守回退：退到 fixed haircut，而不是零）。
 package marketimpact
 
-import "math"
+import (
+	"errors"
+	"fmt"
+	"math"
+)
+
+// 模型哨兵错误：调用方用 errors.Is 判定，不解析字符串。
+var (
+	// ErrLiquidityUnknown 表示 ADV 缺失/非正（无法算参与率）。
+	ErrLiquidityUnknown = errors.New("marketimpact: 流动性未知（ADV ≤ 0 或非有限数），冲击不可判定")
+	// ErrParameterMissing 表示模型参数未校准（Sigma ≤ 0 或参数非法）。
+	ErrParameterMissing = errors.New("marketimpact: 模型参数缺失/非法（Sigma 必须 > 0 且有限），冲击不可判定")
+	// ErrInvalidOrderQty 表示委托量非法（负数或非有限数）。
+	ErrInvalidOrderQty = errors.New("marketimpact: 委托量非法")
+	// ErrInvalidPrice 表示价格非法（负数或非有限数）。
+	ErrInvalidPrice = errors.New("marketimpact: 价格非法")
+)
 
 // MarketImpactModel calculates volume-based slippage using the
 // square-root impact model.
@@ -30,26 +57,50 @@ type MarketImpactModel struct {
 	LiquidityFactor float64 // scaling factor (default 1.0)
 }
 
-// CalculateImpact returns the price impact as a fraction of price.
-// Returns 0 when adv <= 0 (unknown liquidity) or orderQty <= 0 (no
-// order), which also guards against NaN from a negative sqrt argument.
+// EstimateImpact 返回价格冲击（占价格的比率），拿不到输入就报错。
 //
-// A zero-value LiquidityFactor is treated as the documented default
-// (1.0) so a model configured with only Sigma behaves as expected.
-func (m *MarketImpactModel) CalculateImpact(orderQty, adv float64) float64 {
-	if adv <= 0 || orderQty <= 0 {
-		return 0
+// 参数语义：
+//   - orderQty == 0：没有委托就没有冲击，返回 (0, nil) —— 这是「真零」，
+//     与「缺数据」是两件事；
+//   - orderQty < 0 或非有限：`ErrInvalidOrderQty`；
+//   - adv ≤ 0 或非有限：`ErrLiquidityUnknown`（**不返回 0**，这是设计点名的缺陷）；
+//   - Sigma == 0：**文档化的「模型禁用」边界**（未选冲击模型时的零冲击，
+//     与既有 `pkg/backtest/execution` 的约定一致），返回 (0, nil)；
+//     Sigma < 0 / 非有限：`ErrParameterMissing`（非法参数不是「零冲击」）；
+//   - LiquidityFactor：0 值按文档默认 1.0；负数非法。
+func (m *MarketImpactModel) EstimateImpact(orderQty, adv float64) (float64, error) {
+	if math.IsNaN(orderQty) || math.IsInf(orderQty, 0) || orderQty < 0 {
+		return 0, fmt.Errorf("%w: %v", ErrInvalidOrderQty, orderQty)
+	}
+	if math.IsNaN(adv) || math.IsInf(adv, 0) || adv <= 0 {
+		return 0, fmt.Errorf("%w: ADV=%v", ErrLiquidityUnknown, adv)
+	}
+	if math.IsNaN(m.Sigma) || math.IsInf(m.Sigma, 0) || m.Sigma < 0 {
+		return 0, fmt.Errorf("%w: Sigma=%v", ErrParameterMissing, m.Sigma)
 	}
 	lf := m.LiquidityFactor
 	if lf == 0 {
 		lf = 1.0
 	}
-	return m.Sigma * math.Sqrt(orderQty/adv) * lf
+	if math.IsNaN(lf) || math.IsInf(lf, 0) || lf < 0 {
+		return 0, fmt.Errorf("%w: LiquidityFactor=%v", ErrParameterMissing, lf)
+	}
+	if orderQty == 0 || m.Sigma == 0 {
+		return 0, nil
+	}
+	return m.Sigma * math.Sqrt(orderQty/adv) * lf, nil
 }
 
-// CalculateSlippageCost returns the absolute slippage cost in CNY.
+// EstimateSlippageCost 返回绝对滑点成本（元）。
 //
 //	cost = impact * orderQty * price
-func (m *MarketImpactModel) CalculateSlippageCost(orderQty, adv, price float64) float64 {
-	return m.CalculateImpact(orderQty, adv) * orderQty * price
+func (m *MarketImpactModel) EstimateSlippageCost(orderQty, adv, price float64) (float64, error) {
+	impact, err := m.EstimateImpact(orderQty, adv)
+	if err != nil {
+		return 0, err
+	}
+	if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 {
+		return 0, fmt.Errorf("%w: price=%v", ErrInvalidPrice, price)
+	}
+	return impact * orderQty * price, nil
 }
