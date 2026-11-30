@@ -37,6 +37,8 @@ package expression
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"sort"
@@ -84,6 +86,14 @@ type unaryEvalFunc func(v float64) float64
 // 由于本切片只裁决了 Init 改型，Lookback/Warmup 仍为 int，故参数化算子在其
 // Spec 里存 0 哨兵，真实值由 selfLookback / selfWarmup 按实参推导（并被
 // DeriveWarmup / DeriveLookback 使用）。非参数化算子的这两个字段就是真值 0。
+// RegistryVersion 是「算子 + 字段」注册表的语义版本（I-V09.P5）。
+//
+// 何时 bump：任何**故意**改变既有算子语义 / 字段含义的改动（例如修正
+// ts_rank 的分母、把某个字段改指向另一张表）。单纯新增算子/字段不强制
+// bump —— `RegistryHash` 会自动反映内容变化，版本号表达的是「人审过的
+// 语义断代」，两者一起进 provenance：版本回答「哪一代」，哈希回答「哪一次」。
+const RegistryVersion = "expr-registry-v1"
+
 type OperatorDef struct {
 	Name     string
 	Category OpCategory
@@ -1060,4 +1070,76 @@ func validateNode(node Node, path string) error {
 	default:
 		return fmt.Errorf("%s: unknown AST node type %T", path, node)
 	}
+}
+
+// ─── 注册表指纹与表达式哈希（I-V09.P5）────────────────────────────────
+//
+// 用途：provenance / 复现。同一个表达式文本在不同注册表版本下可能不是同一
+// 条曲线（算子语义修正、字段改指向），故表达式的内容指纹必须同时绑定
+// `RegistryVersion` 与算子注册表的规范化摘要。
+//
+// 规范化规则（保证与 Go map 迭代顺序无关、跨进程稳定）：
+//   - 算子按名字排序，逐字段拼接 category / arity / ADR-028 七项声明 /
+//     标量位 / 窗口位；
+//   - 字段按名字排序，拼接来源类别与依赖表（`RegistryHash` 环境指纹用）。
+//
+// 两个哈希的分工：
+//   - `RegistryHash()`：算子 + 字段的**环境**指纹（审计用；新增字段会变）；
+//   - `ExpressionHash()`：表达式指纹，只绑定**算子**表 + AST —— 新增字段
+//     不改变既有公式的语义，不应让存量 provenance 失效。
+
+// RegistryHash 返回算子 + 字段注册表的 SHA-256 十六进制指纹。
+func RegistryHash() string {
+	parts := []string{"registry-version=" + RegistryVersion, "operators=" + operatorRegistryDigest()}
+
+	fields := make([]string, 0, len(fieldRegistry))
+	for name := range fieldRegistry {
+		fields = append(fields, name)
+	}
+	sort.Strings(fields)
+	for _, name := range fields {
+		def := fieldRegistry[name]
+		parts = append(parts, fmt.Sprintf("field=%s|source=%s|depends_on=%s", name, def.Source, def.DependsOn))
+	}
+	return hashParts(parts...)
+}
+
+// operatorRegistryDigest 是算子注册表的规范化摘要（不含字段）。
+func operatorRegistryDigest() string {
+	names := make([]string, 0, len(operatorRegistry))
+	for name := range operatorRegistry {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	parts := []string{"registry-version=" + RegistryVersion}
+	for _, name := range names {
+		def := operatorRegistry[name]
+		parts = append(parts, fmt.Sprintf(
+			"op=%s|cat=%s|arity=%d|signature=%s|lookback=%d|causal=%t|state=%t|warmup=%d|init=%s|nan=%s|scalar=%v|posint=%v",
+			def.Name, def.Category, def.Arity, def.Spec.Signature, def.Spec.Lookback,
+			def.Spec.Causal, def.Spec.State, def.Spec.Warmup, def.Spec.Init, def.Spec.NaNPolicy,
+			def.ScalarParams, def.PositiveIntParams,
+		))
+	}
+	return hashParts(parts...)
+}
+
+// ExpressionHash 返回表达式的内容指纹（`RegistryVersion` + 算子表 + 规范化 AST）。
+// nil / 空 AST 返回空串（调用方应把它当成「无 provenance」显式处理）。
+func (e *Expression) ExpressionHash() string {
+	if e == nil || e.AST == nil {
+		return ""
+	}
+	return hashParts("expr", RegistryVersion, operatorRegistryDigest(), e.AST.String())
+}
+
+// hashParts 以 NUL 分隔各段做 SHA-256，避免拼接歧义（"ab"+"c" vs "a"+"bc"）。
+func hashParts(parts ...string) string {
+	h := sha256.New()
+	for _, part := range parts {
+		_, _ = h.Write([]byte(part))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

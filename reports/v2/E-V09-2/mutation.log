@@ -45,3 +45,41 @@ $ go test ./pkg/expression -run TestDualEngineEquivalence -count=1     → exit 
 - 因果性：只改样本最后一根 close，bar < 末根的批量值必须不变。
 - 递算三路：ts_rma / ts_ewma / ts_kalman 的表达式批量结果 == `indicator.Step`
   逐 bar Update/Value 结果；未预热位（Step 返回 error）批量侧必须是 NaN。
+
+## 破坏 2（I-V09.P5）：ExpressionHash 丢掉 AST
+
+文件：`pkg/expression/registry.go`（`ExpressionHash`）
+原始 SHA256：`5C0FFE7E256331A49B1B7B16DAF9CF18AE6C53840A09CB37987BEB37062A5BFD`
+
+改坏点：`hashParts("expr", RegistryVersion, operatorRegistryDigest(), e.AST.String())`
+去掉 `e.AST.String()` 一段 —— 哈希只反映注册表，不再反映公式内容。
+
+```
+$ go test ./pkg/expression -run TestOperatorVersion -count=1     → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestOperatorVersion (0.00s)
+    --- FAIL: TestOperatorVersion/表达式哈希稳定且区分内容 (0.00s)
+        registry_hash_test.go:43: 不同公式得到相同 ExpressionHash
+FAIL
+```
+
+还原：逐字节回滚 `registry.go`
+还原后 SHA256：`5C0FFE7E256331A49B1B7B16DAF9CF18AE6C53840A09CB37987BEB37062A5BFD`
+（与原始值逐字节一致）
+
+```
+$ go test ./pkg/expression -run TestOperatorVersion -count=1     → exit 0
+```
+
+## 附：I-V09.P5 的哈希口径
+
+- `RegistryVersion` 表达「人审过的语义断代」；`RegistryHash` 是算子 + 字段的
+  环境指纹（与 map 迭代顺序无关）。
+- `ExpressionHash` = 版本 + **算子**表摘要 + 规范化 AST；新增字段不改变既有
+  公式语义，因此不改变表达式哈希（存量 provenance 不整体失效）。
+- 登记/删除临时算子或改既有算子 Spec 都会使哈希变化，恢复后逐字节回到基线。
+
