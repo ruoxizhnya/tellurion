@@ -1,0 +1,47 @@
+# E-V09-2 破坏验证日志（I-V09.P3：双引擎等价）
+
+依据：设计 §3 的 E-V09-2 行（差分测试）与 §2.2 W2 施工单 ⑭。
+判据测试：`TestDualEngineEquivalence`（`go test ./pkg/expression -run TestDualEngineEquivalence -v`）。
+
+## 基线
+
+```
+$ go test ./pkg/expression -run TestDualEngineEquivalence -count=1     → exit 0
+```
+
+## 破坏 1：把 ts_rma 的求值绑定换成 ts_mean（批量与 Step 分叉）
+
+文件：`pkg/expression/registry.go`（`ts_rma` 的 `tsEval`）
+原始 SHA256：`10A55FB42B5F9B7B74D11FE9BB428365D2A3765464BC92EC774059E8F5902E94`
+
+改坏点：`return indicator.RMABatch(args[0], int(firstScalar(args[1])))` 改成
+`return tsMean(args[0], int(firstScalar(args[1]))), nil` —— 表达式批量路径与
+`indicator.Step` 的 RMA 递推从此不是同一条曲线。
+
+```
+$ go test ./pkg/expression -run TestDualEngineEquivalence -count=1     → exit 1
+```
+
+失败举证：
+
+```
+        equivalence_test.go:190: ts_rma(close,14)（Step） @bar 51: got 57.884930748110435 vs want 56.381072430613244（diff=1.5）
+        equivalence_test.go:190: ts_rma(close,14)（Step） @bar 55: got 58.225138004549287 vs want 54.809872912473494（diff=3.42）
+FAIL
+```
+
+还原：逐字节回滚 `registry.go`
+还原后 SHA256：`10A55FB42B5F9B7B74D11FE9BB428365D2A3765464BC92EC774059E8F5902E94`
+（与原始值逐字节一致）
+
+```
+$ go test ./pkg/expression -run TestDualEngineEquivalence -count=1     → exit 0
+```
+
+## 附：等价测试覆盖的两条对拍路径
+
+- 批量 vs 逐 bar 前缀：17 条表达式（FIR 窗口 / 滞后 / 差分 / 排序 / 相关 /
+  递推 / 嵌套 / 逻辑组合）逐点一致（NaN 视同相等，容差 1e-12）。
+- 因果性：只改样本最后一根 close，bar < 末根的批量值必须不变。
+- 递算三路：ts_rma / ts_ewma / ts_kalman 的表达式批量结果 == `indicator.Step`
+  逐 bar Update/Value 结果；未预热位（Step 返回 error）批量侧必须是 NaN。
