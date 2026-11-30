@@ -324,6 +324,7 @@ verified-by: 2026-12-01 `CORE-V2-P1A-DATA-VERSION-READSTATUS` 按 ADR-043 改判
 - **⑤ 验收**：`go test ./cmd/analysis -run 'TestProvenanceView_KeySetFrozen|TestProvenanceView_LegacyRun' -count=1` PASS，`go test ./pkg/persistence -run TestRunProvenanceRecordColumnSetFrozen -count=1` PASS，既有 core↔orchestration parity 测试仍绿；破坏验证 A：给 DTO 临时加 `DataVersionStatus string \`json:"data_version_status"\`` ⇒ 键集断言红，逐字节还原 ⇒ 绿；破坏验证 B：给 `RunProvenanceRecord` 临时加一列 ⇒ 字段数断言红，还原 ⇒ 绿。
 - **⑥ 边界**：core 的 DTO、行结构与两条守卫测试；`data_version` 的形状 / 登记语义归 `tellurion-data`；历史 run 的机器可读身份查询归 data 的 `DATA-V2-DATASET-IDENTITY-READ`（⏸）。
 - **重开条件**：无（可开工，P2；不改任何 wire 形状与 hash 算法）。
+- **施工闸（2026-12-01 主任指令）**：本条已可开工、无挂起前置，但**暂不施工** —— 须先与 core 仓排期对齐（同期有其它 session 在本仓施工）。排期是唯一等待项，不是技术前置。
 - **改判记录（2026-12-01）**：原方案「加 `dataset_version` 列 + `data_version_status` 第 16 键」作废；状态改为读时派生，`not_configured` 归部署属性（不再逐 run 重复）。原 2026-11-30 的「只打日志」复核结论被 ADR-043 上升为口径，证据与理由见该 ADR §1/§3/§4。原「reopen = orchestration 需要机器可读状态且 QT-63 放行加列」不再适用：若真实消费者出现，落点是 data 的按 hash 身份面，不是本读面。
 
 ### CORE-XREPO-MIGRATION-023-COLDSTART · 空库冷启动并发迁移撞 `pg_type` 唯一键（迁入自 ui 仓 `UI-XREPO-MIGRATION-023-COLDSTART`）[P1] ✅ 2026-11-30（`8e6bdec`）
