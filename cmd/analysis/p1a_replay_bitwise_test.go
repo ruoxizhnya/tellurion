@@ -53,6 +53,7 @@ import (
 	"tellurion/pkg/persistence"
 	"tellurion/pkg/risk"
 	"tellurion/pkg/strategy"
+	"tellurion/pkg/strategy/expression"
 )
 
 const (
@@ -76,6 +77,10 @@ const (
 
 	// 期望的 hash 长度（sha256 十六进制），顺带钉住「不是空串」。
 	p1aReplayHashLen = 64
+
+	// 默认路径用例的票池规模：必须 > MaxOpenPositions(20)，否则平手截断那条
+	// 非确定性路径根本不会被走到，用例就是假绿。
+	p1aReplayTiePoolSize = 30
 )
 
 // p1aReplaySpec 是「一份冻结输入」：票池、区间与 seed（初始资金等其余输入
@@ -85,6 +90,9 @@ type p1aReplaySpec struct {
 	pool       []string
 	start, end string
 	seed       int64
+	// seedUnset 表示「默认路径」：构造引擎时**不写** Seed 字段。
+	// 这条路径曾经在 Seed == 0 时退回 time.Now() 播种，是本次订正的正题。
+	seedUnset bool
 }
 
 // p1aReplayObs 是一次 run 的可断言产物。
@@ -156,6 +164,11 @@ func TestP1A_ReplayBitwiseIdentical(t *testing.T) {
 		// 的判据是「hash 变 且/或 digest 不等」，两条各钉一次。
 		assert.NotEqual(t, runA.runSpecHash, got.runSpecHash,
 			"seed 改了但 run_spec_hash 没变 —— seed 没进 run 身份，两次不同 seed 的 run 会共享同一个身份")
+		// 引擎当前没有随机撮合环节：seed 只进身份，不进数值。把这条口径钉成
+		// 断言而不是注释 —— 将来真引入随机成分时它会立刻红，提醒同步订正台账
+		// 与 SPEC「随机性只来自显式 seed」那一节，而不是让口径悄悄失效。
+		assert.Equal(t, runA.digest, got.digest,
+			"只改 seed 就改变了结果面 —— 引擎已引入随机成分，SPEC 的「seed 仅身份位」口径需要同步订正")
 		p1aReplayExpectDivergence(t, runA, got, "seed 改为 1")
 	})
 
@@ -190,8 +203,70 @@ func TestP1A_ReplayBitwiseIdentical(t *testing.T) {
 	})
 }
 
-// ─── run ──────────────────────────────────────────────────────────────
+// TestP1A_ReplayBitwiseIdentical_DefaultSeed 是「默认路径（不带 seed）」的整链证据。
+//
+// ─── 为什么必须单独补这一条 ────────────────────────────────────────
+// 上面那条基线用例显式配了 seed，而且探测策略只会发 3 只票的信号 —— 它证明的是
+// 「显式 seed + 小票池」下的确定性，**不构成默认路径的可复现性证据**，更不能
+// 免责表达式策略里那条真实的非确定性：
+//
+//	2026-11-30 真栈实测：同一请求（expression_template、lookback=8、312 只票池、
+//	2024-06-03..06-28）连跑两次，成交 114 vs 108、Sharpe -9.73 vs -9.56，
+//	差异从第 1 个交易日就出现 —— 两次都买满 20 只，但名单不同。
+//	根因：pkg/strategy/expression/risk.go 在超过 MaxOpenPositions 时先按 map 遍历
+//	序灌 entries，再按 weight 单键排序（sort.Slice 不稳定）；默认表达式
+//	`cs_rank(close) > 0.8` 让所有通过的票拿到同一个 strength，等权后 weight 完全
+//	相同 ⇒ top-20 的取舍每次不同。seed 与它无关：引擎里没有任何随机撮合环节，
+//	没有任何生产路径消费 RNG()。
+//
+// 因此这条用例刻意走到那条路径上：30 只票对同一条恒真表达式**全部**通过、
+// 等权 sizing，30 > MaxOpenPositions(20) ⇒ 平手截断必被触发。三连跑必须逐位
+// 相同；退回 map 序 / 去掉平手裁决时它立刻变红。
+func TestP1A_ReplayBitwiseIdentical_DefaultSeed(t *testing.T) {
+	t.Parallel()
 
+	strategyName := p1aReplayRegisterTopNTieProbe(t)
+
+	days := p1aReplayTradingDays()
+	pool := make([]string, 0, p1aReplayTiePoolSize)
+	for i := 0; i < p1aReplayTiePoolSize; i++ {
+		pool = append(pool, fmt.Sprintf("6001%02d.SH", i))
+	}
+	spec := p1aReplaySpec{
+		pool:      pool,
+		start:     days[0].Format("2006-01-02"),
+		end:       days[p1aReplayDays-1].Format("2006-01-02"),
+		seedUnset: true,
+	}
+
+	const runs = 3
+	obs := make([]p1aReplayObs, 0, runs)
+	for i := 0; i < runs; i++ {
+		obs = append(obs, p1aReplayRun(t, spec, strategyName))
+	}
+
+	// 空跑不算证据：没有成交就没有「结果」可比。
+	for i, o := range obs {
+		require.Greater(t, o.trades, 0, "第 %d 次 run 没有任何成交 —— 空结果相等是空话", i)
+	}
+	// 默认路径必须落成「固定种子 0」，而不是墙钟播种的副产品。
+	for i, o := range obs {
+		require.EqualValues(t, 0, o.seed, "第 %d 次 run 的 provenance.seed 不是 0 —— 默认路径没有固定种子", i)
+	}
+
+	for i := 1; i < runs; i++ {
+		p1aReplayAssertIdentical(t, obs[0], obs[i], fmt.Sprintf("默认路径第 %d 次重放", i+1))
+		assert.Equal(t, obs[0].trades, obs[i].trades,
+			"默认路径第 %d 次重放的成交笔数不同（%d vs %d）", i+1, obs[0].trades, obs[i].trades)
+	}
+
+	t.Logf("default_seed_replay_evidence runs=%d trades=%d seed=%d "+
+		"run_spec_hash=%s dataset_snapshot_hash=%s result_digest=%s",
+		runs, obs[0].trades, obs[0].seed,
+		obs[0].runSpecHash, obs[0].datasetSnapshotHash, obs[0].digest)
+}
+
+// ─── run ──────────────────────────────────────────────────────────────
 // p1aReplayRun 用**全新**的 provider + engine 跑一次真实回测。
 //
 // 三种「新」都是刻意的：
@@ -213,14 +288,17 @@ func p1aReplayRun(t *testing.T, spec p1aReplaySpec, strategyName string) p1aRepl
 	}
 
 	capture := &p1aReplayProvenanceCapture{}
+	cfg := backtest.Config{
+		InitialCapital: p1aReplayInitialCapital,
+		CommissionRate: fees.DefaultCommissionRate,
+		SlippageRate:   fees.DefaultSlippageRate,
+		RiskFreeRate:   p1aReplayRiskFreeRate,
+	}
+	if !spec.seedUnset {
+		cfg.Seed = spec.seed
+	}
 	eng, err := backtest.NewEngineWithOptions(
-		backtest.Config{
-			InitialCapital: p1aReplayInitialCapital,
-			CommissionRate: fees.DefaultCommissionRate,
-			SlippageRate:   fees.DefaultSlippageRate,
-			RiskFreeRate:   p1aReplayRiskFreeRate,
-			Seed:           spec.seed,
-		},
+		cfg,
 		prov,
 		backtest.WithLogger(zerolog.Nop()),
 		backtest.WithRunProvenanceWriter(capture),
@@ -532,8 +610,42 @@ func p1aReplayRegisterProbe(t *testing.T) string {
 	return name
 }
 
-func (s *p1aReplayProbeStrategy) Name() string { return s.name }
+// p1aReplayRegisterTopNTieProbe 注册一条**真实的**表达式策略实例，专门把
+// 「候选数超过 MaxOpenPositions 且权重相同」这条路径走到。
+//
+// 用生产实现而不是再造一个探针：被证伪的正是 pkg/strategy/expression 里
+// sizing → risk 的那段取舍逻辑，绕开它写个排序正确的探针等于什么都没证。
+func p1aReplayRegisterTopNTieProbe(t *testing.T) string {
+	t.Helper()
 
+	name := fmt.Sprintf("p1a_replay_topn_tie_probe_%d", p1aReplayTieStrategySeq.Add(1))
+	err := strategy.GlobalRegisterFactory(func() strategy.Strategy {
+		s, newErr := expression.NewExpressionStrategy(name, expression.ExpressionStrategyConfig{
+			// 恒真：30 只全部通过，strength 全部 = 1.0 ⇒ 等权后 weight 完全相同。
+			SignalCfg: expression.SignalConfig{Expression: "close > 0", Action: "buy"},
+			SizingCfg: expression.SizingConfig{
+				Method:      expression.SizingEqual,
+				MaxPerStock: 0.10,
+				MaxTotal:    1.0,
+			},
+			RiskCfg: expression.RiskConfig{
+				MaxPositionPct:   0.10,
+				MaxOpenPositions: 20, // < p1aReplayTiePoolSize ⇒ 必然截断
+				MinCashBuffer:    0.05,
+			},
+		})
+		if newErr != nil {
+			panic(fmt.Sprintf("构造表达式策略失败: %v", newErr))
+		}
+		return s
+	})
+	require.NoError(t, err, "注册 top-N 平手探测策略失败")
+	return name
+}
+
+var p1aReplayTieStrategySeq atomic.Int64
+
+func (s *p1aReplayProbeStrategy) Name() string { return s.name }
 func (s *p1aReplayProbeStrategy) Description() string {
 	return "CORE-V2-P1A 重放探针：对未持仓标的发买入信号，用于逐位一致性证据"
 }
