@@ -64,10 +64,14 @@ type MarketImpactModel struct {
 //     与「缺数据」是两件事；
 //   - orderQty < 0 或非有限：`ErrInvalidOrderQty`；
 //   - adv ≤ 0 或非有限：`ErrLiquidityUnknown`（**不返回 0**，这是设计点名的缺陷）；
-//   - Sigma == 0：**文档化的「模型禁用」边界**（未选冲击模型时的零冲击，
-//     与既有 `pkg/backtest/execution` 的约定一致），返回 (0, nil)；
-//     Sigma < 0 / 非有限：`ErrParameterMissing`（非法参数不是「零冲击」）；
-//   - LiquidityFactor：0 值按文档默认 1.0；负数非法。
+//   - Sigma ≤ 0 / 非有限：`ErrParameterMissing`。
+//
+// **Sigma == 0 不是「零冲击」**（2026-12-01 收紧）：Sigma 是校准出来的日波动率，
+// 0 只可能表示「没校准 / 配置没填」，而不是「这只票没有冲击」。把它当零处理会
+// 系统性低估大单成本，且下游无法把「没校准」和「没成本」区分开 —— 与 V-34
+// 「未知流动性不得返回零冲击」是同一个不变量。需要「不用冲击模型」的调用方
+// 应该走 fixed 滑点（`pkg/execution/cost.go` 在模型拒绝时就是这样回退的），
+// 而不是靠把 Sigma 填 0 让模型静默失效。
 func (m *MarketImpactModel) EstimateImpact(orderQty, adv float64) (float64, error) {
 	if math.IsNaN(orderQty) || math.IsInf(orderQty, 0) || orderQty < 0 {
 		return 0, fmt.Errorf("%w: %v", ErrInvalidOrderQty, orderQty)
@@ -75,8 +79,8 @@ func (m *MarketImpactModel) EstimateImpact(orderQty, adv float64) (float64, erro
 	if math.IsNaN(adv) || math.IsInf(adv, 0) || adv <= 0 {
 		return 0, fmt.Errorf("%w: ADV=%v", ErrLiquidityUnknown, adv)
 	}
-	if math.IsNaN(m.Sigma) || math.IsInf(m.Sigma, 0) || m.Sigma < 0 {
-		return 0, fmt.Errorf("%w: Sigma=%v", ErrParameterMissing, m.Sigma)
+	if math.IsNaN(m.Sigma) || math.IsInf(m.Sigma, 0) || m.Sigma <= 0 {
+		return 0, fmt.Errorf("%w: Sigma=%v（0 = 未校准，不是「零冲击」）", ErrParameterMissing, m.Sigma)
 	}
 	lf := m.LiquidityFactor
 	if lf == 0 {
@@ -85,7 +89,7 @@ func (m *MarketImpactModel) EstimateImpact(orderQty, adv float64) (float64, erro
 	if math.IsNaN(lf) || math.IsInf(lf, 0) || lf < 0 {
 		return 0, fmt.Errorf("%w: LiquidityFactor=%v", ErrParameterMissing, lf)
 	}
-	if orderQty == 0 || m.Sigma == 0 {
+	if orderQty == 0 {
 		return 0, nil
 	}
 	return m.Sigma * math.Sqrt(orderQty/adv) * lf, nil

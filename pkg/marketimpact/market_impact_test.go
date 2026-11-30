@@ -50,17 +50,20 @@ func TestMarketImpact_MissingParameterRejected(t *testing.T) {
 	}
 }
 
-// TestMarketImpact_SigmaZeroDisablesModel 钉住文档化边界：Sigma==0 是
-// 「没选冲击模型」的零冲击，与「流动性缺失」是两件事（后者必须报错）。
-// 该边界与既有 pkg/backtest/execution 的约定一致，改动它会破坏回测侧契约。
-func TestMarketImpact_SigmaZeroDisablesModel(t *testing.T) {
+// TestMarketImpact_SigmaZeroIsUncalibrated 钉住收紧后的语义（2026-12-01）：
+// Sigma==0 是「未校准」而不是「零冲击」——必须报 ErrParameterMissing，让下游
+// 走保守回退（fixed haircut），不得静默地把「没校准」当成「没成本」。
+//
+// 旧口径（Sigma=0 ⇒ 冲击 0）已废弃：它把配置缺失伪装成「这笔大单免费」，
+// 与 V-34「未知流动性不得返回零冲击」同源，同样是系统性低估成本。
+func TestMarketImpact_SigmaZeroIsUncalibrated(t *testing.T) {
 	m := MarketImpactModel{Sigma: 0}
 	got, err := m.EstimateImpact(100000, 100000)
-	if err != nil {
-		t.Fatalf("Sigma=0 是显式禁用，不应报错: %v", err)
+	if !errors.Is(err, ErrParameterMissing) {
+		t.Fatalf("Sigma=0 必须报 ErrParameterMissing（未校准），实际 err=%v got=%v", err, got)
 	}
 	if got != 0 {
-		t.Errorf("Sigma=0 冲击应为 0，实际 %v", got)
+		t.Errorf("拒绝时不得返回可用冲击值，实际 %v", got)
 	}
 }
 

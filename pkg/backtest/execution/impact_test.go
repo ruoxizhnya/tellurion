@@ -97,15 +97,25 @@ func TestImpact_ZeroVolumeDegradesToFixed(t *testing.T) {
 	t.Logf("Volume=0 impact 价=%.6f  fixed 价=%.6f（相等）", got.Price, want.Price)
 }
 
-// TestImpact_SigmaZeroNoImpact 文档化边界：Sigma=0 → 冲击为 0（模型禁用，
-// 需显式配置波动率才有效）。
-func TestImpact_SigmaZeroNoImpact(t *testing.T) {
+// TestImpact_SigmaZeroFallsBackToFixed 钉住收紧后的边界（2026-12-01）：
+// Sigma=0 表示「未校准」，模型拒绝（ErrParameterMissing），执行服务必须按
+// 保守语义退到 fixed haircut —— **不是**零冲击。
+//
+// 旧用例（`TestImpact_SigmaZeroNoImpact`）守的是旧口径「没填 Sigma = 模型禁用 =
+// 成交价等于参考价」，它让「没校准」在成交价上不可见（大单白嫖成本）。
+// 现在把这条边界改成「必须仍然收成本，且等于 fixed 口径」，这样拔掉回退分支
+// 或用 0 冲击冒充缺失都会立刻变红。
+func TestImpact_SigmaZeroFallsBackToFixed(t *testing.T) {
 	quote := fixedQuote(100000)
-	s := impactService(t, 0.0) // 未配置波动率
+	s := impactService(t, 0.0) // 未校准
 	order := domain.Order{Symbol: "000001.SZ", Direction: cdom.DirectionLong, OrderType: domain.OrderTypeMarket, Quantity: 100000}
 	tr, err := s.ExecuteOrder(order, quote)
 	require.NoError(t, err)
-	assert.Equal(t, quote.Close, tr.Price, "Sigma=0 冲击为 0，成交价 == 参考价")
+
+	assert.NotEqual(t, quote.Close, tr.Price,
+		"未校准不得退化成零冲击（成交价等于参考价）—— 那是把「没校准」当「没成本」")
+	assert.InDelta(t, quote.Close*(1+fees.FixedSlippageRate), tr.Price, 1e-9,
+		"未校准必须退到 fixed haircut，与「流动性缺失」同一条保守语义")
 }
 
 // TestImpact_LiquidityFactorZeroIsOne 断言 LiquidityFactor 零值按既有约定
