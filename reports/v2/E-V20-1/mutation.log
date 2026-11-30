@@ -1,0 +1,56 @@
+# E-V20-1 破坏验证（变换不变性 / 特征层归一化）
+
+对象：`pkg/feature/normalize.go`
+入口：
+- `go test ./pkg/feature -run TestNormalization`（I-V20.P2）
+- `go test ./pkg/backtest -run TestTransformInvariance`（I-V20.P3）
+
+## 破坏 1：总体标准差 → 样本标准差（`float64(n)` → `float64(n-1)`）
+
+```
+sha256（改坏前）= 281F517BB6FBDFBACE2EFC95C80602CFBED6845859C2AAC04B82AF24F132F1BC
+$ go test ./pkg/feature -run TestNormalization
+--- FAIL: TestNormalization
+    --- FAIL: TestNormalization/截面_z-score：golden_值（总体标准差）
+        Max difference between -1.3416407864998738 and -1.161895003862225 allowed is 1e-15
+    --- FAIL: TestNormalization/截面_z-score：NaN_是缺失，跳过统计且不出现在结果里
+        期望 -1.224744871391589，实得 -1
+FAIL
+exit code : 1
+```
+
+还原后：
+
+```
+sha256（还原后）= 281F517BB6FBDFBACE2EFC95C80602CFBED6845859C2AAC04B82AF24F132F1BC
+逐字节一致（改坏前后同一 SHA256，恢复为原地还原，未做任何格式化）
+$ go test ./pkg/feature -run TestNormalization
+ok  tellurion/pkg/feature
+exit code : 0
+```
+
+## 破坏 2：z = (x-mean)/std → z = (x-mean)/mean（归一化不再仿射不变）
+
+```
+sha256（改坏前）= 281F517BB6FBDFBACE2EFC95C80602CFBED6845859C2AAC04B82AF24F132F1BC
+$ go test ./pkg/backtest -run TestTransformInvariance
+--- FAIL: TestTransformInvariance
+    2026-08-03 600519.SH：z-score 随价格刻度漂移
+    （want 2.5234012566797817 got 2.506913248935301）
+FAIL
+exit code : 1
+```
+
+还原后：
+
+```
+sha256（还原后）= 281F517BB6FBDFBACE2EFC95C80602CFBED6845859C2AAC04B82AF24F132F1BC
+逐字节一致
+$ go test ./pkg/backtest -run TestTransformInvariance
+ok  tellurion/pkg/backtest
+exit code : 0
+```
+
+两处破坏分别对应两个方向：把口径从总体换成样本（数值错但变换仍不变），
+与让归一化依赖刻度（变换不变性失效）。各自都能单独把用例打红，说明判据
+不是「一条断言顺带覆盖」。
