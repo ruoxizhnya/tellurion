@@ -1,0 +1,49 @@
+# E-V09-4 破坏验证日志（批量生成可重放 / 可中断）
+
+依据：设计 §3 的 E-V09-4 行与 §2.2 W2 施工单 ⑭ 收口项。
+判据测试：`TestBatchGeneration`（`go test ./pkg/expression -run TestBatchGeneration -v`）。
+
+## 基线
+
+```
+$ go test ./pkg/expression -run TestBatchGeneration -count=1     → exit 0
+```
+
+证据报告：`reports/v2/E-V09-4/batch-stability.md`（2232 条，31.7 µs/条，
+重放/交错/中断续跑逐条一致）。
+
+## 破坏 1：让 ExpressionHash 携带进程内计数器（重放不再稳定）
+
+文件：`pkg/expression/registry.go`（`ExpressionHash`）
+原始 SHA256：`5C0FFE7E256331A49B1B7B16DAF9CF18AE6C53840A09CB37987BEB37062A5BFD`
+
+改坏点：在 `ExpressionHash` 里加 `hashMutationCounter++` 并把计数器拼进哈希，
+模拟「哈希混入运行期状态」—— 同一条候选第二次编译得到不同指纹。
+
+```
+$ go test ./pkg/expression -run TestBatchGeneration -count=1     → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestBatchGeneration (0.15s)
+    batch_generation_test.go:101: 批次 2232 条，编译耗时 66.986ms（30.0 µs/条）
+    batch_generation_test.go:109: 重放 第 0 条哈希不一致：79e8bffe42e5... != bfc2af139bce...
+FAIL
+```
+
+还原：逐字节回滚 `registry.go`（删除计数器与哈希入参）
+还原后 SHA256：`5C0FFE7E256331A49B1B7B16DAF9CF18AE6C53840A09CB37987BEB37062A5BFD`
+（与原始值逐字节一致）
+
+```
+$ go test ./pkg/expression -run TestBatchGeneration -count=1     → exit 0
+```
+
+## 附：测试断言的可重放/可中断口径
+
+- 全批两次运行逐条哈希一致（可重放）；
+- 奇偶拆批再交错拼接，与整批逐条一致（无跨候选状态泄漏）；
+- 预算中途中断（`LimitError{time}`）→ 从中断点续跑，拼回整批（可中断、可续跑）；
+- 前后半批单条均耗比 < 5×（防平方级膨胀，不锁绝对毫秒）。
