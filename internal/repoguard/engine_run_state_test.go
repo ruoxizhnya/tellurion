@@ -68,14 +68,15 @@ var engineSeedFields = map[string]bool{
 // 想往这里加名字，等于承认「有一个 run 路径会写引擎级状态」——那是本单修的
 // 缺陷本身，要走评审而不是往表里塞一行。
 var engineSeedWriteAllowlist = map[string]bool{
-	"NewEngine":               true, // 构造（含 composite literal 里的初始化）
-	"NewEngineWithOptions":    true,
-	"SetFundamentals":         true, // P2-12 注入门
-	"SetDailyBasicValuations": true, // CORE-STRATEGY-SCREEN-LOCAL-VALUE 注入门
-	"SetListingWindows":       true, // P2-4 注入门
-	"SetIntradaySnapshot":     true, // D6 注入门
-	"LoadOHLCVInMemory":       true, // 测试/离线 bench 的 L1 注入门
-	"LoadFactorCache":         true, // 因子注入门
+	"NewEngine":                 true, // 构造（含 composite literal 里的初始化）
+	"NewEngineWithOptions":      true,
+	"SetFundamentals":           true, // P2-12 注入门
+	"SetDailyBasicValuations":   true, // CORE-STRATEGY-SCREEN-LOCAL-VALUE 注入门
+	"SetListingWindows":         true, // P2-4 注入门
+	"SetIntradaySnapshot":       true, // D6 注入门
+	"LoadOHLCVInMemory":         true, // 测试/离线 bench 的 L1 注入门
+	"LoadFactorCache":           true, // 因子注入门
+	"SetDatasetVersionResolver": true, // CORE-V2-P1A：数据版本取数口注入门（装配期一次，run 内只读）
 }
 
 // engineFieldWhitelist 是 Engine 结构体字段的冻结面（Leg A 的比对基准）。
@@ -93,6 +94,10 @@ var engineFieldWhitelist = []string{
 	// QT-66：规则快照 hash 取数口是装配期只读依赖（run 提交时读一次，
 	// 不写；生命期与 store / router 同型）。
 	"riskRulesProvider",
+	// CORE-V2-P1A（4000ca9）：数据版本取数口同为装配期只读依赖 —— run 提交留痕时
+	// 读一次，只进 dataset 身份与日志，不回写任何 run 状态；置 nil 由
+	// SetDatasetVersionResolver 承担（与 riskRulesProvider 同型）。
+	"datasetVersionResolver",
 	"signalObserver", "signalProvider", "router", "parallelWorkers",
 	// QT-26：WASM 制品映射是装配期只读配置（不是 run 私有可变态）。
 	"wasmArtifacts",
