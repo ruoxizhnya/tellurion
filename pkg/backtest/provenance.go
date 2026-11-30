@@ -389,6 +389,10 @@ func (e *Engine) buildRunProvenance(
 
 		AdjustmentAnchorDigests: digests,
 
+		// seed 是**显式身份位**，缺省 0，不回退到墙钟（2026-11-30 订正，
+		// 见 docs/SPEC.md「随机性只来自显式 seed」）。引擎当前没有随机撮合
+		// 环节，没有任何生产路径消费 Engine.RNG()，所以这一维只进
+		// run_spec_hash / 留痕，不参与数值结果；同一输入换 seed 结果应逐位相同。
 		Seed: e.config.Seed,
 	}
 

@@ -4313,7 +4313,10 @@ components:
           type: integer
           format: int64
           nullable: true
-          description: RNG seed recorded at run start (0 is a real seed).
+          description: >-
+            RNG seed recorded at run start (0 is a real seed). 缺省固定 0，不再
+            回退到墙钟（2026-11-30 订正）。当前引擎没有随机撮合环节，seed 只作
+            身份位（进 run_spec_hash / provenance），不参与数值结果。
         kernel:
           type: string
           description: Effective execution kernel name.

@@ -527,6 +527,29 @@ end 的双向重跑；无后缀存量行行为不变）。
 语义字段；digest 挡得住「同 symbol 序列变化」，跨 symbol 的新增/剔除由
 universe 解析层负责，不在本机制范围。
 
+### 随机性只来自显式 seed（回测 RNG 口径，2026-11-30 订正）
+
+**原则**：随机性必须是**显式输入**，不能来自墙钟。`pkg/backtest/engine.go` 两条
+构造入口（`NewEngine` / `NewEngineWithOptions`）都曾写成「`Seed == 0` 就
+`rand.NewSource(time.Now().UnixNano())`」——同一份冻结输入换个时刻重跑就换一条
+随机流，与「同输入同输出」的承诺正面对撞。现在缺省固定为 seed 0 的确定性流，
+要多样性就显式配 `backtest.seed`。
+
+**今天 seed 不参与数值**：引擎没有任何随机撮合环节，没有任何生产路径消费
+`Engine.RNG()`；`seed` 只进 run 身份（`provenance.seed` / `run_spec_hash`）。
+将来若引入随机成分（成交抖动、bootstrap 抽样等），必须走 `e.RNG()` 并沿用
+显式 seed，不得再引入墙钟。执法测试：`pkg/backtest/engine_seed_test.go`
+（缺省 seed 两次构造随机流逐位相同 = 没有墙钟；换 seed 随机流变 = seed 真接线）。
+
+**结果面确定性的另一半不在 seed 上**：`pkg/strategy/expression` 里凡是
+「遍历 map 后做取舍 / 做浮点累加」的路径都必须先定序 —— `risk.Check` 的
+top-N 截断按 `(weight desc, symbol asc)` 裁决、缩放求和按 symbol 升序累加，
+`sizer.Size` 的求和同口径。2026-11-30 真栈实测的 114 vs 108 笔就出在这里
+（等权 sizing 下 weight 全平手，map 序决定谁进 top-20），与 seed 无关。
+执法测试：`risk_test.go` 的 `TestCheck_TopN_TiedWeights_Deterministic` /
+`TestCheck_CashBuffer_SumOrderStable`，以及整链
+`cmd/analysis/p1a_replay_bitwise_test.go:TestP1A_ReplayBitwiseIdentical_DefaultSeed`。
+
 ### 复权口径（前复权 + 除权不双重计算）
 
 1d 唯一进回测的口径是 **Tushare 前复权**（`ohlcv_daily_qfq`，qfq = raw ×

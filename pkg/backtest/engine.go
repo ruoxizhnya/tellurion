@@ -35,7 +35,7 @@ type Config struct {
 	CommissionRate float64 `mapstructure:"commission_rate"`
 	SlippageRate   float64 `mapstructure:"slippage_rate"`
 	RiskFreeRate   float64 `mapstructure:"risk_free_rate"`
-	Seed           int64   `mapstructure:"seed"` // Random seed for determinism; 0 = use time-based seed
+	Seed           int64   `mapstructure:"seed"` // 显式随机种子；缺省 0 = 固定确定性流（不得回退到墙钟）
 
 	// LiquidityFactor（REV-09）：单笔委托量上限 = 当日成交量 × 本系数。
 	// 零值回落 0.1（与 tracker 的默认一致，保持既有默认行为不变）；
@@ -343,7 +343,7 @@ func NewEngine(v *viper.Viper, provider marketdata.Provider, logger zerolog.Logg
 	// TradingConfig.WithDefaults.
 	config.Trading = config.Trading.WithDefaults()
 
-	// Initialize random seed for deterministic backtests.
+	// Initialize the engine-owned RNG.
 	//
 	// Sprint 6 P0-5 (ODR-013): the previous code called
 	//     rand.New(rand.NewSource(config.Seed))
@@ -352,18 +352,16 @@ func NewEngine(v *viper.Viper, provider marketdata.Provider, logger zerolog.Logg
 	// any code that wanted to replay a backtest bit-for-bit had no way to
 	// fork off a per-backtest RNG and no test could assert determinism.
 	//
-	// Now: the engine always owns a *rand.Rand (rng). When config.Seed is
-	// non-zero, the engine is fully deterministic — any code that goes
-	// through e.RNG() (or a future per-backtest fork) will produce a
-	// reproducible sequence. When config.Seed is 0, we still initialize
-	// rng but with a time-based seed so production runs remain
-	// non-deterministic.
-	var rng *rand.Rand
-	if config.Seed != 0 {
-		rng = rand.New(rand.NewSource(config.Seed))
-	} else {
-		rng = rand.New(rand.NewSource(time.Now().UnixNano()))
-	}
+	// P1A 之后（2026-11-30 修订）：**随机性必须是显式输入，不能来自墙钟**。
+	// 旧实现在 Seed == 0 时用 time.Now().UnixNano() 播种——同一个请求换个
+	// 时刻重跑就会换一条随机流，与「同输入同输出」的可复现承诺正面对撞。
+	// 现在 Seed 缺省固定为 0（确定性流），需要多样性就显式配 seed。
+	//
+	// 现状登记：引擎当前**没有**随机撮合环节，没有任何生产路径消费 RNG()，
+	// 因此 seed 只参与 run 身份（provenance.seed / run_spec_hash），不参与
+	// 数值。将来若有随机成分（成交抖动、bootstrap 抽样等），必须走
+	// e.RNG() 并沿用这里的显式 seed，不得再引入墙钟。
+	rng := rand.New(rand.NewSource(config.Seed))
 
 	// Initialize default execution service
 	execConfig := domain.ExecutionConfig{
@@ -437,12 +435,9 @@ func NewEngineWithOptions(cfg Config, provider marketdata.Provider, opts ...Engi
 	cfg.Trading = cfg.Trading.WithDefaults()
 
 	// Initialize random seed (mirrors NewEngine; P0-5).
-	var rng *rand.Rand
-	if cfg.Seed != 0 {
-		rng = rand.New(rand.NewSource(cfg.Seed))
-	} else {
-		rng = rand.New(rand.NewSource(time.Now().UnixNano()))
-	}
+	// 随机性只来自显式配置：缺省 0 即确定性流，绝不回退到墙钟
+	// （2026-11-30 修订，见 NewEngine 的同类注释）。
+	rng := rand.New(rand.NewSource(cfg.Seed))
 
 	componentLogger := zerolog.New(nil).With().Str("component", "backtest_engine").Logger()
 
