@@ -1,0 +1,11 @@
+image: timescale/timescaledb:2.17.2-pg16
+timescale/timescaledb@sha256:4e459e217f00cbb09920c34d245501e63427e6767a495de57ce76823ff280f12
+timescaledb-version: 2.17.2
+recorded: 2026-12-01
+# 第 1 行 = docker-compose.yml 的 image（必须与它逐字节相同）；
+# 第 2 行 = docker inspect --format '{{index .RepoDigests 0}}' <镜像> 的原样输出，
+#          ⚠️ 本机 Docker 29.9.3 的 `docker inspect <容器>` **已不再暴露 RepoDigests**
+#          （字段只存在于镜像），故取 <容器>.Image（镜像 ID）再读该镜像的 RepoDigests[0]；
+#          tools/verify-timescale.sh 与它**逐字节**比对，不一致即失败；
+# 第 3 行 = 容器内 select extversion from pg_extension where extname='timescaledb' 的实测值。
+# 换镜像 = 三行一起改并重记日期；不许出现 latest / 浮动 tag（证据要可复现）。

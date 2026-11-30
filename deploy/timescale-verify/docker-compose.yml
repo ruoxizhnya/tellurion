@@ -1,0 +1,48 @@
+# W1-02 · TimescaleDB 钉版本**验证容器**（不是生产拓扑）
+#
+# 唯一用途：给 `E-V04-3`（宽表 boot）/ `E-V44-1` 的 `[Q]` 证据提供一台**真** TimescaleDB，
+# 让 `pg_extension` / `hypertables` / `EXPLAIN`（含 chunk exclusion）能在本机真跑。
+# 宿主原生 PG16（Windows 服务 postgresql-x64-16，:5432）**没有** TimescaleDB，也不给它装。
+#
+# 三条硬边界（README.md 同文复述）：① 本地验证用、不是生产拓扑；② 只供 V2 证据采集；
+# ③ 宿主原生 PG16 不改。
+#
+# ── 隔离口径（每一条都是故意的，不要"顺手统一"）────────────────────────
+#   project   : tellurion-timescale（独立 project，独立 default 网络）
+#   容器      : tellurion-timescale-verify
+#   端口      : 只映射 127.0.0.1:15433 —— 15432 归 tellurion-next-pg-1，
+#               55432 归 tellurion-realauth-pg-1，5432 归宿主原生 PG16
+#   卷        : tellurion-timescale_verify-pgdata（不碰 tellurion-next_* / tellurion-realauth_*）
+#   网络      : tellurion-timescale_default（**不接** tellurion-next_default）
+#
+# 镜像 tag 钉死在 2.17.2-pg16，digest 记在 pin.txt；升级镜像 = 换 tag + 重记 digest，
+# 不得出现 `latest` 或浮动 tag（证据可复现性依赖这条）。
+name: tellurion-timescale
+
+services:
+  timescale:
+    image: timescale/timescaledb:2.17.2-pg16
+    container_name: tellurion-timescale-verify
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    ports:
+      - "127.0.0.1:15433:5432"
+    volumes:
+      - timescale-verify-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  timescale-verify-pgdata:
+    # 显式写全名：卷名必须以 tellurion-timescale_ 开头，且**不含** tellurion-next。
+    name: tellurion-timescale_verify-pgdata
+
+networks:
+  default:
+    name: tellurion-timescale_default
