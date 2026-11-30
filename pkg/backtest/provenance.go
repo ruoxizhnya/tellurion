@@ -226,7 +226,7 @@ func (e *Engine) recordRunProvenance(
 	// as_of 取当前时刻：core 消费的是 data 现有全部历史，as_of 只用于
 	// visible_at 过滤；data 侧的版本号本身**不由时钟派生**（同批数据两次
 	// resolve 同值），所以「此刻可见」不会让身份随时间漂移。
-	dataVersion, dataVersionStatus, err := e.resolveDataVersionForRun(ctx, DatasetVersionRequest{
+	datasetIdentity, dataVersionStatus, err := e.resolveDatasetIdentityForRun(ctx, DatasetVersionRequest{
 		Symbols:    runUniverse,
 		Start:      state.Params.StartDate,
 		End:        state.Params.EndDate,
@@ -244,7 +244,18 @@ func (e *Engine) recordRunProvenance(
 		return err
 	}
 
-	rec, err := e.buildRunProvenance(state, tradingDays, runUniverse, adj, riskRules.Hash, dataVersion, identityPtr)
+	// CORE-V2-P1A-DATASET-HASH-PARITY：日历指纹必须与 data 回显值一致，
+	// 口径取 data 回显的裸口径。两者都失败/缺失时按各自注释降级，绝不改写
+	// 另一侧的值来"凑"一个相等。
+	if err := e.verifyDatasetCalendarParity(tradingDays, datasetIdentity.CalendarHash); err != nil {
+		logger.Error().Err(err).Str("dataset_calendar_hash", datasetIdentity.CalendarHash).
+			Msg("calendar parity check failed — refusing to run with an identity that cannot match the data side")
+		return err
+	}
+	adjustmentBasis := e.datasetAdjustmentBasis(adj, datasetIdentity.AdjustmentBasis)
+
+	rec, err := e.buildRunProvenance(state, tradingDays, runUniverse, adj,
+		riskRules.Hash, datasetIdentity.DataVersion, adjustmentBasis, identityPtr)
 	if err != nil {
 		return err
 	}
@@ -258,8 +269,9 @@ func (e *Engine) recordRunProvenance(
 		Str("version_hash", rec.VersionHash).
 		Str("risk_rules_hash", rec.RiskRulesHash).
 		Str("risk_rules_status", riskRules.Status).
-		Str("data_version", dataVersion).
+		Str("data_version", datasetIdentity.DataVersion).
 		Str("data_version_status", dataVersionStatus).
+		Str("adjustment_basis", adjustmentBasis).
 		Str("kernel", rec.Kernel).
 		Msg("Run provenance recorded")
 	return nil
@@ -275,6 +287,7 @@ func (e *Engine) buildRunProvenance(
 	adj *adjustmentRun,
 	riskRulesHash string,
 	dataVersion string,
+	adjustmentBasis string,
 	identity *StrategyAssetIdentity,
 ) (*persistence.RunProvenanceRecord, error) {
 	params := state.Params
@@ -293,13 +306,10 @@ func (e *Engine) buildRunProvenance(
 		return nil, fmt.Errorf("run provenance: params_hash: %w", err)
 	}
 
+	// 口径由调用方决定（recordRunProvenance 取 data 回显值）：这里不再自己
+	// 拼 `qfq+…`，否则 core 与 data 会各用一套口径，dataset 身份永远对不上
+	// （CORE-V2-P1A-DATASET-HASH-PARITY）。锚点摘要仍进 RunSpecInput。
 	digests := adj.anchorDigests()
-	adjustmentBasis := adjustmentBasisUnpinned
-	if adj != nil && adj.enabled {
-		// 口径名 + 锚点集合摘要都进 dataset 身份：同一区间换一组冻结基准，
-		// 价格刻度就换了，dataset_snapshot_hash 必须跟着变。
-		adjustmentBasis = adjustmentBasisPinned + ";anchors=" + contracts.AdjustmentAnchorDigestsHash(digests)
-	}
 
 	datasetHash := contracts.DatasetSnapshotInput{
 		// QT-23：票池身份用 **RunUniverse**（排序去重后的稳定超集），不是

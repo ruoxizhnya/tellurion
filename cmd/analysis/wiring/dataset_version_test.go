@@ -33,19 +33,28 @@ func datasetVersionRequest() backtest.DatasetVersionRequest {
 }
 
 func TestDatasetVersionResolver_ParsesDataVersion(t *testing.T) {
-	const version = "1d:2025-12-31+n=9780#c=3f9a1c0d7b2e4a68"
+	const (
+		version   = "1d:2025-12-31+n=9780#c=3f9a1c0d7b2e4a68"
+		basis     = "qfq"
+		calHashed = "0f2a6c1e9b7d"
+	)
 	var gotQuery string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotQuery = r.URL.RawQuery
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"dataset_hash":"abc","metadata":{"data_version":"` + version + `"}}`))
+		_, _ = w.Write([]byte(`{"dataset_hash":"abc","metadata":{"data_version":"` + version +
+			`","adjustment_basis":"` + basis + `","calendar_hash":"` + calHashed + `"}}`))
 	}))
 	defer ts.Close()
 
 	resolver := NewDatasetVersionResolver(ts.URL, "", zerolog.Nop())
-	got, err := resolver.ResolveDataVersion(context.Background(), datasetVersionRequest())
+	got, err := resolver.ResolveDatasetIdentity(context.Background(), datasetVersionRequest())
 	require.NoError(t, err)
-	assert.Equal(t, version, got)
+	assert.Equal(t, version, got.DataVersion)
+	// 两个分量必须原样取回显值：core 不另起命名、不重算
+	// （CORE-V2-P1A-DATASET-HASH-PARITY）。
+	assert.Equal(t, basis, got.AdjustmentBasis)
+	assert.Equal(t, calHashed, got.CalendarHash)
 
 	q, err := url.ParseQuery(gotQuery)
 	require.NoError(t, err)
@@ -68,9 +77,9 @@ func TestDatasetVersionResolver_BlankVersionIsNotAnError(t *testing.T) {
 		}))
 
 		got, err := NewDatasetVersionResolver(ts.URL, "", zerolog.Nop()).
-			ResolveDataVersion(context.Background(), datasetVersionRequest())
+			ResolveDatasetIdentity(context.Background(), datasetVersionRequest())
 		require.NoError(t, err, "缺版本不是取数错误：引擎侧记 unregistered")
-		assert.Empty(t, got, "不编造版本号（body=%s）", body)
+		assert.Empty(t, got.DataVersion, "不编造版本号（body=%s）", body)
 		ts.Close()
 	}
 }
@@ -84,7 +93,7 @@ func TestDatasetVersionResolver_Errors(t *testing.T) {
 				w.WriteHeader(status)
 			}))
 			_, err := NewDatasetVersionResolver(ts.URL, "", zerolog.Nop()).
-				ResolveDataVersion(context.Background(), datasetVersionRequest())
+				ResolveDatasetIdentity(context.Background(), datasetVersionRequest())
 			require.Error(t, err, "status=%d 必须报错", status)
 			ts.Close()
 		}
@@ -97,7 +106,7 @@ func TestDatasetVersionResolver_Errors(t *testing.T) {
 		defer ts.Close()
 
 		_, err := NewDatasetVersionResolver(ts.URL, "", zerolog.Nop()).
-			ResolveDataVersion(context.Background(), datasetVersionRequest())
+			ResolveDatasetIdentity(context.Background(), datasetVersionRequest())
 		require.Error(t, err, "解不出响应 = 取不到版本，不能当空版本悄悄放过")
 	})
 }
@@ -113,15 +122,15 @@ func TestDatasetVersionResolver_SendsToken(t *testing.T) {
 	defer ts.Close()
 
 	got, err := NewDatasetVersionResolver(ts.URL, "svc-token", zerolog.Nop()).
-		ResolveDataVersion(context.Background(), datasetVersionRequest())
+		ResolveDatasetIdentity(context.Background(), datasetVersionRequest())
 	require.NoError(t, err)
-	assert.Equal(t, "1d:x+n=1#c=aa", got)
+	assert.Equal(t, "1d:x+n=1#c=aa", got.DataVersion)
 	assert.Equal(t, "Bearer svc-token", gotAuth, "resolve 必须与其它 data 调用同源带 Bearer")
 
 	// 空 token 不得发 Authorization（与行情取数同一口径：空串 = 本部署没配）。
 	gotAuth = ""
 	_, err = NewDatasetVersionResolver(ts.URL, "", zerolog.Nop()).
-		ResolveDataVersion(context.Background(), datasetVersionRequest())
+		ResolveDatasetIdentity(context.Background(), datasetVersionRequest())
 	require.NoError(t, err)
 	assert.Empty(t, gotAuth, "空 token 不得发送 Authorization 头")
 }
@@ -133,11 +142,11 @@ func TestDatasetVersionResolver_UnauthorizedIsLoud(t *testing.T) {
 		}))
 
 		got, err := NewDatasetVersionResolver(ts.URL, "svc-token", zerolog.Nop()).
-			ResolveDataVersion(context.Background(), datasetVersionRequest())
+			ResolveDatasetIdentity(context.Background(), datasetVersionRequest())
 		require.Error(t, err, "status=%d 必须返回可识别错误，而不是空版本", status)
 		assert.ErrorIs(t, err, backtest.ErrDatasetVersionUnavailable,
 			"status=%d 的错误必须可被引擎判定为「取数口不可用」", status)
-		assert.Empty(t, got)
+		assert.Empty(t, got.DataVersion)
 		ts.Close()
 	}
 }

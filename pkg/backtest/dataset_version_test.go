@@ -32,17 +32,17 @@ import (
 
 // datasetVersionStub 是 DatasetVersionResolver 的测试替身：记录请求、回放结果。
 type datasetVersionStub struct {
-	version string
-	err     error
-	reqs    []DatasetVersionRequest
+	identity DatasetIdentity
+	err      error
+	reqs     []DatasetVersionRequest
 }
 
-func (s *datasetVersionStub) ResolveDataVersion(_ context.Context, req DatasetVersionRequest) (string, error) {
+func (s *datasetVersionStub) ResolveDatasetIdentity(_ context.Context, req DatasetVersionRequest) (DatasetIdentity, error) {
 	s.reqs = append(s.reqs, req)
 	if s.err != nil {
-		return "", s.err
+		return DatasetIdentity{}, s.err
 	}
-	return s.version, nil
+	return s.identity, nil
 }
 
 // datasetIdentityFixture 造一份合成 state + 交易日轴（不起真实回测）：
@@ -97,7 +97,7 @@ func TestDatasetIdentity_DataVersion(t *testing.T) {
 	const version = "1d:2025-12-31+n=9780#c=3f9a1c0d7b2e4a68"
 
 	t.Run("解析到的版本进 dataset 身份", func(t *testing.T) {
-		stub := &datasetVersionStub{version: version}
+		stub := &datasetVersionStub{identity: DatasetIdentity{DataVersion: version}}
 		capture := &provenanceCapture{}
 		eng, state, days, pool := datasetIdentityFixture(t,
 			WithRunProvenanceWriter(capture),
@@ -125,16 +125,16 @@ func TestDatasetIdentity_DataVersion(t *testing.T) {
 	})
 
 	t.Run("空白版本不编造", func(t *testing.T) {
-		stub := &datasetVersionStub{version: "   "}
+		stub := &datasetVersionStub{identity: DatasetIdentity{DataVersion: "   "}}
 		capture := &provenanceCapture{}
 		eng, state, days, pool := datasetIdentityFixture(t,
 			WithRunProvenanceWriter(capture),
 			WithDatasetVersionResolver(stub),
 		)
 
-		got, status, err := eng.resolveDataVersionForRun(context.Background(), DatasetVersionRequest{})
+		id, status, err := eng.resolveDatasetIdentityForRun(context.Background(), DatasetVersionRequest{})
 		require.NoError(t, err, "200 + 空版本是可降级的合法状态")
-		assert.Empty(t, got)
+		assert.Empty(t, id.DataVersion)
 		assert.Equal(t, datasetVersionStatusUnregistered, status)
 
 		require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop()),
@@ -154,10 +154,10 @@ func TestDatasetIdentity_DataVersion(t *testing.T) {
 			WithDatasetVersionResolver(stub),
 		)
 
-		got, status, err := eng.resolveDataVersionForRun(context.Background(), DatasetVersionRequest{})
+		id, status, err := eng.resolveDatasetIdentityForRun(context.Background(), DatasetVersionRequest{})
 		require.Error(t, err, "鉴权/网络失败必须响，不能压成 unregistered")
 		assert.ErrorIs(t, err, ErrDatasetVersionUnavailable)
-		assert.Empty(t, got)
+		assert.Empty(t, id.DataVersion)
 		assert.NotEqual(t, datasetVersionStatusUnregistered, status, "失败不是「未登记」这种合法状态")
 
 		err = eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop())
@@ -171,9 +171,9 @@ func TestDatasetIdentity_DataVersion(t *testing.T) {
 		eng, state, days, pool := datasetIdentityFixture(t, WithRunProvenanceWriter(capture))
 		require.False(t, eng.HasDatasetVersionResolver())
 
-		got, status, err := eng.resolveDataVersionForRun(context.Background(), DatasetVersionRequest{})
+		id, status, err := eng.resolveDatasetIdentityForRun(context.Background(), DatasetVersionRequest{})
 		require.NoError(t, err)
-		assert.Empty(t, got)
+		assert.Empty(t, id.DataVersion)
 		assert.Equal(t, datasetVersionStatusNotConfigured, status)
 
 		require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop()))
@@ -196,7 +196,7 @@ func TestDatasetIdentity_AuthFailureIsNotUnregistered(t *testing.T) {
 		WithDatasetVersionResolver(stub),
 	)
 
-	_, status, err := eng.resolveDataVersionForRun(context.Background(), DatasetVersionRequest{})
+	_, status, err := eng.resolveDatasetIdentityForRun(context.Background(), DatasetVersionRequest{})
 	require.ErrorIs(t, err, ErrDatasetVersionUnavailable)
 	assert.NotEqual(t, datasetVersionStatusUnregistered, status, "401 不是「data 没登记版本」")
 	assert.NotEqual(t, datasetVersionStatusNotConfigured, status, "也不是「本部署没接线」")

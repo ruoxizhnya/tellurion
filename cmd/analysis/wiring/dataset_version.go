@@ -69,20 +69,26 @@ func (r *httpDatasetVersionResolver) requestHeaders() map[string]string {
 	return map[string]string{"Authorization": "Bearer " + r.token}
 }
 
-// datasetResolveResponse 只解本次需要的两段：版本号与数据集 hash（后者只进
-// 日志，用来把「core 记的身份」和「data 算的身份」并排看一眼）。
+// datasetResolveResponse 只解本次需要的几段：版本号、复权口径、日历指纹，
+// 以及数据集 hash（后者只进日志，用来把两侧身份并排看一眼）。
+//
+// 字段名以 data 侧 resolve 响应实际形状为准（`metadata.adjustment_basis` /
+// `metadata.calendar_hash`），core 不另起命名、也不重新定义语义
+// （CORE-V2-P1A-DATASET-HASH-PARITY）。
 type datasetResolveResponse struct {
 	DatasetHash string `json:"dataset_hash"`
 	Metadata    struct {
-		DataVersion string `json:"data_version"`
+		DataVersion     string `json:"data_version"`
+		AdjustmentBasis string `json:"adjustment_basis"`
+		CalendarHash    string `json:"calendar_hash"`
 	} `json:"metadata"`
 }
 
-// ResolveDataVersion 实现 backtest.DatasetVersionResolver。
+// ResolveDatasetIdentity 实现 backtest.DatasetVersionResolver。
 //
 // 时间参数按 data 侧口径（RFC3339）编码：`from` / `to` / `as_of` 缺一个、
 // 或格式不对，data 会直接 400 —— 所以这里不自作主张补零值。
-func (r *httpDatasetVersionResolver) ResolveDataVersion(ctx context.Context, req backtest.DatasetVersionRequest) (string, error) {
+func (r *httpDatasetVersionResolver) ResolveDatasetIdentity(ctx context.Context, req backtest.DatasetVersionRequest) (backtest.DatasetIdentity, error) {
 	q := url.Values{}
 	if len(req.Symbols) > 0 {
 		q.Set("symbols", strings.Join(req.Symbols, ","))
@@ -107,31 +113,39 @@ func (r *httpDatasetVersionResolver) ResolveDataVersion(ctx context.Context, req
 		// CORE-V2-P1A-RESOLVE-AUTH：任何取数失败（401/403 由 httpclient 折成
 		// 错误、网络不可达等）都必须是「取数口不可用」，由引擎让 run 失败；
 		// 不能返回 nil-error 空版本 —— 那会被记成「data 没登记版本」。
-		return "", fmt.Errorf("%w: GET %s: %v", backtest.ErrDatasetVersionUnavailable, path, err)
+		return backtest.DatasetIdentity{}, fmt.Errorf("%w: GET %s: %v", backtest.ErrDatasetVersionUnavailable, path, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%w: GET %s: status %d",
+		return backtest.DatasetIdentity{}, fmt.Errorf("%w: GET %s: status %d",
 			backtest.ErrDatasetVersionUnavailable, path, resp.StatusCode)
 	}
 
 	var out datasetResolveResponse
 	if err := json.Unmarshal(resp.Body, &out); err != nil {
-		return "", fmt.Errorf("%w: GET %s: decode response: %v", backtest.ErrDatasetVersionUnavailable, path, err)
+		return backtest.DatasetIdentity{}, fmt.Errorf("%w: GET %s: decode response: %v", backtest.ErrDatasetVersionUnavailable, path, err)
 	}
 
-	version := strings.TrimSpace(out.Metadata.DataVersion)
-	if version == "" {
+	// 原样取回显值（只 trim 空白）：三个分量分别是本次身份的一部分，core 不
+	// 重新算 —— 同一份数据包在两侧必须只有一个来源（PARITY 单的核心判据）。
+	id := backtest.DatasetIdentity{
+		DataVersion:     strings.TrimSpace(out.Metadata.DataVersion),
+		AdjustmentBasis: strings.TrimSpace(out.Metadata.AdjustmentBasis),
+		CalendarHash:    strings.TrimSpace(out.Metadata.CalendarHash),
+	}
+	if id.DataVersion == "" {
 		// 不编造：空串交给引擎映射成 unregistered。
 		r.logger.Warn().
 			Str("dataset_hash", out.DatasetHash).
 			Str("frequency", req.Frequency).
 			Msg("data service returned no metadata.data_version — provenance will record an unregistered version")
-		return "", nil
+		return id, nil
 	}
 
 	r.logger.Debug().
 		Str("dataset_hash", out.DatasetHash).
-		Str("data_version", version).
-		Msg("data version resolved")
-	return version, nil
+		Str("data_version", id.DataVersion).
+		Str("adjustment_basis", id.AdjustmentBasis).
+		Str("calendar_hash", id.CalendarHash).
+		Msg("dataset identity resolved")
+	return id, nil
 }
