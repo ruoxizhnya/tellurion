@@ -75,6 +75,9 @@ func buildRouter(authSvc *auth.Service, v *viper.Viper, logger zerolog.Logger) *
 	// 必须在 registerRoutes 之前挂：gin 在**注册路由时**就把当时的 handler
 	// 链快照进路由节点，注册之后再 Use 不会生效。
 	router.Use(authz.Middleware(authSvc, analysisRoutePolicy))
+	// I-V02.P1（core 侧）：分析面的能力闸，挂在角色闸之后（它读已认证身份）。
+	// 违规不是「打日志」——直接 403 中断，并写能力审计。
+	router.Use(capabilityMiddleware(logCapabilityAudit(logger)))
 	return router
 }
 

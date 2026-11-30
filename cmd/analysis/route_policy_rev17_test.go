@@ -373,7 +373,10 @@ func TestRoutePolicy_ProductionRouterMountsPolicy(t *testing.T) {
 	base := bootstrap.BuildRouter(svc, v, logger)
 	withPolicy := buildRouter(svc, v, logger)
 
-	assert.Equal(t, len(base.Handlers)+1, len(withPolicy.Handlers),
-		"buildRouter 必须比 bootstrap.BuildRouter 多挂一个 authz.Middleware；"+
-			"少了它，viewer 就能起批量回测、改策略、触发同步")
+	// 两个全局 handler：authz.Middleware（REV-17 端点 × 角色）+
+	// capabilityMiddleware（I-V02.P1 分析面能力闸）。少任何一个，对应的
+	// 那条闸在线上就根本不存在；多出来一个则说明有人在本函数外偷偷挂链。
+	assert.Equal(t, len(base.Handlers)+2, len(withPolicy.Handlers),
+		"buildRouter 必须比 bootstrap.BuildRouter 恰好多挂两个全局 handler："+
+			"authz.Middleware（端点 × 角色）与 capabilityMiddleware（分析面能力闸）")
 }
