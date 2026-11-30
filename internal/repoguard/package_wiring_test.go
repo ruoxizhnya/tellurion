@@ -126,12 +126,11 @@ var unwiredPackages = map[string]string{
 	// 生产消费者（事件内核 / 引擎按键取值 / 归一化）分别在 W1/W2 接线；
 	// 到那时这两条条目会因「已有人 import」被本护栏自己报成陈旧并删除。
 	// pkg/decision 不在此列：它已有生产导入者（pkg/storage 的决策账本适配器）。
-	"tellurion/pkg/state":   "V2.0 W0 能力先写、W1/W2 接线（V-10 状态机 / V-23 InfoSet）",
-	"tellurion/pkg/feature": "V2.0 W0 能力先写、W1/W2 接线（V-19 FeatureMap；消费者在 V-20 归一化与引擎按键取值）",
-	// 2026-12-01（V2.0 W3）：权威执行账本（I-V17.P1~P3/P5）先落地模型、审计与
-	// 分解，生产消费者 = pkg/trading 的 paper 成交流写入（I-V17.P6）与 V-37 的
-	// TCA（analytics 仓消费）。P6 接线后本条目会被本护栏自己报成陈旧并删除。
-	"tellurion/pkg/ledger": "V2.0 W3 能力先写、P6 接线（I-V17.P6 paper 成交写账本；TCA 消费者在 analytics）",
+	"tellurion/pkg/state": "V2.0 W0 能力先写、W1/W2 接线（V-10 状态机 / V-23 InfoSet）",
+	// pkg/feature 已于 V2.0 W2（V-20.P1）接线：消费者 = pkg/backtest 的因子派生
+	// 与 pkg/expression 的 cs_zscore 算子，故按本护栏的规矩删掉白名单条目。
+	// pkg/ledger 已于 V2.0 W3（I-V17.P6）接线：消费者 = pkg/trading 的 paper 成交
+	// 写账本，故按同一条规矩删掉白名单条目（2026-12-01）。
 }
 
 // retiredPackages maps an import path that was deliberately deleted to the
