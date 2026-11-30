@@ -147,7 +147,11 @@ func TestPipeline_EndToEnd_MineTestUse(t *testing.T) {
 		return err
 	})
 	advance(func() error {
-		_, err := p.book.Approve(cdom.FactorMomentum, rec.VersionHash, "unit-test-approver", "审批通过", nil, rec.At)
+		candDef, err := rec.Candidate.Definition()
+		if err != nil {
+			return err
+		}
+		_, err = p.book.Approve(cdom.FactorMomentum, rec.VersionHash, "unit-test-approver", "审批通过", testEvidence(candDef), nil, rec.At)
 		return err
 	})
 	def, hash, ok := p.Effective(cdom.FactorMomentum)

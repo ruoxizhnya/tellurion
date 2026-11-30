@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -151,6 +153,13 @@ type FactorRegistration struct {
 	ExceptionExpiresAt *time.Time `json:"exception_expires_at,omitempty"`
 	ExceptionReason    string     `json:"exception_reason,omitempty"`
 
+	// Evidence 是 approved 迁移必须携带的证据包（ADR-045 D5）。
+	//
+	// 账本只存**引用与哈希**，报告正文落 orchestration 的证据坐标（core 不
+	// 搬存量报告）；定义/表达式 hash 必须等于本登记的版本哈希——证据包只能
+	// 证明「这一版」，拿旧版的报告给新版背书在批准入口就被拒。
+	Evidence *FactorPromotionEvidence `json:"promotion_evidence,omitempty"`
+
 	Status       RegistrationStatus `json:"status"`
 	RegisteredAt time.Time          `json:"registered_at"`
 
@@ -197,6 +206,21 @@ func (r FactorRegistration) Validate() error {
 		}
 	}
 
+	// 证据包（ADR-045 D5）：approved 必须带证据；历史 production 行
+	// （映射自旧 active）允许缺——那是升级前的既成事实，不伪造证据。
+	if r.Status == RegistrationApproved && r.Evidence == nil {
+		return fmt.Errorf("registration %q: approved without promotion evidence（证据缺失不得折算为通过）", r.Definition.Name)
+	}
+	if r.Evidence != nil {
+		if err := r.Evidence.Validate(); err != nil {
+			return fmt.Errorf("registration %q: %w", r.Definition.Name, err)
+		}
+		if r.Evidence.DefinitionHash != r.VersionHash {
+			return fmt.Errorf("registration %q: promotion evidence was produced for definition %s, not this version %s",
+				r.Definition.Name, r.Evidence.DefinitionHash, r.VersionHash)
+		}
+	}
+
 	// 生效日（四样之四）：Definition.Validate 已校验格式与非空
 	// （"effective_from must be YYYY-MM-DD"），此处不再重复解析。
 
@@ -213,6 +237,61 @@ func (r FactorRegistration) Validate() error {
 		return fmt.Errorf("registration %q: rollback trail present on status %q (rollback is a ledger operation, not a text field)", r.Definition.Name, r.Status)
 	}
 	return nil
+}
+
+// FactorPromotionEvidence 是因子转正的证据包（ADR-045 D5）。
+//
+// 六项齐全才叫「有证据」：精验报告、5+1 验证、样本外指标、数据快照身份、
+// 定义/表达式 hash、审批人（审批人记在 ApprovalRoles 上，不重复）。前四项
+// 都是**坐标**（orchestration 证据引用），core 只持有引用——报告正文不进
+// 账本，账本只回答「凭哪份证据、哪一版、在哪个快照上」。
+type FactorPromotionEvidence struct {
+	// RefinementReportRef 是精验报告的证据坐标（orchestration）。
+	RefinementReportRef string `json:"refinement_report_ref"`
+	// FivePlusOneRef 是 5+1 验证结果的证据坐标。
+	FivePlusOneRef string `json:"five_plus_one_ref"`
+	// OOSReportRef 是样本外指标的证据坐标。
+	OOSReportRef string `json:"oos_report_ref"`
+	// SnapshotHash 是数据快照身份（dataset_snapshot_hash）。
+	SnapshotHash string `json:"snapshot_hash"`
+	// DefinitionHash 是定义/表达式 hash，必须等于登记的版本哈希。
+	DefinitionHash string `json:"definition_hash"`
+}
+
+// Validate 校验证据包六项齐全（fail-closed）：任何一项缺失都不得折算为通过。
+func (e FactorPromotionEvidence) Validate() error {
+	for name, value := range map[string]string{
+		"refinement_report_ref": e.RefinementReportRef,
+		"five_plus_one_ref":     e.FivePlusOneRef,
+		"oos_report_ref":        e.OOSReportRef,
+		"snapshot_hash":         e.SnapshotHash,
+		"definition_hash":       e.DefinitionHash,
+	} {
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf("promotion evidence: %s missing（缺任一项都不得 approved）", name)
+		}
+	}
+	if len(e.DefinitionHash) != 64 {
+		return fmt.Errorf("promotion evidence: definition_hash must be a 64-char sha-256 hex, got %d chars", len(e.DefinitionHash))
+	}
+	return nil
+}
+
+// Hash 返回证据包的引用指纹（由引用内容派生，不接受调用方自报）。
+//
+// 账本存这个哈希就够回答「批准的到底是哪一份证据」；正文改动会改哈希，
+// 事后核对只要重算一次。
+func (e FactorPromotionEvidence) Hash() string {
+	canonical := strings.Join([]string{
+		"factor-promotion-evidence",
+		e.RefinementReportRef,
+		e.FivePlusOneRef,
+		e.OOSReportRef,
+		e.SnapshotHash,
+		e.DefinitionHash,
+	}, "\x00")
+	sum := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(sum[:])
 }
 
 // roleConflict 返回第一处「同一个人占两个治理角色」的描述；无冲突返回空串。

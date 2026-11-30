@@ -73,6 +73,23 @@ var FactorGovernanceRolesSchemaDDL = []string{
 	END $$`,
 }
 
+// FactorPromotionEvidenceSchemaDDL 是 Migration 071：转正证据包（I-V13.P2 /
+// ADR-045 D5）。
+//
+// 账本只存引用与哈希（JSONB 一列），报告正文落 orchestration 证据坐标。
+// DB 兜底：status='approved' 必须有证据包——「证据缺失也批了」这类行连
+// 直接 INSERT 都进不来。历史 production 行（映射自旧 active）不在此列：
+// 那是升级前的既成事实，不回填伪造证据。
+var FactorPromotionEvidenceSchemaDDL = []string{
+	`DO $$
+	BEGIN
+		ALTER TABLE factor_registrations ADD COLUMN IF NOT EXISTS promotion_evidence JSONB;
+		ALTER TABLE factor_registrations DROP CONSTRAINT IF EXISTS factor_registrations_approved_evidence;
+		ALTER TABLE factor_registrations ADD CONSTRAINT factor_registrations_approved_evidence
+			CHECK (status <> 'approved' OR promotion_evidence IS NOT NULL);
+	END $$`,
+}
+
 // TransitionFactorRegistration 持久化一次生命周期迁移。
 //
 // 语义与进程内 `RegistrationBook.Transition` 逐条对齐（拒绝同三类：目标态

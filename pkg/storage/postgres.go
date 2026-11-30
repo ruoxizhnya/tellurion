@@ -672,6 +672,8 @@ func allMigrationStatements() []string {
 	migrations = append(migrations, FactorLifecycleSchemaDDL...)
 	// Migration 070（V2.0 W3 / I-V13.P6）：治理角色 + 有限期例外（账本行上）。
 	migrations = append(migrations, FactorGovernanceRolesSchemaDDL...)
+	// Migration 071（V2.0 W3 / I-V13.P2）：转正证据包（账本只存引用与哈希）。
+	migrations = append(migrations, FactorPromotionEvidenceSchemaDDL...)
 	return migrations
 }
 

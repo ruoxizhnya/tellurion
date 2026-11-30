@@ -2,6 +2,7 @@
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,7 +73,7 @@ func TestFactorLifecycle(t *testing.T) {
 	if _, err := book.MarkValidated(cdom.FactorMomentum, reg.VersionHash, "validator", "精验通过", nil, at(5)); err != nil {
 		t.Fatalf("screened → validated: %v", err)
 	}
-	if _, err := book.Approve(cdom.FactorMomentum, reg.VersionHash, "approver", "审批通过", nil, at(6)); err != nil {
+	if _, err := book.Approve(cdom.FactorMomentum, reg.VersionHash, "approver", "审批通过", testEvidence(def), nil, at(6)); err != nil {
 		t.Fatalf("validated → approved: %v", err)
 	}
 	if _, err := book.Transition(cdom.FactorMomentum, reg.VersionHash, domain.RegistrationProduction, "ops", "上线", at(7)); err != nil {
@@ -107,11 +108,100 @@ func TestFactorLifecycle(t *testing.T) {
 	})
 }
 
+// testEvidence 造一份六项齐全、且绑定指定定义的转正证据包。
+func testEvidence(def domain.FactorDefinition) *domain.FactorPromotionEvidence {
+	return &domain.FactorPromotionEvidence{
+		RefinementReportRef: "orch://evidence/refine/1",
+		FivePlusOneRef:      "orch://evidence/five-plus-one/1",
+		OOSReportRef:        "orch://evidence/oos/1",
+		SnapshotHash:        strings.Repeat("a", 64),
+		DefinitionHash:      def.VersionHash(),
+	}
+}
+
+// TestPromotionEvidence 钉住 I-V13.P2 的判据（E-V13-1）：证据缺失/不完整/
+// 指向别的定义都不能 approved；齐全时可批准，账本只落引用与派生哈希。
+func TestPromotionEvidence(t *testing.T) {
+	at := func(d int) time.Time { return time.Date(2026, 11, d, 9, 0, 0, 0, time.UTC) }
+	prepare := func(t *testing.T) (*RegistrationBook, domain.FactorDefinition) {
+		t.Helper()
+		book := NewRegistrationBook()
+		def, err := goodCandidate().Definition()
+		if err != nil {
+			t.Fatalf("definition: %v", err)
+		}
+		if _, err := book.Register(def, "alice", "proposed", at(1)); err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		if _, err := book.Transition(cdom.FactorMomentum, def.VersionHash(), domain.RegistrationScreened, "screener", "海选", at(2)); err != nil {
+			t.Fatalf("screened: %v", err)
+		}
+		if _, err := book.MarkValidated(cdom.FactorMomentum, def.VersionHash(), "bob", "精验", nil, at(3)); err != nil {
+			t.Fatalf("validated: %v", err)
+		}
+		return book, def
+	}
+
+	t.Run("缺证据包被拒", func(t *testing.T) {
+		book, def := prepare(t)
+		if _, err := book.Approve(cdom.FactorMomentum, def.VersionHash(), "carol", "无证据", nil, nil, at(4)); !errors.Is(err, ErrMissingEvidence) {
+			t.Fatalf("缺证据必须被拒，got %v", err)
+		}
+		if st, _ := book.Status(cdom.FactorMomentum, def.VersionHash()); st != domain.RegistrationValidated {
+			t.Fatalf("拒绝后状态不得前进，got %q", st)
+		}
+	})
+
+	t.Run("证据不完整被拒", func(t *testing.T) {
+		book, def := prepare(t)
+		ev := testEvidence(def)
+		ev.OOSReportRef = ""
+		if _, err := book.Approve(cdom.FactorMomentum, def.VersionHash(), "carol", "缺 OOS", ev, nil, at(4)); err == nil {
+			t.Fatal("证据缺项必须被拒（缺任一项都不得折算为通过）")
+		}
+	})
+
+	t.Run("证据指向别的定义被拒", func(t *testing.T) {
+		book, def := prepare(t)
+		ev := testEvidence(def)
+		ev.DefinitionHash = strings.Repeat("b", 64)
+		if _, err := book.Approve(cdom.FactorMomentum, def.VersionHash(), "carol", "借用旧版报告", ev, nil, at(4)); !errors.Is(err, ErrMissingEvidence) {
+			t.Fatalf("证据必须绑定这一版，got %v", err)
+		}
+	})
+
+	t.Run("齐全时可批准且账本只落引用与派生哈希", func(t *testing.T) {
+		book, def := prepare(t)
+		ev := testEvidence(def)
+		reg, err := book.Approve(cdom.FactorMomentum, def.VersionHash(), "carol", "审批通过", ev, nil, at(4))
+		if err != nil {
+			t.Fatalf("齐全证据必须放行，got %v", err)
+		}
+		if reg.Evidence == nil || reg.Evidence.Hash() != ev.Hash() {
+			t.Fatalf("账本必须落下证据引用与环境指纹，got %+v", reg.Evidence)
+		}
+		// 账本不搬正文：结构里只有坐标与哈希，没有报告内容字段。
+		if reg.Evidence.SnapshotHash == "" || reg.Evidence.DefinitionHash != def.VersionHash() {
+			t.Fatalf("证据必须是「快照身份 + 定义 hash」的引用，got %+v", reg.Evidence)
+		}
+		// 审计流里记下证据包指纹，事后可按哈希回查。
+		found := false
+		for _, e := range book.Audit() {
+			if e.Action == domain.ActionTransition && strings.Contains(e.Detail, ev.Hash()) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("审批审计必须记下证据包指纹")
+		}
+	})
+}
+
 // TestApprovalRoles 钉住 I-V13.P6 的判据（E-V13-1）：提出/验证/批准三角色
 // 不得同人兼任；破例必须有限期（到期即失效），且例外随登记记录留痕。
 func TestApprovalRoles(t *testing.T) {
 	at := func(d int) time.Time { return time.Date(2026, 11, d, 9, 0, 0, 0, time.UTC) }
-	prepare := func(t *testing.T) (*RegistrationBook, string) {
+	prepare := func(t *testing.T) (*RegistrationBook, string, domain.FactorDefinition) {
 		t.Helper()
 		book := NewRegistrationBook()
 		c := goodCandidate()
@@ -129,11 +219,11 @@ func TestApprovalRoles(t *testing.T) {
 		if _, err := book.Transition(cdom.FactorMomentum, reg.VersionHash, domain.RegistrationScreened, "alice", "海选", at(2)); err != nil {
 			t.Fatalf("screened: %v", err)
 		}
-		return book, reg.VersionHash
+		return book, reg.VersionHash, def
 	}
 
 	t.Run("同人验证被拒", func(t *testing.T) {
-		book, hash := prepare(t)
+		book, hash, _ := prepare(t)
 		if _, err := book.MarkValidated(cdom.FactorMomentum, hash, "alice", "self-validate", nil, at(3)); !errors.Is(err, ErrRoleSeparation) {
 			t.Fatalf("提出人自验必须被拒，got %v", err)
 		}
@@ -145,23 +235,24 @@ func TestApprovalRoles(t *testing.T) {
 	})
 
 	t.Run("同人批准被拒（提出人与验证人各一种）", func(t *testing.T) {
-		book, hash := prepare(t)
+		book, hash, def := prepare(t)
 		if _, err := book.MarkValidated(cdom.FactorMomentum, hash, "bob", "validated by bob", nil, at(3)); err != nil {
 			t.Fatalf("validator bob: %v", err)
 		}
-		if _, err := book.Approve(cdom.FactorMomentum, hash, "alice", "proposer approves", nil, at(4)); !errors.Is(err, ErrRoleSeparation) {
+		ev := testEvidence(def)
+		if _, err := book.Approve(cdom.FactorMomentum, hash, "alice", "proposer approves", ev, nil, at(4)); !errors.Is(err, ErrRoleSeparation) {
 			t.Fatalf("提出人自批必须被拒，got %v", err)
 		}
-		if _, err := book.Approve(cdom.FactorMomentum, hash, "bob", "validator approves", nil, at(4)); !errors.Is(err, ErrRoleSeparation) {
+		if _, err := book.Approve(cdom.FactorMomentum, hash, "bob", "validator approves", ev, nil, at(4)); !errors.Is(err, ErrRoleSeparation) {
 			t.Fatalf("验证人自批必须被拒，got %v", err)
 		}
-		if _, err := book.Approve(cdom.FactorMomentum, hash, "carol", "approved by carol", nil, at(4)); err != nil {
+		if _, err := book.Approve(cdom.FactorMomentum, hash, "carol", "approved by carol", ev, nil, at(4)); err != nil {
 			t.Fatalf("第三人批准必须通过，got %v", err)
 		}
 	})
 
 	t.Run("有限期例外放行并留痕", func(t *testing.T) {
-		book, hash := prepare(t)
+		book, hash, _ := prepare(t)
 		ex := &RoleException{Reason: "小团队无第三名审批人，限期破例", ExpiresAt: at(30)}
 		if _, err := book.MarkValidated(cdom.FactorMomentum, hash, "alice", "例外自验", ex, at(3)); err != nil {
 			t.Fatalf("有限期例外必须放行，got %v", err)
@@ -173,7 +264,7 @@ func TestApprovalRoles(t *testing.T) {
 	})
 
 	t.Run("过期例外被拒", func(t *testing.T) {
-		book, hash := prepare(t)
+		book, hash, _ := prepare(t)
 		expired := &RoleException{Reason: "已经过期", ExpiresAt: at(2)}
 		if _, err := book.MarkValidated(cdom.FactorMomentum, hash, "alice", "过期例外", expired, at(5)); !errors.Is(err, ErrRoleSeparation) {
 			t.Fatalf("过期例外必须被拒，got %v", err)
@@ -181,7 +272,7 @@ func TestApprovalRoles(t *testing.T) {
 	})
 
 	t.Run("缺 actor 被拒", func(t *testing.T) {
-		book, hash := prepare(t)
+		book, hash, _ := prepare(t)
 		if _, err := book.MarkValidated(cdom.FactorMomentum, hash, "  ", "no actor", nil, at(3)); !errors.Is(err, ErrRoleSeparation) {
 			t.Fatalf("缺签核人必须被拒，got %v", err)
 		}

@@ -17,6 +17,13 @@ func validRegistration() FactorRegistration {
 		ProposedBy:   "alice",
 		Status:       RegistrationApproved,
 		RegisteredAt: time.Date(2026, 10, 14, 9, 0, 0, 0, time.UTC),
+		Evidence: &FactorPromotionEvidence{
+			RefinementReportRef: "orch://evidence/refine/1",
+			FivePlusOneRef:      "orch://evidence/five-plus-one/1",
+			OOSReportRef:        "orch://evidence/oos/1",
+			SnapshotHash:        strings.Repeat("a", 64),
+			DefinitionHash:      def.VersionHash(),
+		},
 	}
 }
 

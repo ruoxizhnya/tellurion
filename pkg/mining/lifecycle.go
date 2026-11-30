@@ -27,6 +27,9 @@ var ErrIllegalTransition = errors.New("mining: illegal lifecycle transition")
 // 中的两个角色——除非带一份**有限期**的显式例外（ADR-045 D6）。
 var ErrRoleSeparation = errors.New("mining: governance role separation violated")
 
+// ErrMissingEvidence 是证据包缺失/不匹配的哨兵（ADR-045 D5）。
+var ErrMissingEvidence = errors.New("mining: promotion evidence missing or mismatched")
+
 // RoleException 是同人兼任的显式破例：原因 + 到期时刻。
 //
 // 破例必须有限期：到期即失效，下一次迁移一律重判。不允许「先例已经破了」
@@ -126,19 +129,20 @@ func (b *RegistrationBook) auditIllegal(name cdom.FactorType, versionHash string
 // 验证人与提出人必须是不同的人；同人兼任只有在带一份**有限期**例外时放行，
 // 例外原样记在登记记录上（谁批的破例、为什么、什么时候到期）。拒绝留痕。
 func (b *RegistrationBook) MarkValidated(name cdom.FactorType, versionHash, validator, reason string, exception *RoleException, at time.Time) (*domain.FactorRegistration, error) {
-	return b.signOff(name, versionHash, domain.RegistrationValidated, validator, reason, exception, at)
+	return b.signOff(name, versionHash, domain.RegistrationValidated, validator, reason, nil, exception, at)
 }
 
 // Approve 是 validated → approved 的唯一入口（审批转正）。
 //
-// 审批人不得与提出人、验证人同一人（例外同上）。证据包校验在同路径的
-// approveEvidence 步骤完成（ADR-045 D5）。
-func (b *RegistrationBook) Approve(name cdom.FactorType, versionHash, approver, reason string, exception *RoleException, at time.Time) (*domain.FactorRegistration, error) {
-	return b.signOff(name, versionHash, domain.RegistrationApproved, approver, reason, exception, at)
+// 审批人不得与提出人、验证人同一人（例外同上）。证据包（ADR-045 D5）必须
+// 六项齐全，且其 definition_hash 必须等于这一版的版本哈希——证据只能证明
+// 「这一版」，拿旧版报告给新版背书在这里被拒。
+func (b *RegistrationBook) Approve(name cdom.FactorType, versionHash, approver, reason string, evidence *domain.FactorPromotionEvidence, exception *RoleException, at time.Time) (*domain.FactorRegistration, error) {
+	return b.signOff(name, versionHash, domain.RegistrationApproved, approver, reason, evidence, exception, at)
 }
 
-// signOff 是两个治理签核入口的共用实现：状态边 → 角色 → 例外 → 写审计。
-func (b *RegistrationBook) signOff(name cdom.FactorType, versionHash string, to domain.RegistrationStatus, actor, reason string, exception *RoleException, at time.Time) (*domain.FactorRegistration, error) {
+// signOff 是两个治理签核入口的共用实现：状态边 → 角色 → 例外 → 证据 → 审计。
+func (b *RegistrationBook) signOff(name cdom.FactorType, versionHash string, to domain.RegistrationStatus, actor, reason string, evidence *domain.FactorPromotionEvidence, exception *RoleException, at time.Time) (*domain.FactorRegistration, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -156,6 +160,26 @@ func (b *RegistrationBook) signOff(name cdom.FactorType, versionHash string, to 
 		err := fmt.Errorf("%w: factor %q version %s: %s → %s 不是允许的迁移", ErrIllegalTransition, name, versionHash, from, to)
 		b.auditIllegal(name, versionHash, to, actor, err)
 		return nil, err
+	}
+
+	// 证据包：只有 approved 需要，且是硬前置（缺了不放行、不「差不多」）。
+	if to == domain.RegistrationApproved {
+		if evidence == nil {
+			err := fmt.Errorf("%w: factor %q version %s: 证据包缺失（精验报告/5+1/OOS/快照身份/定义 hash 五项齐全才能 approved）", ErrMissingEvidence, name, versionHash)
+			b.auditIllegal(name, versionHash, to, actor, err)
+			return nil, err
+		}
+		if err := evidence.Validate(); err != nil {
+			err = fmt.Errorf("factor %q version %s: %w", name, versionHash, err)
+			b.auditIllegal(name, versionHash, to, actor, err)
+			return nil, err
+		}
+		if evidence.DefinitionHash != versionHash {
+			err := fmt.Errorf("%w: factor %q version %s: 证据包指向定义 %s（拿别的版本给这一版背书）",
+				ErrMissingEvidence, name, versionHash, evidence.DefinitionHash)
+			b.auditIllegal(name, versionHash, to, actor, err)
+			return nil, err
+		}
 	}
 
 	// 角色冲突：新签核人与已有角色同人 → 必须有限期例外。
@@ -193,9 +217,13 @@ func (b *RegistrationBook) signOff(name cdom.FactorType, versionHash string, to 
 		reg.ValidatedBy = actor
 	case domain.RegistrationApproved:
 		reg.ApprovedBy = actor
+		reg.Evidence = evidence
 	}
 	reg.Status = to
 	detail := fmt.Sprintf("%s → %s", from, to)
+	if to == domain.RegistrationApproved {
+		detail += fmt.Sprintf("；证据包 %s", evidence.Hash())
+	}
 	if conflict != "" {
 		detail += fmt.Sprintf("；角色例外：%s（到期 %s）", exception.Reason, exception.ExpiresAt.Format(time.RFC3339))
 	}

@@ -41,12 +41,22 @@ func (s *PostgresStore) SaveFactorRegistration(ctx context.Context, reg domain.F
 	if err != nil {
 		return fmt.Errorf("marshal factor definition %q: %w", reg.Definition.Name, err)
 	}
+	// 证据包只存引用与哈希（正文在 orchestration），无证据时为 NULL。
+	var evidenceArg any
+	if reg.Evidence != nil {
+		evidenceJSON, err := json.Marshal(reg.Evidence)
+		if err != nil {
+			return fmt.Errorf("marshal promotion evidence %q: %w", reg.Definition.Name, err)
+		}
+		evidenceArg = string(evidenceJSON)
+	}
 	const query = `
 		INSERT INTO factor_registrations (
 			factor_name, version_hash, definition, registrar, status, registered_at,
-			proposed_by, validated_by, approved_by, exception_expires_at, exception_reason
+			proposed_by, validated_by, approved_by, exception_expires_at, exception_reason,
+			promotion_evidence
 		)
-		VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10, $11)
+		VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
 		ON CONFLICT (factor_name, version_hash) DO NOTHING
 	`
 	tag, err := s.pool.Exec(ctx, query,
@@ -54,6 +64,7 @@ func (s *PostgresStore) SaveFactorRegistration(ctx context.Context, reg domain.F
 		reg.Registrar, string(reg.Status), reg.RegisteredAt,
 		reg.ProposedBy, reg.ValidatedBy, reg.ApprovedBy,
 		reg.ExceptionExpiresAt, reg.ExceptionReason,
+		evidenceArg,
 	)
 	if err != nil {
 		return fmt.Errorf("save factor registration %s@%s: %w", reg.Definition.Name, reg.VersionHash, err)
@@ -125,7 +136,8 @@ func (s *PostgresStore) LoadFactorRegistrations(ctx context.Context) ([]domain.F
 	const query = `
 		SELECT factor_name, version_hash, definition, registrar, status,
 		       registered_at, rolled_back_at, rolled_back_by, rollback_reason,
-		       proposed_by, validated_by, approved_by, exception_expires_at, exception_reason
+		       proposed_by, validated_by, approved_by, exception_expires_at, exception_reason,
+		       promotion_evidence
 		FROM factor_registrations
 		ORDER BY factor_name, registered_at
 	`
@@ -140,16 +152,24 @@ func (s *PostgresStore) LoadFactorRegistrations(ctx context.Context) ([]domain.F
 		var reg domain.FactorRegistration
 		var storedHash string
 		var defJSON []byte
+		var evidenceJSON []byte
 		if err := rows.Scan(
 			&reg.Definition.Name, &storedHash, &defJSON, &reg.Registrar, &reg.Status,
 			&reg.RegisteredAt, &reg.RolledBackAt, &reg.RolledBackBy, &reg.RollbackReason,
 			&reg.ProposedBy, &reg.ValidatedBy, &reg.ApprovedBy,
 			&reg.ExceptionExpiresAt, &reg.ExceptionReason,
+			&evidenceJSON,
 		); err != nil {
 			return nil, fmt.Errorf("scan factor registration: %w", err)
 		}
 		if err := json.Unmarshal(defJSON, &reg.Definition); err != nil {
 			return nil, fmt.Errorf("unmarshal factor definition %q: %w", reg.Definition.Name, err)
+		}
+		if len(evidenceJSON) > 0 {
+			reg.Evidence = &domain.FactorPromotionEvidence{}
+			if err := json.Unmarshal(evidenceJSON, reg.Evidence); err != nil {
+				return nil, fmt.Errorf("unmarshal promotion evidence %q: %w", reg.Definition.Name, err)
+			}
 		}
 		derived := reg.Definition.VersionHash()
 		if derived != storedHash {

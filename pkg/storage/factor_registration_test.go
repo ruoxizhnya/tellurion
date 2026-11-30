@@ -63,6 +63,13 @@ func govReg(lookback int, registrar string, at time.Time) domain.FactorRegistrat
 		ProposedBy:   registrar,
 		Status:       domain.RegistrationApproved,
 		RegisteredAt: at,
+		Evidence: &domain.FactorPromotionEvidence{
+			RefinementReportRef: "orch://evidence/refine/1",
+			FivePlusOneRef:      "orch://evidence/five-plus-one/1",
+			OOSReportRef:        "orch://evidence/oos/1",
+			SnapshotHash:        strings.Repeat("a", 64),
+			DefinitionHash:      def.VersionHash(),
+		},
 	}
 }
 
