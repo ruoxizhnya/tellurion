@@ -9,3 +9,4 @@
 - `E-V09-1` — 非法语法拒绝与执行边界（`pkg/expression` 的 `TestRejectNonTuring` / `TestOperatorSpec`；`pkg/strategy` 的 `TestDSLBoundary` + `internal/repoguard` 的 `TestDSLExecutionBoundary`；破坏验证留痕见 `reports/v2/E-V09-1/mutation.log`）
 - `E-V09-2` — 双引擎差分与哈希指纹（`pkg/expression` 的 `TestDualEngineEquivalence`：批量 vs 逐 bar 前缀 + `indicator.Step` 三路对拍；`TestOperatorVersion`：版本/注册表指纹/ExpressionHash 稳定性与敏感性；破坏验证留痕见 `reports/v2/E-V09-2/mutation.log`）
 - `E-V09-3` — 资源配额超限拒绝（`pkg/expression` 的 `TestLimits`：节点/深度/窗口/回看/规模/内存/时间；破坏验证留痕见 `reports/v2/E-V09-3/mutation.log`）
+- `E-V04-2` — 定义驱动零 DDL（`pkg/expression` 的 `TestDefinitionDriven` / `TestDefinitionDrivenFailsClosed`：种子定义与新增定义编译求值、字段双向核对与 fail-closed；破坏验证留痕见 `reports/v2/E-V04-2/mutation.log`）

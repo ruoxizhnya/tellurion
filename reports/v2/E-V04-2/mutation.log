@@ -1,0 +1,55 @@
+# E-V04-2 破坏验证日志（I-V04.P3：零 DDL 定义驱动因子）
+
+依据：设计 §3 的 E-V04-2 行（定义驱动零 DDL）与 §2.2 W2 施工单 ㉓；
+ADR-045（因子登记账本唯一权威 = core `pkg/mining`，公式求值走 `pkg/expression`）。
+判据测试：`TestDefinitionDriven` / `TestDefinitionDrivenFailsClosed`
+（`go test ./pkg/expression -run TestDefinitionDriven -v`）。
+
+## 基线
+
+```
+$ go test ./pkg/expression -run TestDefinitionDriven -count=1     → exit 0
+```
+
+覆盖：`domain.BuiltinFactorDefinitions` 的全部 leaf/formula 型种子
+（momentum / value / quality / market_activity）+ 一条**新增**定义
+（custom_activity_ratio）—— 只给一条定义数据，不改 DDL、不写 SQL、不加 Go
+出口即可编译求值。
+
+## 破坏 1：关闭「声明字段 ↔ 公式引用字段」双向核对
+
+文件：`pkg/expression/definition.go`（`CompileDefinition`）
+原始 SHA256：`5ADBE2919BE0322188CA2A899CC005A9028144BCA78A61FA888DA95372898F25`
+
+改坏点：`if err := compareFieldLists(...); err != nil` 改成
+`if err := compareFieldLists(...); false && err != nil` —— 装配声明与公式
+引用错位不再被拒绝（装配 A 字段、求值 B 字段的静默错位）。
+
+```
+$ go test ./pkg/expression -run TestDefinitionDriven -count=1     → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestDefinitionDrivenFailsClosed (0.00s)
+    --- FAIL: TestDefinitionDrivenFailsClosed/声明与公式不一致 (0.00s)
+        definition_driven_test.go:205: 非法定义 {Name: Formula:close Validity: InputFields:[open]} 编译通过了
+FAIL
+```
+
+还原：逐字节回滚 `definition.go`
+还原后 SHA256：`5ADBE2919BE0322188CA2A899CC005A9028144BCA78A61FA888DA95372898F25`
+（与原始值逐字节一致）
+
+```
+$ go test ./pkg/expression -run TestDefinitionDriven -count=1     → exit 0
+```
+
+## 附：fail-closed 面
+
+- 未登记字段 / 未登记算子 / 保留字 / 非法窗口 / 空公式 / 空输入声明；
+- 声明与公式引用不一致、validity 引用未声明字段；
+- 资源配额超限（`MaxNodes` → `*LimitError{Limit:"nodes"}`）；
+- 成功路径的 `CompiledDefinition.Hash()` 绑定公式 + validity + 输入集合，
+  同一份定义重复编译哈希一致（可复现）。
