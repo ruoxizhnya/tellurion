@@ -40,6 +40,7 @@ from nautilus_trader.config import (
     BacktestEngineConfig,
     BacktestRunConfig,
     BacktestVenueConfig,
+    DataCatalogConfig,
     LoggerConfig,
 )
 from nautilus_trader.execution import MakerTakerFeeModel
@@ -143,10 +144,15 @@ def run_backtest(
         fee_model=_fee_model_for(profile, run_spec.strategy),
     )
 
+    # NT 2.0.0rc8 破坏性变更：`BacktestDataConfig` 的扁平 catalog 字段
+    # （`catalog_path` / `catalog_fs_protocol` …）被替换成单个
+    # `catalog: DataCatalogConfig`。rc9 上仍传 `catalog_path` 会直接
+    # `TypeError: unexpected keyword argument 'catalog_path'`。
+    catalog_config = DataCatalogConfig(path=str(catalog_path))
     data_configs = [
         BacktestDataConfig(
             data_type=NautilusDataType.Bar,
-            catalog_path=str(catalog_path),
+            catalog=catalog_config,
             instrument_id=instrument.id,
             bar_types=[bar_type_str(symbol, venue)],
             start_time=start_ns,

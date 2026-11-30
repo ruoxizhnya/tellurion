@@ -32,6 +32,7 @@ from nautilus_trader.config import (
     BacktestEngineConfig,
     BacktestRunConfig,
     BacktestVenueConfig,
+    DataCatalogConfig,
     LoggerConfig,
 )
 from nautilus_trader.model import (
@@ -117,7 +118,8 @@ def _run_replay(
         data = [
             BacktestDataConfig(
                 data_type=NautilusDataType.Bar,
-                catalog_path=str(tmp),
+                # NT 2.0.0rc8 起扁平 catalog 字段被 `catalog: DataCatalogConfig` 取代。
+                catalog=DataCatalogConfig(path=str(tmp)),
                 instrument_id=instrument.id,
                 bar_types=[bar_type_str],
                 start_time=start,

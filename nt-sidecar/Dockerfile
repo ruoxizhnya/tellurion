@@ -5,7 +5,8 @@
 # assumes. This image exists so the same process can also be launched from
 # compose — see docker-compose.nt.yaml for the networking caveat.
 #
-# Pin matches nt-sidecar/requirements.txt (NautilusTrader 2.0.0rc6, cp313 wheel).
+# Pin matches nt-sidecar/requirements.txt (NautilusTrader 2.0.0rc9, cp313 wheel).
+# rc7 dropped the cp312 wheels, so the base image must be 3.13+ (rc9: >=3.13,<3.16).
 FROM python:3.13-slim
 
 WORKDIR /app

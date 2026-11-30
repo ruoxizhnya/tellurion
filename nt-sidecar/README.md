@@ -16,13 +16,18 @@ is K15.
 
 ## 1. Prerequisites
 
-* Python **3.12 – 3.14** (NautilusTrader `2.0.0rc6` declares `>=3.12,<3.15`)
+* Python **3.13 – 3.15** (NautilusTrader `2.0.0rc9` declares `>=3.13,<3.16`)
 * A Parquet data catalog (see §3) — or the bundled export tool plus a reachable
   Postgres with `ohlcv_daily_qfq`
 
-NautilusTrader is pinned exactly in `requirements.txt` (`2.0.0rc6`, a
+NautilusTrader is pinned exactly in `requirements.txt` (`2.0.0rc9`, a
 prerelease). Installing from that file works without `--pre` because the version
 is exact.
+
+**Version history**: the pin moved rc6 → rc9 on 2026-12-01. The per-release
+breaking-change assessment and the rc6↔rc9 equivalence evidence live in
+[`docs/nt-2.0.0rc9-upgrade.md`](docs/nt-2.0.0rc9-upgrade.md). rc7 dropped the
+cp312 wheels, so a 3.12 interpreter can no longer install this pin.
 
 ## 2. One command to start
 

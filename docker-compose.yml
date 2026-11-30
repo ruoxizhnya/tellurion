@@ -583,7 +583,7 @@ services:
     build:
       context: ./nt-sidecar
       dockerfile: Dockerfile
-    image: tellurion/nt-sidecar:2.0.0rc6
+    image: tellurion/nt-sidecar:2.0.0rc9
     network_mode: host
     volumes:
       - ./nt-sidecar/catalog:/catalog:ro
