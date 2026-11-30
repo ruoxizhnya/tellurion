@@ -1,0 +1,42 @@
+# E-V12-3 破坏验证日志（I-V12.P3：账本守恒）
+
+依据：设计 §3 E-V12-3 行（判据 `go test ./pkg/backtest/tracker -run TestLedgerConservation -v`，
+失败条件「现金+持仓市值≠权益」）与 §0 判据纪律（每条判据留 mutation.log）。
+
+判据测试：`TestLedgerConservation`（`go test ./pkg/backtest/tracker -run TestLedgerConservation -v`）。
+
+## 基线
+
+```
+$ go test ./pkg/backtest/tracker -run TestLedgerConservation -count=1   → exit 0
+```
+
+## 破坏 1：组合估值按持仓成本计，而非按标记价
+
+文件：`pkg/backtest/tracker/tracker.go`
+原始 SHA256：`A87AE7A3DF9E142F04BB6F6277CC2AB5DBB3CE168E9E21EA8868FEFFB32F56B4`
+
+改坏点：`GetPortfolioValue` 里 `totalValue += pos.MarketValue`
+改成 `totalValue += pos.Quantity * pos.AvgCost`（= 权益按成本记，标记价变动不进权益，
+现金+持仓市值≠权益，且权益对标记价不再线性）。
+
+```
+$ go test ./pkg/backtest/tracker -run TestLedgerConservation -count=1   → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestLedgerConservation
+    Error: Max difference between 10000 and 0 allowed is 1e-06, but difference was 10000
+    Messages: 权益对标记价必须线性，斜率=持仓数量
+FAIL
+```
+
+还原：逐字节回滚 `tracker.go`
+还原后 SHA256：`A87AE7A3DF9E142F04BB6F6277CC2AB5DBB3CE168E9E21EA8868FEFFB32F56B4`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/backtest/tracker -run TestLedgerConservation -count=1   → exit 0
+```

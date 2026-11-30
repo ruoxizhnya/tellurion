@@ -28,3 +28,5 @@ E-V22-3 冲击校准、E-V22-5 差异归因表）依赖 W3 的账本（`I-V17.P1
 - `E-V12-2` — 制度对拍（涨跌停 / 整手 / 参与率 / 停牌 / 费用）
   （`e2e/v2` 入口 `TestK2RulesParity` + `pkg/event` 包内 `TestFillUsesRuleSet`，
   破坏验证留痕）
+- `E-V12-3` — 账本守恒（现金+持仓市值=权益、平仓无残值、估值线性）
+  （`pkg/backtest/tracker` 入口 `TestLedgerConservation`，破坏验证留痕）
