@@ -73,6 +73,11 @@ type WalkForwardRequest struct {
 	StrategyParams map[string]any `json:"strategy_params,omitempty"`
 
 	WalkForwardParams domain.WalkForwardParams `json:"walk_forward_params"`
+
+	// PurgeEmbargo 是训练/测试之间的泄漏隔离带（V-27.P2）。nil = 未配置
+	// （零值，历史窗口切分不变）；传了就按 PurgeEmbargoSpec.Validate 严格判，
+	// 且算出的折不满足隔离带时整份报告拒绝产出（泄漏 ⇒ 结果作废）。
+	PurgeEmbargo *PurgeEmbargoSpec `json:"purge_embargo,omitempty"`
 }
 
 // RunWalkForward runs a rolling-origin segmented backtest for a strategy
@@ -142,9 +147,22 @@ func (wf *WalkForwardEngine) RunWalkForward(ctx context.Context, req WalkForward
 			params.TrainDays+params.TestDays, len(tradingDays))
 	}
 
-	windows := wf.buildWindows(tradingDays, params)
+	// V-27.P2：隔离带解析放在取数之后、切窗之前 —— 配置非法时不该先白跑一次取数；
+	// 而「取的交易日不够放隔离带」在切窗处会以窗口为空/不足响亮失败。
+	gap, err := resolvePurgeEmbargo(req.PurgeEmbargo)
+	if err != nil {
+		return nil, err
+	}
+
+	windows, err := wf.buildWindowsWithGap(tradingDays, params, gap)
+	if err != nil {
+		return nil, err
+	}
 	if len(windows) == 0 {
 		return nil, fmt.Errorf("no walk-forward windows could be generated")
+	}
+	if err := checkFoldLeakageByDate(windows); err != nil {
+		return nil, err
 	}
 
 	wf.logger.Info().
@@ -460,9 +478,42 @@ type wfWindow struct {
 //
 // Expanding window variant (anchored): if StepDays == 0, train start is fixed at day 0
 // and only the end expands. This is useful for strategies that need more data over time.
+//
+// 这是「未配置隔离带」的入口（V-27.P2 之前的历史切分），等价于 gap 零值；
+// 带 purge/embargo 的切分走 buildWindowsWithGap。
 func (wf *WalkForwardEngine) buildWindows(days []time.Time, params domain.WalkForwardParams) []wfWindow {
+	windows, _ := wf.buildWindowsWithGap(days, params, PurgeEmbargoSpec{})
+	return windows
+}
+
+// buildWindowsWithGap 按隔离带切窗；折违反隔离带时返回错误（泄漏 ⇒ 结果作废）。
+//
+// gap 为零值时与历史切分逐位一致：trainEnd = startIdx+TrainDays-1、
+// testStart = trainEnd+1、testEnd = trainEnd+TestDays。
+//
+// 配置隔离带后：
+//   - purge 从训练段**尾部**扣除（训练标签的重叠保护区），
+//   - embargo 让测试段再往后空出（训练执行残留的保护带）。
+//
+// 尾部不足一整段测试时与历史行为同口径：允许至少 TestDays/2 的残段，
+// 但残段同样必须满足隔离带 —— 不允许用「最后一折太短」当理由泄漏。
+func (wf *WalkForwardEngine) buildWindowsWithGap(
+	days []time.Time,
+	params domain.WalkForwardParams,
+	gap PurgeEmbargoSpec,
+) ([]wfWindow, error) {
+	if params.TrainDays <= 0 || params.TestDays <= 0 {
+		return nil, fmt.Errorf("walk-forward: train_days 与 test_days 必须为正（train=%d test=%d）",
+			params.TrainDays, params.TestDays)
+	}
+	if gap.PurgeDays >= params.TrainDays {
+		return nil, fmt.Errorf(
+			"walk-forward: purge_days=%d 吃掉全部训练窗（train_days=%d）—— 没有训练样本可拟合，拒绝切窗",
+			gap.PurgeDays, params.TrainDays)
+	}
+
 	var windows []wfWindow
-	totalNeed := params.TrainDays + params.TestDays
+	totalNeed := params.TrainDays + params.TestDays + gap.Gap()
 
 	isExpanding := params.StepDays == 0
 	step := params.StepDays
@@ -472,37 +523,43 @@ func (wf *WalkForwardEngine) buildWindows(days []time.Time, params domain.WalkFo
 
 	for startIdx := 0; startIdx+totalNeed <= len(days); startIdx += step {
 		trainEndIdx := startIdx + params.TrainDays - 1
-		testEndIdx := trainEndIdx + params.TestDays
 
 		if isExpanding {
 			trainEndIdx = startIdx + params.TrainDays - 1 + (startIdx/params.TestDays)*params.TestDays
-			testEndIdx = trainEndIdx + params.TestDays
 		}
 
-		if testEndIdx >= len(days) {
-			testEndIdx = len(days) - 1
-			if testEndIdx-trainEndIdx < params.TestDays/2 {
+		span := foldSpan{
+			trainFrom: startIdx,
+			trainTo:   trainEndIdx - gap.PurgeDays,
+			testFrom:  trainEndIdx + 1 + gap.EmbargoDays,
+		}
+		span.testTo = span.testFrom + params.TestDays - 1
+
+		if span.testTo >= len(days) {
+			span.testTo = len(days) - 1
+			if span.testLen() < params.TestDays/2 {
 				continue
 			}
 		}
 
-		window := wfWindow{
-			trainStart: days[startIdx],
-			trainEnd:   days[trainEndIdx],
-			testStart:  days[trainEndIdx+1],
-			testEnd:    days[testEndIdx],
+		if err := checkFoldLeakage(span, gap); err != nil {
+			return nil, fmt.Errorf("第 %d 个起始下标：%w", startIdx, err)
 		}
-
-		trainDays := trainEndIdx - startIdx + 1
-		if trainDays < params.MinTrainDays {
+		if span.trainLen() < params.MinTrainDays {
 			continue
 		}
 
-		windows = append(windows, window)
+		windows = append(windows, wfWindow{
+			trainStart: days[span.trainFrom],
+			trainEnd:   days[span.trainTo],
+			testStart:  days[span.testFrom],
+			testEnd:    days[span.testTo],
+		})
 	}
 
-	return windows
+	return windows, nil
 }
+
 
 // toBacktestResult converts a BacktestResponse to a BacktestResult.
 func (wf *WalkForwardEngine) toBacktestResult(r *contracts.BacktestResponse) *domain.BacktestResult {
