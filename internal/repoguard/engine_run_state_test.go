@@ -98,6 +98,11 @@ var engineFieldWhitelist = []string{
 	// 读一次，只进 dataset 身份与日志，不回写任何 run 状态；置 nil 由
 	// SetDatasetVersionResolver 承担（与 riskRulesProvider 同型）。
 	"datasetVersionResolver",
+	// CORE-V2-P2A-A：run 收尾监控用的漂移检测器。装配期一次性注入（构造函数
+	// 或 SetMonitorDriftDetector），run 内只经 monitorDriftDetector() 读一次，
+	// **不写**任何 run 状态，也不是 run 私有的可变态 —— 与 riskRulesProvider
+	// 同型，故不进 engineSeedFields。
+	"monitorDetector",
 	"signalObserver", "signalProvider", "router", "parallelWorkers",
 	// QT-26：WASM 制品映射是装配期只读配置（不是 run 私有可变态）。
 	"wasmArtifacts",

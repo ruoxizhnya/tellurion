@@ -187,6 +187,16 @@ type (
 	LRUStateStore         = state.LRUStateStore
 	NoopStateStore        = state.NoopStateStore
 	DiskStateStore        = state.DiskStateStore
+	// RunMonitorReport 是 P2a-a 监控读面的载荷（CORE-V2-P2A-A）。
+	// 只做别名：读面与测试都从父包引用，不直接 import 子包。
+	RunMonitorReport = state.RunMonitorReport
+)
+
+// P2a-a 三态状态常量，re-export 自 state（单一实现）。
+const (
+	MonitorStatusOK          = state.MonitorStatusOK
+	MonitorStatusDegraded    = state.MonitorStatusDegraded
+	MonitorStatusUnavailable = state.MonitorStatusUnavailable
 )
 
 // DefaultStateStoreCapacity re-exported from state/.

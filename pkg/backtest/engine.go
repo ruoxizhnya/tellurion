@@ -20,11 +20,13 @@ import (
 	"github.com/spf13/viper"
 	"tellurion/pkg/backtest/cache"
 	"tellurion/pkg/backtest/metrics"
+	btstate "tellurion/pkg/backtest/state"
 	"tellurion/pkg/execalgo"
 	"tellurion/pkg/marketdata"
 	"tellurion/pkg/risk"
 	"tellurion/pkg/sandbox/wasm"
 	"tellurion/pkg/strategy"
+	"tellurion/pkg/strategy/monitor"
 )
 
 import "tellurion/pkg/domain"
@@ -86,6 +88,14 @@ type Engine struct {
 	//   - 周期性 GC    : store.Evict(keepN)  (可由 caller 调用)
 	//   - LRU 自动驱逐 : Put 超过 capacity 时旧条目自动丢弃
 	stateStore StateStore
+
+	// monitorDetector 是 run 收尾监控用的漂移检测器（CORE-V2-P2A-A）。
+	//
+	// 默认是确定性的两窗对拍（`monitor.NewTwoWindowDriftDetector`）——
+	// `pkg/ai/drift` 退役后 `DriftDetector` 一直没有生产实现，不在这里补上
+	// 就等于「读面永远 monitor_unavailable」。装配层可用 SetMonitorDriftDetector
+	// 替换；测试用它注入失败实现来驱动「失败必须响亮」那条腿。
+	monitorDetector monitor.DriftDetector
 
 	// Logger
 	logger zerolog.Logger
@@ -392,6 +402,7 @@ func NewEngine(v *viper.Viper, provider marketdata.Provider, logger zerolog.Logg
 		liveBridge:      NewLiveBridge(componentLogger),
 		executionBridge: executionBridge,
 		rng:             rng,
+		monitorDetector: monitor.NewTwoWindowDriftDetector(),
 	}
 	// QT-12：准入闸默认开（并发上限 min(GOMAXPROCS,4) + 内存预算）。
 	eng.admission = newRunAdmission(admissionFromViper(v), nil)
@@ -466,6 +477,7 @@ func NewEngineWithOptions(cfg Config, provider marketdata.Provider, opts ...Engi
 		liveBridge:      NewLiveBridge(componentLogger),
 		executionBridge: executionBridge,
 		rng:             rng,
+		monitorDetector: monitor.NewTwoWindowDriftDetector(),
 	}
 	// QT-12：默认档准入；WithRunObserver / WithRunAdmissionDisabled 覆盖。
 	eng.admission = newRunAdmission(defaultAdmissionConfig(), nil)
@@ -559,6 +571,36 @@ func (e *Engine) SetWASMShardObserver(ob WASMShardObserver) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.wasmShardObserver = ob
+}
+
+// SetMonitorDriftDetector 替换 run 收尾监控用的漂移检测器（CORE-V2-P2A-A）。
+//
+// 传 nil 是合法装配：收尾会把结论记成 `drift_detector_not_configured`
+// 并让读面显式 `monitor_unavailable` —— 「没接」不能看起来像「测了没事」。
+func (e *Engine) SetMonitorDriftDetector(d monitor.DriftDetector) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.monitorDetector = d
+}
+
+// monitorDriftDetector 是 run 内部读取检测器的唯一入口（受 e.mu 保护）。
+func (e *Engine) monitorDriftDetector() monitor.DriftDetector {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.monitorDetector
+}
+
+// GetBacktestMonitorReport 返回一次 run 的监控结论（P2a-a 读面）。
+//
+// stateFound=false 表示内存态里没有这次 run（已被 LRU 驱逐，或在别的进程里跑）；
+// stateFound=true 且 report=nil 表示状态在、但这份观测不存在（运行中 / 旧 run）。
+// 两种「没有」在 HTTP 读面上必须分开措辞，不能都当成「健康」。
+func (e *Engine) GetBacktestMonitorReport(backtestID string) (report *btstate.RunMonitorReport, stateFound bool) {
+	st, ok := e.stateStore.Get(backtestID)
+	if !ok || st == nil {
+		return nil, false
+	}
+	return st.MonitorReport(), true
 }
 
 func (e *Engine) DataAdapter() *marketdata.DataAdapter {
@@ -1221,6 +1263,11 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 	// 要跨一天活着。same_close 分支不读它（下面的 else 就是既有调用）。
 	var pendingSignals []domain.Signal
 
+	// CORE-V2-P2A-A：run 级 regime 观测（每 run 一份，不写引擎级字段）。
+	// 日循环里本来每天都算 regime 却只用于当日下单，收尾后没人看得到结论；
+	// 这里把它留成可汇总的序列，供收尾报告回答「这段时间市场是什么状态」。
+	regimeObservations := make([]btstate.RegimeObservation, 0, len(tradingDays))
+
 	for i, date := range tradingDays {
 		select {
 		case <-ctx.Done():
@@ -1287,8 +1334,10 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 		state.Tracker.SetAsOf(date)
 
 		regime, err := e.detectRegime(ctx, marketDataCache)
+		regimeFallback := false
 		if err != nil {
 			logger.Warn().Err(err).Msg("Failed to detect market regime, using default")
+			regimeFallback = true
 			regime = &cdom.MarketRegime{
 				Trend:      "sideways",
 				Volatility: "medium",
@@ -1296,6 +1345,16 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 				Timestamp:  date,
 			}
 		}
+		// CORE-V2-P2A-A：把当日观测连同「是否回落默认值」一起留下 ——
+		// 只留 Trend/Volatility 的话，「一整年 sideways」分不清是市场如此
+		// 还是检测一直失败。
+		regimeObservations = append(regimeObservations, btstate.RegimeObservation{
+			Date:       date,
+			Trend:      regime.Trend,
+			Volatility: regime.Volatility,
+			Sentiment:  regime.Sentiment,
+			Fallback:   regimeFallback,
+		})
 
 		// QT-23：当日可交易名单 = 在市名单 − 停牌。它只用于「今天能做什么」，
 		// 不用于索引；索引来源始终是 RunUniverse（上面的稀疏减法不会重排）。
@@ -1474,6 +1533,23 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 			Int("total_trades", result.TotalTrades).
 			Msg("Backtest completed")
 	}
+
+	// CORE-V2-P2A-A：run 收尾的监控汇总。挂在 state 上（此时尚未冻结，
+	// 随后由 RunBacktest 统一 Freeze），并打一条结构化日志 —— 失败也照挂，
+	// 状态是 monitor_unavailable；不阻断 run，也不静默。
+	monitorReport := buildRunMonitorReport(regimeObservations, portfolioValues, e.monitorDriftDetector(), time.Now())
+	state.SetMonitorReport(monitorReport)
+	logger.Info().
+		Str("monitor_status", monitorReport.Status).
+		Int("monitor_regime_days", monitorReport.Regime.Observations).
+		Int("monitor_regime_fallbacks", monitorReport.Regime.Fallbacks).
+		Str("monitor_dominant_regime", monitorReport.Regime.DominantTrend+"/"+monitorReport.Regime.DominantVolatility).
+		Bool("monitor_drift_available", monitorReport.Drift.Available).
+		Bool("monitor_drift_detected", monitorReport.Drift.Detected).
+		Float64("monitor_rolling_sharpe", monitorReport.Performance.RollingSharpe).
+		Float64("monitor_max_drawdown", monitorReport.Performance.MaxDrawdown).
+		Strs("monitor_unavailable", monitorReport.Unavailable).
+		Msg("run monitor summary")
 
 	return &result, nil
 }

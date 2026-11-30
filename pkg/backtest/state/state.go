@@ -92,6 +92,13 @@ type BacktestState struct {
 	// 「还没有快照（运行中 / 没走强平收尾的旧路径）」。前者仍然是一个
 	// 真实观测，不能被当成「没有」，否则读面会退回 Tracker 的空表。
 	terminalPositionsSet bool
+
+	// monitor 是 run 收尾的监控结论（CORE-V2-P2A-A）。nil = 还没算 / 没走
+	// P2a 收尾路径的旧 run —— 读面据此给显式 monitor_unavailable，
+	// 而不是编一份「一切正常」。
+	//
+	// Protected by mu.
+	monitor *RunMonitorReport
 }
 
 // StatusRunning 是 run 的运行态。契约 ResultSpec 只冻结终态三值
@@ -148,6 +155,35 @@ func (s *BacktestState) SetError(err error) bool {
 	}
 	s.Error = err
 	return true
+}
+
+// SetMonitorReport 记录 run 收尾的监控结论（CORE-V2-P2A-A）。No-op if frozen.
+//
+// 与 SetResult 同一时序：引擎在 runBacktestInternal 返回前调用，此后
+// RunBacktest 才 Freeze —— 冻结之后不再接受写入，读面读到的就是终值。
+func (s *BacktestState) SetMonitorReport(r *RunMonitorReport) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.frozen {
+		return false
+	}
+	s.monitor = r
+	return true
+}
+
+// MonitorReport 返回监控结论的副本（nil = 该 run 没有这份观测）。
+//
+// 返回副本而不是指针：读面可能在写入方还在跑时命中（运行中的 run），
+// 外泄内部指针会让调用方与引擎竞争同一个结构。
+func (s *BacktestState) MonitorReport() *RunMonitorReport {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.monitor == nil {
+		return nil
+	}
+	cp := *s.monitor
+	cp.Unavailable = append([]string(nil), s.monitor.Unavailable...)
+	return &cp
 }
 
 // SetTerminalPositions 记录强平前的期末持仓快照（QT-78）。

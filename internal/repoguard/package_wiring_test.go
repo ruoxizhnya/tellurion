@@ -101,7 +101,14 @@ var unwiredPackages = map[string]string{
 	// 不再有导入者。包本体留在 core（通用基础设施），agent 经 module 依赖使用。
 	"tellurion/pkg/sandbox/runner":      "copilot build 沙箱 runner；消费者（cmd/ai 的 adapter）已随 AI 拆仓迁入 agent 仓",
 	"tellurion/pkg/sandbox/staticcheck": "LLM 生成代码的 staticcheck 校验；消费者已随 AI 拆仓迁入 agent 仓",
-	"tellurion/pkg/strategy/monitor":    "策略健康监测（滚动指标 + 漂移）；消费者（tools 的 strategy_health 工具）已随 AI 拆仓迁入 agent 仓",
+	// 2026-11-30（CORE-V2-P2A-A）：pkg/strategy/monitor 已从本表移除 —— 它重新
+	// 有了生产导入者（pkg/backtest 的 run 收尾监控），不再是死代码。这正是本
+	// 护栏「白名单条目一旦有人用就变陈旧、必须删掉」的那条规则在起作用。
+	// 2026-11-30（CORE-V2-P1D-A）：internal/champion 是 P1d 的**身份机制**，
+	// 按 ODR-076 D2 先于实际冻结落地。它当前唯一调用者是包内守卫用例；
+	// 生产消费者是 P1d-b（填冻结值 + 读面），前置 = P1b 通过 + strategy 两单。
+	// 保留理由与重开条件在此登记，不代表它「可以一直没有消费者」。
+	"tellurion/internal/champion": "V1 champion 身份口径（编码 / 校验 / hash）；ODR-076 D2 的 a 段机制，生产消费者待 P1d-b（等 P1b + strategy 两单）",
 	// 2026-11-08（SVC-CORE-DATA-RETIRE）：pkg/mining 回到本表——它唯一的生产
 	// 导入者是 cmd/data 的 `mining` 子命令，该目录已随数据面退役整删；挖掘
 	// 流水线本体与登记账本保留（治理语义仍由 pkg/mining 自己的用例覆盖），

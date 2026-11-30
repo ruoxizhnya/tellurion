@@ -88,6 +88,69 @@ type asyncBacktestRequest struct {
 	EngineParams map[string]any `json:"engine_params,omitempty"`
 }
 
+// monitorReportSource 是监控读面对引擎的最小依赖（单测可注入假实现）。
+type monitorReportSource interface {
+	GetBacktestMonitorReport(backtestID string) (*backtest.RunMonitorReport, bool)
+}
+
+// newBacktestMonitorHandler 构造 GET /api/backtest/:id/monitor（CORE-V2-P2A-A）。
+//
+// 三种回答，一种也不许合并：
+//  1. 内存态里有结论 → 200 + 完整结论（status 为 ok / degraded）；
+//  2. 内存态在、结论没有 → 200 + monitor_unavailable + `monitor_report_missing`
+//     （运行中 / 早于本单的 run）；
+//  3. 内存态没有（异步 run 由别的进程跑 / LRU 已驱逐）→ 若 run 存在，
+//     200 + monitor_unavailable + `persisted_run_has_no_monitor_evidence`。
+//
+// 契约 DTO（BacktestResponse）不新增字段、数据库不新增列 —— 监控结论只在
+// 这个独立读面上，避免跨仓 parity 被一份运行时观测带偏。
+func newBacktestMonitorHandler(
+	source monitorReportSource,
+	lookupJob func(context.Context, string) (*backtest.Job, error),
+	now func() time.Time,
+) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		backtestID := c.Param("id")
+		report, stateFound := source.GetBacktestMonitorReport(backtestID)
+
+		if stateFound && report != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"backtest_id": backtestID,
+				"status":      report.Status,
+				"computed_at": report.ComputedAt,
+				"regime":      report.Regime,
+				"drift":       report.Drift,
+				"performance": report.Performance,
+				"unavailable": report.Unavailable,
+			})
+			return
+		}
+
+		reason := "monitor_report_missing"
+		if !stateFound {
+			reason = "persisted_run_has_no_monitor_evidence"
+			job, err := lookupJob(c.Request.Context(), backtestID)
+			if err != nil {
+				httpserver.Error(c, http.StatusInternalServerError, err)
+				return
+			}
+			if job == nil {
+				httpserver.Fail(c, http.StatusNotFound, "backtest not found")
+				return
+			}
+		}
+
+		// 不编造结论：没算出来就说没算出来，并点名是哪一种「没有」。
+		c.JSON(http.StatusOK, gin.H{
+			"backtest_id": backtestID,
+			"status":      backtest.MonitorStatusUnavailable,
+			"computed_at": now().UTC(),
+			"reason":      reason,
+			"unavailable": []string{reason},
+		})
+	}
+}
+
 func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineRegistry *contracts.EngineRegistry, jobService *backtest.JobService, marketRouter *contracts.MarketRouter, tasks *orchestrationworker.Client, provenanceReader backtestProvenanceReader, logger zerolog.Logger, strategyAssetGate *wiring.StrategyAssetGate) {
 	api := router.Group("/api/backtest")
 	{
@@ -287,6 +350,9 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 			}
 			c.JSON(http.StatusOK, job)
 		})
+
+		// CORE-V2-P2A-A：run 收尾的监控结论读面（regime + drift + 滚动指标）。
+		api.GET("/:id/monitor", newBacktestMonitorHandler(engine, jobService.GetJob, time.Now))
 
 		api.GET("/:id/report", func(c *gin.Context) {
 			backtestID := c.Param("id")
