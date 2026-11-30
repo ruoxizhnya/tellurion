@@ -1,4 +1,4 @@
-﻿package mining
+package mining
 
 import (
 	"errors"
@@ -278,6 +278,7 @@ func TestApprovalRoles(t *testing.T) {
 		}
 	})
 }
+
 // 一条只登记未批准的版本，在 Pipeline 的解析入口拿不到。
 func TestFactorLifecycle_DraftNeverComputes(t *testing.T) {
 	book := NewRegistrationBook()

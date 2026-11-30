@@ -214,4 +214,3 @@ func (p *Pipeline) Rules() (GovernanceRules, string) { return p.rules, p.rulesHa
 func normalCDF(x float64) float64 {
 	return 0.5 * (1 + math.Erf(x/math.Sqrt2))
 }
-
