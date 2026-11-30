@@ -1,0 +1,51 @@
+# E-V22-5 破坏验证日志（交易规则对拍与差异归因 I-V22.P6）
+
+依据：设计 §3 E-V22-5 行（`[R]`：`go test ./pkg/conformance -run TestTradingRuleConformance -v`
++ `reports/v2/E-V22-5/diff-attribution.md` + `TestV2Evidence`，失败条件「差异未归因」）
+与 §0 判据纪律（改坏必红、逐字节还原后必绿）。
+
+## 基线（I-V22.P6）
+
+```
+$ go test ./pkg/conformance -run "TestTradingRuleConformance|TestTradingRuleDiffAttribution" -count=1   → exit 0
+$ go test ./pkg/conformance -count=1                                                                   → exit 0
+```
+
+## 破坏 1（I-V22.P6）：删掉归因表里「卖出 1 万股 / fee」一行
+
+文件：`pkg/conformance/trading_rules_test.go`
+原始 SHA256：`8689611A2ABFCE5C93CA10CA3A857E09673B009B127F019AA747D96728349E55`
+
+改坏点：`knownDivergences` 删除「卖出 1 万股 / fee」条目
+（= 实测存在费用差异，但归因表不再承认它 —— 典型的「未归因却宣称保真」）。
+
+```
+$ go test ./pkg/conformance -run TestTradingRuleDiffAttribution -count=1        → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestTradingRuleDiffAttribution (0.00s)
+    trading_rules_test.go:302: 归因表 | 卖出 1 万股 | fee | 撮合=price=30 | 执行=price=29.985 | 差异=true | 原因=（无差异）
+    trading_rules_test.go:305:
+        	Error:      	Should be true
+        	Messages:   	卖出 1 万股 / fee 存在差异但归因表未登记 —— 未归因不得宣称保真
+FAIL
+exit status 1
+```
+
+还原：逐字节回滚 `trading_rules_test.go`
+还原后 SHA256：`8689611A2ABFCE5C93CA10CA3A857E09673B009B127F019AA747D96728349E55`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/conformance -run TestTradingRuleDiffAttribution -count=1        → exit 0
+```
+
+## 附：对拍用例的「写死期望值」为什么不是反算
+
+`TestTradingRuleConformance` 的期望值全部来自交易所制度（涨跌停价、0.01 元 tick、
+主板 100 股一手、10% 参与率），不调用被检引擎反算；tick 断言用「成交价必须是
+0.01 的整数倍且落在滑点区间内」表达，避免把浮点表示误差（`10×1.0005 = 10.004999…`）
+写成期望值。

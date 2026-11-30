@@ -13,4 +13,5 @@
 
 - `E-V17-2` — 逐笔滑点分解与账本查询的实测报告（分解四项 + 残差 + 不可判定分支），产物 `reports/v2/E-V17-2/slippage.md`，门禁 `TestSlippageDecomposition` / `TestQuery`（`pkg/ledger`）+ `TestV2Evidence`
 - `E-V22-3` — 冲击模型缺失语义与可校准性自检（core 腿：`adv<=0` 拒绝、sqrt 律、最小二乘回环），产物 `reports/v2/E-V22-3/impact-calibration.md`，门禁 `TestImpactCalibration`（`pkg/marketimpact`）+ `TestV2Evidence`；真实行情校准腿归 analytics（V-37），报告中已登记重开条件
+- `E-V22-5` — 交易规则对拍与差异归因表（规则/撮合/执行三层；未归因差异与陈旧归因均判红），产物 `reports/v2/E-V22-5/diff-attribution.md`，门禁 `TestTradingRuleConformance` / `TestTradingRuleDiffAttribution`（`pkg/conformance`）+ `TestV2Evidence`；`e2e/v2/diff_attribution_test.go` 因该包在飞而跳过，已在报告第 4 节登记
 
