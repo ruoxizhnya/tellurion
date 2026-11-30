@@ -188,11 +188,11 @@ verified-by: 2026-11-30 v2.0 门禁立单并按 ODR-075 落四条裁决（C-2 �
 |---|---|---|
 | P0a 最小 S1 | `CORE-S1-EXIT-EVIDENCE`（既有单，不另立） | ⏸ 等隔离全栈 + LLM 配额 + 授权消耗 |
 | P1a① provenance 可读 | **不立项**：三 hash + `seed` + `/provenance` 读面已可用（`pkg/backtest/provenance.go:242-374`、`cmd/analysis/handlers_backtest_provenance.go:69-93`） | ✅ 现状即证据 |
-| P1a② 重放逐位一致 | `CORE-V2-P1A-DATA-VERSION-WIRING`（填空）+ `CORE-V2-P1A-REPLAY-BITWISE`（重放证据） | ⬜ 填空可开工（等 data 语义单）；重放等填空 |
-| P1a③ 未来数据反例 | `CORE-V2-P1A-VISIBLE-AT-CROSS-REPO` | ⬜ 可立即开工 |
-| P1a④ 拒绝零报送 | `CORE-V2-P1A-CHECKORDER-ZERO-BROKER` | ⬜ 可开工（C-1 已裁：接线，ODR-075 D1） |
+| P1a② 重放逐位一致 | `CORE-V2-P1A-DATA-VERSION-WIRING`（填空）+ `CORE-V2-P1A-REPLAY-BITWISE`（重放证据）；连带 `CORE-V2-P1A-DATA-VERSION-READSTATUS` ⏸ / `CORE-V2-P1A-DATASET-HASH-PARITY` ⬜ / `CORE-V2-P1A-RESOLVE-AUTH` ⬜ | ✅ 2026-11-30（`4000ca9`）；跨仓逐字节对拍与 resolve 鉴权两个缺口已立单 |
+| P1a③ 未来数据反例 | `CORE-V2-P1A-VISIBLE-AT-CROSS-REPO` | ✅ 2026-11-30（`b5bad16` + `7cbca28`，常态 CI） |
+| P1a④ 拒绝零报送 | `CORE-V2-P1A-CHECKORDER-ZERO-BROKER` | ✅ 2026-11-30（`862e657`） |
 | P1b 原 S2 出口 | **本仓不新立**：`hypothesis_source` 在 agent 侧（`AGENT-S2-HYPOTHESIS-SOURCE` ⏸），且须 P0a 先过 | ⏸（外部） |
-| P1c 相关性 <0.5 / 含退市标的 | 退市腿落 `CORE-V2-P1C-DELISTED-UNIVERSE`；相关性判定已裁归 `tellurion-analytics`（ODR-075 D3） | ⬜ 可开工 |
+| P1c 相关性 <0.5 / 含退市标的 | 退市腿落 `CORE-V2-P1C-DELISTED-UNIVERSE`（✅ `b20bade`）；相关性判定已裁归 `tellurion-analytics`（ODR-075 D3） | ✅ 退市腿 2026-11-30 |
 | P1d 冻结 V1 | `CORE-V2-P1D-FREEZE-V1` | ⏸ 等 P1b/P1c |
 | P2a regime + drift 接主流程 | `CORE-V2-P2A-MONITOR-WIRING` | ⏸ 等 P1d |
 | P2b challenger 对照 | **不立项**：未触发（需 P2a 通过 + 动态选包 ADR Accepted） | — |
@@ -202,7 +202,7 @@ verified-by: 2026-11-30 v2.0 门禁立单并按 ODR-075 落四条裁决（C-2 �
 
 > **施工顺序（2026-11-30 裁决，ODR-075）**：**先做 C-2 的填空**（`CORE-V2-P1A-DATA-VERSION-WIRING`：成本最低、修已发生的双值 bug，且同时解锁 P1a② 与 orchestration 的重放证据）→ **C-1 接线次之**（`CORE-V2-P1A-CHECKORDER-ZERO-BROKER`）→ P1a③ / P1c 退市证据并行 → P1d / P2a 等前置。C-2 的 data 侧语义单 `DATA-V2-DATA-VERSION-SEMANTICS` 是 core 填空的硬前置。
 
-### CORE-V2-P1A-DATA-VERSION-WIRING · P1a② 前置：把 `data_version` 填进快照身份 [P0] ⬜
+### CORE-V2-P1A-DATA-VERSION-WIRING · P1a② 前置：把 `data_version` 填进快照身份 [P0] ✅ 2026-11-30（`4000ca9`）
 
 > 档 5（v2 门禁）· 来源：v2 目标 §5.1/§6 P1a② + ODR-075 D2 · 依赖：**硬前置** `tellurion-data:docs/TASKS.md` → `DATA-V2-DATA-VERSION-SEMANTICS`
 
@@ -213,8 +213,49 @@ verified-by: 2026-11-30 v2.0 门禁立单并按 ODR-075 落四条裁决（C-2 �
 - **⑤ 验收**（可机械执行）：① `go test ./pkg/backtest -run 'TestDatasetIdentity_DataVersion' -count=1` PASS（新增：对同一响应，core hash == data hash；缺版本时 hash 可见且状态为「未登记」）；② `go test ./pkg/storage ./cmd/analysis -run 'Provenance.*Unregistered|TestProvenanceView_LegacyRun' -count=1` PASS（旧 run 读面出现「早于水位登记」派生标记，且三 hash 与旧值逐字节一致）；③ 破坏验证 A：把填充改回 `""` ⇒ 用例 ① 红；破坏验证 B：把 data_version 换成时间戳（临时改测试夹具）⇒ 用例 ④ 红；④ 还原后 `git diff` 为空。
 - **⑥ 边界**：只动 `pkg/backtest/provenance.go`（取值）、`pkg/storage/run_provenance.go` 与 `cmd/analysis/handlers_backtest_provenance.go`（只读派生标记）、对应测试；`data_version` 的语义与稳定性归 data 仓。
 - **重开条件**：无（data 语义单落地即可开工）。
+- **分流（2026-11-30，主任裁决 B）**：③② 里「读面把该 run 标为未登记」这一句**本轮不落 API**，拆到 `CORE-V2-P1A-DATA-VERSION-READSTATUS`（⏸）。原因实测：留痕行 `pkg/persistence/types.go:17-32` 没有 `data_version` 列（列清单由 QT-63 固定），读面 `handlers_backtest_provenance.go:50-66` 是**冻结 15 键**且与 orchestration 逐字对齐；而 UI 在缺该字段时已渲染「数据版本未登记」，再加机器可读状态属于**重复表达**，代价却是「改列清单 + 三仓 parity 同批改」。本轮改为 run 级结构化日志三态（`resolved` / `not_configured` / `unregistered`），只输出 `data_version` 本身，不带其它敏感内容。
 
-### CORE-V2-P1A-REPLAY-BITWISE · P1a② 同一冻结输入两次 run 结果逐位一致 [P1] ⬜
+### CORE-V2-P1A-DATA-VERSION-READSTATUS · P1a② 留痕读面暴露「数据版本未登记」机器可读状态 [P2] ⏸
+
+> 档 5（v2 门禁）· 来源：v2 目标 §5.1 / ODR-075 D2 的读面腿 · 裁决：2026-11-30 主任裁决 **B（本轮只打日志，不落 API）** · 前置：**QT-63 列清单**（给 `quant.run_provenance` 加 `dataset_version` 列）+ orchestration `provenanceView` 同批对齐
+
+- **① 目标**：`GET /api/backtest/{id}/provenance` 出现一个**可判定**的状态字段（如 `data_version_status` ∈ `resolved|not_configured|unregistered`），让机器（agent / 报表）能区分「登记了版本」「装配没接」「接了但 data 没给版本」，而不是靠 UI 文案或日志。
+- **② 上下文（实测）**：`pkg/persistence/types.go:17-32` 的行结构无 `data_version` 列（注释明写列清单由 QT-63 ③-⑦ 固定，新增列须先过该单）；`cmd/analysis/handlers_backtest_provenance.go:50-66` 的 DTO 是 15 键，与 `tellurion-orchestration:internal/httpapi/provenance.go` 的 `provenanceView` 逐字对齐并有 parity 测试钉住；`pkg/backtest/provenance.go` 的 `DataVersion` 已在 2026-11-30 接线（同批日志三态）。
+- **③ 要求**：① 加列 + 写入口径（旧 run 保持 NULL，**不回填、不重算、不改写**）；② 读面派生状态字段，缺列/空值 ⇒ `unregistered`；③ 与 orchestration view **同批**改并各留 parity 测试；④ 旧 run 读面的三 hash 与旧值逐字节一致。
+- **④ 约束与非目标**：不新建版本表 / Manifest；不改 hash 算法与 `DatasetSnapshotInput` 编码；不为 UI 文案重复造字段（UI 已有「数据版本未登记」提示）。
+- **⑤ 验收**：`go test ./pkg/storage ./cmd/analysis -run 'TestProvenanceView_DataVersionStatus|TestProvenanceView_LegacyRun' -count=1` PASS（旧 run 出 `unregistered` 且三 hash 与旧值逐字节相同；新 run 出 `resolved` 或 `not_configured`）；破坏验证：把状态派生改成恒 `resolved` ⇒ 旧 run 用例红。
+- **⑥ 边界**：列与写入口径归本仓；wire 形状与 orchestration 同批；`data_version` 的生成与稳定性归 `tellurion-data`。
+- **重开条件**：orchestration 需要**机器可读**的数据版本状态（例如报表或 agent 要按版本过滤 run），且 QT-63 列清单已放行加列。
+
+### CORE-V2-P1A-DATASET-HASH-PARITY · P1a② `dataset_snapshot_hash` 跨仓逐字节对齐 [P1] ⬜
+
+> 档 5（v2 门禁）· 来源：`CORE-V2-P1A-DATA-VERSION-WIRING`（4000ca9）施工中实测的残留差异 · 跨仓：`tellurion-data`（见其台账同名条目）· 依赖：无（可独立开工）
+
+- **① 目标**：同一个请求下，core 的 `quant.run_provenance.dataset_snapshot_hash` 与 data 侧 `/datasets/resolve` 回显的 `dataset_hash` **逐字节相等**；同一份数据包在两侧只有一个身份。
+- **② 上下文（实测，2026-11-30）**：`data_version` 这一分量已由 `CORE-V2-P1A-DATA-VERSION-WIRING` 接线（`pkg/backtest/provenance.go` 的 `DatasetSnapshotInput.DataVersion`），但另有两个分量两侧口径不同：
+  - **`adjustment_basis`**：data 侧是裸口径 `qfq`；core 侧是 `qfq+unpinned` 或 `qfq+snapshot@range_start;anchors=<摘要>`（`pkg/backtest/provenance.go` 的 `adjustmentBasis*` 常量，锚点摘要随锚点存储变化）。
+  - **`calendar_hash`**：两侧各自取本仓日历（core 取本次 run 的交易日轴 `tradingDays`，data 取其库内日历）。
+  因此**今天两侧 hash 必然不等**，`CORE-V2-P1A-DATA-VERSION-WIRING` 的「对拍」只覆盖了 `data_version` 这一分量，不能当作跨仓对拍已达成。
+- **③ 要求（两条路线，条目内选定，不许两侧各自改）**：
+  - **路线 A · core+data 同批改口径**：把 `adjustment_basis` 的锚点摘要挪出 `DatasetSnapshotInput`（另立一个 `adjustment_provenance` 分量或只进日志），让两侧都算裸口径；日历统一由一侧提供（建议 data 出 `calendar_hash`，core 传引用）。取舍：口径干净、可逐字节对拍；代价是 `DatasetSnapshotInput` 与既有 9 个 run 的 hash 全部变化 —— 必须**不重算、不改写旧 run**，旧 hash 只在读面标「旧口径」。
+  - **路线 B · 定一份映射规范**：新增一份跨仓《dataset 身份口径》规范（放 `tellurion-docs`），把两侧分量映射与归一化规则写死（例如 core 的 `qfq+unpinned` 归一成 `qfq`；日历 hash 归一成「交易日轴摘要」，由 core 计算、data 在 resolve 响应里回显同一函数的输入参数）。取舍：不动 `DatasetSnapshotInput`、旧 hash 稳定；代价是两侧都要实现同一份归一化，且规范本身就是第三个真相源。
+  - 无论哪条：① 差异必须可机械复现（同一请求跑两侧，diff 出具体分量）；② 不允许靠某一侧单方面改写口径达成（例如只在 core 里把 `adjustment_basis` 写死成 `qfq` 而 data 不变）；③ 旧 run 不回填、不重算、不改写。
+- **④ 约束与非目标**：不改 `DatasetSnapshotInput` 的 hash 编码函数（除非路线 A 单独立单并说明旧 hash 处置）；不新建版本表 / Manifest；不改 `data_version` 的生成口径（归 data）；不把「两侧都失败且错误一致」当作对拍通过。
+- **⑤ 验收**（可机械执行）：① 新增 `TestDatasetHashParity_CrossRepo`（`pkg/backtest` 或 `cmd/analysis` 的跨仓对拍文件）：同一请求下 core 计算的 `dataset_snapshot_hash` == 夹具里 data 计算出的 `dataset_hash`，**逐字节**相等，输出两侧的分量 diff 作为证据；② 破坏验证：把任意一侧的 `adjustment_basis` 或 `calendar_hash` 改一位 ⇒ 用例红且 diff 指向该分量；③ 旧 run 用例：`TestDatasetHashParity_LegacyRunUntouched` 证明旧 hash 未被重算（读面三 hash 与落库值逐字节相同）。
+- **⑥ 边界**：`adjustment_basis` 与 `calendar_hash` 的**事实**分别归 `tellurion-data` 与本仓；口径统一的**规范**（若走路线 B）归 `tellurion-docs`；两侧实现同批合入，任一侧单独合入视为未完成。
+
+### CORE-V2-P1A-RESOLVE-AUTH · P1a② `/datasets/resolve` 鉴权：响亮失败而非静默降级 [P2] ⬜
+
+> 档 5（v2 门禁）· 来源：`CORE-V2-P1A-DATA-VERSION-WIRING`（4000ca9）施工中实测缺口 · 跨仓：`tellurion-data`（见其台账同名条目）· 依赖：无
+
+- **① 目标**：data 开启 secret（`data_service.token`）之后，core 的 `/datasets/resolve` 仍能取到 `data_version`；取不到时**明确报错**（或启动期就探测出来），而不是 401 后静默落成 `unregistered` —— 今天的行为会让「鉴权配错了」和「data 真的没登记版本」在留痕里长得一模一样。
+- **② 上下文（实测，2026-11-30）**：`cmd/analysis/wiring/dataset_version.go:51-56` 的 `NewDatasetVersionResolver` 只吃 `baseURL`，请求**不带** `data_service.token`；`pkg/backtest/dataset_version.go:94-100` 把任何 resolve 错误（含 401）统一映射为 `unregistered` + 一条 WARN，run 继续 —— 于是配错 token 的部署会静默产出「版本未登记」的留痕，且无人发现。
+- **③ 要求**：① 取数口带上 `data_service.token`（与其它 data 调用同源，不新增配置项、不复制 token）；② 区分**可降级的缺失**（200 且 `metadata.data_version` 为空 ⇒ `unregistered`）与**不可降级的鉴权/网络失败**（401/403 及其它非 200 ⇒ 明确错误，run 失败或启动期硬失败）；③ 启动期探测：若 `data_service.token` 已配置，则启动时对 `/datasets/resolve` 打一次探针，鉴权失败即拒绝启动（fail-fast），避免跑到第一批 run 才发现。
+- **④ 约束与非目标**：不改 data 侧鉴权实现（归 data）；不新增配置键；不把 token 写进日志 / 留痕 / 错误文本（脱敏）；不动「版本号不改变回测结果」的既有取舍（缺版本仍可降级，鉴权错误不可）。
+- **⑤ 验收**（可机械执行）：① `go test ./cmd/analysis/wiring -run TestDatasetVersionResolver_SendsToken` PASS（httptest 断言 `Authorization` 头带上 token）；② `go test ./cmd/analysis/wiring -run TestDatasetVersionResolver_UnauthorizedIsLoud` PASS（桩返回 401 ⇒ 返回可识别错误，**不是** nil-error 空版本）；③ `go test ./pkg/backtest -run TestDatasetIdentity_AuthFailureIsNotUnregistered` PASS（鉴权错误不再映射成 `unregistered`）；④ 破坏验证：把 token 头去掉 ⇒ ① 红；把 401 也当 `unregistered` ⇒ ②③ 红；⑤ 启动期探针：`go test ./cmd/analysis -run TestKernel_DataServiceAuthProbe`（配了 token 且探针 401 ⇒ 启动失败并点名 `data_service.token`）。
+- **⑥ 边界**：token 配置口径与鉴权实现归 `tellurion-data` 与本仓 `pkg/bootstrap`（既有 `data_service.token` 解析）；本单只改 resolve 取数口与降级策略。
+
+### CORE-V2-P1A-REPLAY-BITWISE · P1a② 同一冻结输入两次 run 结果逐位一致 [P1] ✅ 2026-11-30
 
 > 档 5（v2 门禁）· 来源：v2 目标 §6 P1a② · 裁决：ODR-075 D2 · 依赖：`CORE-V2-P1A-DATA-VERSION-WIRING`（否则「冻结输入」不可判定）
 
@@ -222,10 +263,11 @@ verified-by: 2026-11-30 v2.0 门禁立单并按 ODR-075 落四条裁决（C-2 �
 - **② 上下文（实测）**：现有证据只到「同参 hash 一致」（`pkg/backtest/provenance_test.go:7,297`）与 Go 内置 vs WASM 的逐位一致（`pkg/backtest/qt31_symbol_scope_test.go:509+`），**没有**「两次 run 结果逐位一致」的整链用例；`dataset_snapshot_hash` 的数据版本由 `CORE-V2-P1A-DATA-VERSION-WIRING` 补齐后，「同 hash ⇒ 同数据版本」才成立。
 - **③ 要求**：① 一条 opt-in 集成用例，用同一 `run_spec` 连跑两次（第二次冷启动或新进程，避免内存复用掩盖不确定性）；② 对结果做**规范化序列化**后比较字节：按既有 provenance 的 canonical JSON 口径（键排序、浮点格式化固定、不含时间戳 / 随机 id / 指针地址）；③ 同时断言三 hash 与 `seed` 相等；④ 结果摘要不得依赖 run 开始时间、worker 顺序或 map 迭代顺序。
 - **④ 约束与非目标**：不改引擎算法、不改指标口径、不新增结果表；不负责调度编排（那是 `ORCH-V2-P1A-REPLAY-JOB`）；**不把「两次都失败且错误文本一致」当作通过**（失败必须显式排除）。
-- **⑤ 验收**（可机械执行）：① `V2_REPLAY_IT=1 go test ./cmd/analysis/... -run TestP1A_ReplayBitwiseIdentical -count=1` PASS，输出两次的 `result_digest` 与三 hash 六元组相等；未设 `V2_REPLAY_IT` 时用例 SKIP（**SKIP 不算绿**，必须在 CI 的 v2 门禁 job 里真跑）；② 三条破坏验证各自红：seed 改 1 / 区间多一天 / 票池少一只 ⇒ `dataset_snapshot_hash` 或 `run_spec_hash` 变且 `result_digest` 不等；③ 还原后重跑绿。
+- **⑤ 验收**（可机械执行）：① `go test ./cmd/analysis -run TestP1A_ReplayBitwiseIdentical -count=1` PASS，输出两次的 `result_digest` 与三 hash 六元组相等（**2026-11-30 本单落地时去掉了 `V2_REPLAY_IT` 开关**：实测 0.05s，SKIP 不算绿，故改为常态跑进 `go test ./...`，需要临时排除时用 `-run` 选择器）；② 三条破坏验证各自红：seed 改 1 / 区间多一天 / 票池少一只 ⇒ `dataset_snapshot_hash` 或 `run_spec_hash` 变且 `result_digest` 不等；③ 还原后重跑绿。
 - **⑥ 边界**：用例与摘要口径只落在 `cmd/analysis/`（或 `pkg/backtest` 的 opt-in 集成文件）+ 测试辅助；不改 `pkg/backtest` 的生产计算路径（除非为可复现性修明确的非确定性缺陷，那要另立单）。
+- **施工记录（2026-11-30）**：`cmd/analysis/p1a_replay_bitwise_test.go`。两次独立 run（各自新建 provider + engine，`require.NotEqual` 钉住 run id 不同），三 hash 取自引擎自己写的 provenance 记录，`result_digest = sha256(canonical)` 覆盖成交（symbol|direction|qty|price|RFC3339Nano，按结果顺序不排序）+ 净值序列 + 关键指标；浮点用 `'g',17` 无损往返；刻意排除 `Trade.ID`（tracker 用 `uuid.New()`）、`response.ID`、`StartedAt/CompletedAt`。证据 `result_digest=67015354…` 两次相同、`trades=31`、`run_spec_hash=4a3c1d08…`、`dataset_snapshot_hash=5ca9a9c5…`，三次独立进程复跑同值。三条破坏验证为子用例（seed 改 1 ⇒ 只动 `run_spec_hash`，如实记录「引擎不用 RNG 撮合」；区间多一天 ⇒ 三 hash + digest 均变，31→33 笔；票池少一只 ⇒ 31→17 笔）。手工破坏：让第二次 run 复用第一次的 id ⇒ 红并指明「不是两次独立执行」，还原后复绿。**已知局限**：`engine_version=devel`（测试二进制无 VCS 构建信息），该项相等是平凡成立；若 v2 门禁要求「执行核可钉」，需构建时带 VCS 标记（另立单）。
 
-### CORE-V2-P1A-VISIBLE-AT-CROSS-REPO · P1a③ 跨仓 `visible_at` 未来数据反例 [P1] ⬜
+### CORE-V2-P1A-VISIBLE-AT-CROSS-REPO · P1a③ 跨仓 `visible_at` 未来数据反例 [P1] ✅ 2026-11-30（`b5bad16` + `7cbca28`）
 
 > 档 5（v2 门禁）· 来源：v2 目标 §6 P1a③ · 依赖：无（不依赖任何裁决）
 
@@ -236,7 +278,7 @@ verified-by: 2026-11-30 v2.0 门禁立单并按 ODR-075 落四条裁决（C-2 �
 - **⑤ 验收**（可机械执行）：`V2_PIT_IT=1 go test ./cmd/analysis/... -run TestP1A_VisibleAtFutureRowInvisible -count=1` PASS。用例必须同时给出三向断言：① 夹具行（`visible_at > as_of`）不出现在任何信号 / 成交明细中（按 `trade_date` 与 `visible_at` 双查）；② 把该行 `visible_at` 改到 `as_of` 之前重跑，结果集合**增加**（证明夹具真能影响结果）；③ 断言使用的是 data 的真实过滤路径（HTTP 桩返回原始行，过滤发生在 data 侧而非测试里先剪掉）。破坏验证：把 data 的 `visible_at` 过滤临时置为恒真 ⇒ 用例 ① 红；未设 `V2_PIT_IT` 时 SKIP（不算绿）。
 - **⑥ 边界**：夹具与断言归 core e2e / integration；过滤实现归 `tellurion-data`。
 
-### CORE-V2-P1A-CHECKORDER-ZERO-BROKER · P1a④ Mock 报送前被拒时 broker 调用次数为零 [P1] ⬜ 可开工（C-1 已裁：接线）
+### CORE-V2-P1A-CHECKORDER-ZERO-BROKER · P1a④ Mock 报送前被拒时 broker 调用次数为零 [P1] ✅ 2026-11-30（`862e657`）
 
 > 档 5（v2 门禁）· 来源：v2 目标 §6 P1a④ · 裁决：ODR-075 D1 · 依赖：无裁决依赖（risk 快照可用即可开工）
 
@@ -249,8 +291,9 @@ verified-by: 2026-11-30 v2.0 门禁立单并按 ODR-075 落四条裁决（C-2 �
 - **④ 要求**：`CheckOrder` 实现（持有 `Policy` + 装配层注入的持仓读取依赖，**不改 `OrderIntent` 冻结形状**）+ 两个消费点接线（`handlers_execution.go:178-233` 与 `ExecEngine.Submit` 真实现；stub 登记同批删除）+ 风控拒绝专用错误码（不复用模糊 400）+ 启动日志点名 `Policy.Source`（`risk_snapshot` / `builtin_default`）。**不得 fake success**。
 - **⑤ 验收**（四组，全绿才算过）：① `go test ./pkg/risk -run 'TestCheckOrder_(QuantityReject|WeightReject|HaltReject|ZeroVerdictReject|Allow)' -count=1` PASS（数量 / 权重 / 停牌 / 零值 fail-closed / 正常放行各一条）；② `go test ./cmd/analysis -run TestExecution_RejectedOrderZeroBrokerCalls -count=1` PASS（手写下单被拒时 `SubmitOrder` 调用计数 = 0，返回专用错误码如 `risk_rejected`）；③ `go test ./pkg/trading -run TestExecSubmitRiskCheck -count=1` PASS（A/B/C 三条护栏转绿，stub 登记删除）；④ 破坏验证：摘掉任一消费点的闸门 ⇒ 对应用例红且计数 1；还原后复绿。
 - **⑥ 边界**：裁决实现与消费点在本仓；规则真相源归 `tellurion-risk`；`/version` 通道性质与运行期复核见 `CORE-BROKER-RUNTIME-RECHECK`（⏸，另一件事）。
+- **施工记录（2026-11-30，`862e657`）**：`pkg/risk/checkorder.go` 实现最小裁决集（数量 → 停牌 → 单票权重），`Verdict{}` 零值即拒绝，事实查不到（依赖报错 / 权益非正 / 参考价缺失）一律落回拒绝；手工下单在 `trader.SubmitOrder` 前裁决（拒绝 ⇒ 422 `code=risk_rejected` + `rule`；闸门未装配 ⇒ 503，不留静默旁路）；`*StandardExecEngine.Submit` 真实现（先 `CheckOrder` 再接 broker），`execSubmitStubSlots` 清空。装配共用一个闸门，启动日志点名 `risk_policy_source` / `max_position_weight` / `tradability_check=not_configured`（core 无停牌数据面，以端口实现规则、装配期 nil 并显式登记，不新增数据面）。覆盖率：`checkorder.go` 语句 100%，`pkg/risk` 87.8%、`pkg/trading` 82.6%。破坏验证两处（handler 拒绝分支置假 / Submit 裁决分支置假）均红且计数 1，还原后复绿。
 
-### CORE-V2-P1C-DELISTED-UNIVERSE · P1c 回测 universe 含退市标的的证据 [P1] ⬜
+### CORE-V2-P1C-DELISTED-UNIVERSE · P1c 回测 universe 含退市标的的证据 [P1] ✅ 2026-11-30（`b20bade`）
 
 > 档 5（v2 门禁）· 来源：v2 目标 §6 P1c · 依赖：无（机制已具备）
 
@@ -260,6 +303,7 @@ verified-by: 2026-11-30 v2.0 门禁立单并按 ODR-075 落四条裁决（C-2 �
 - **④ 约束与非目标**：不为证据改引擎语义；不改 data 端点形状。
 - **⑤ 验收**（可机械执行）：`V2_DELISTED_IT=1 go test ./cmd/analysis/... -run TestP1C_DelistedUniverse -count=1` PASS，断言三条：① 退市日之前该票出现在票池（`in_universe=true`），退市日之后不再出现；② 一次真实 run 的 `listing_status` 读面输出被存档为证据（run id + 计数）；③ 与 data `listing-windows` 对拍：该区间内 `delisted` 数量与 data 返回值一致（2026-11-12 起 343 行口径）。破坏验证：关掉 listing 注入（`SetListingWindows` 传 nil）⇒ 断言 ① 红、退市票数量归零。
 - **⑥ 边界**：证据与断言在 core；数据与端点归 `tellurion-data`。
+- **施工记录（2026-11-30，`b20bade`）**：`cmd/analysis/p1c_delisted_universe_test.go`，**常态跑**（原 `V2_DELISTED_IT` 开关已移除：只依赖内存行情 + 进程内引擎，0.09s，SKIP 不算绿）。夹具 `600009.SH` List=2010-01-01 / Delist=2021-06-01 + 全程在市对照票；两段真回测（退市前 2021-04-01..06-11、退市后 2021-07-01..07-30），第二段**保留退市后 K 线**以排除「数据缺失」的假绿。证据：`in_universe_before=62 in_universe_after=0 trades_before=7 trades_after=0`，退市前 60 个交易日逐日名单均含该票。破坏验证：`SetListingWindows(nil)` ⇒ 三条腿全红（退市后仍 30 个交易日在池、7 笔退市后成交、票池规模 2≠1），还原后复绿。
 
 ### CORE-V2-P1D-FREEZE-V1 · P1d 冻结一个静态确定性 champion 与对照口径 [P2] ⏸
 
