@@ -119,6 +119,15 @@ var unwiredPackages = map[string]string{
 	// 包本体与用例保留（AUD-49 的 SetRunningCanceller 语义仍成立），但当前
 	// 没有任何 HTTP 入口能触发它 —— 重建数据服务时必须重新接线。
 	"tellurion/pkg/sync": "同步作业队列 / worker pool；唯一生产入口 cmd/data 已随 SVC-CORE-DATA-RETIRE 退役，等待数据服务重建",
+	// 2026-12-01（V2.0 W0）：V2.0 能力先写、W1/W2 接线（V-10 / V-19 / V-01）。
+	// 两个包都是设计 §1 在 W0 明确要求「先落地最小切片」的能力：
+	//   - pkg/state（V-10.P1~P3 / V-23.P2）：状态模型 + 纯转移 + InfoSet；
+	//   - pkg/feature（V-19.P2）：FeatureMap 强类型读写与显式缺失。
+	// 生产消费者（事件内核 / 引擎按键取值 / 归一化）分别在 W1/W2 接线；
+	// 到那时这两条条目会因「已有人 import」被本护栏自己报成陈旧并删除。
+	// pkg/decision 不在此列：它已有生产导入者（pkg/storage 的决策账本适配器）。
+	"tellurion/pkg/state":   "V2.0 W0 能力先写、W1/W2 接线（V-10 状态机 / V-23 InfoSet）",
+	"tellurion/pkg/feature": "V2.0 W0 能力先写、W1/W2 接线（V-19 FeatureMap；消费者在 V-20 归一化与引擎按键取值）",
 }
 
 // retiredPackages maps an import path that was deliberately deleted to the
