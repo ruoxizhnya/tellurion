@@ -18,7 +18,13 @@ package repoguard
 //	R-A  COVERAGE.md 必须存在且指向 COVERAGE.d/，且自身不写登记条目；COVERAGE.d/ 至少一个 *.md。
 //	R-B  `[R]/[Q]` 登记的每个 E-ID 必须有目录，且至少一个 *.md / *.csv / metrics.json
 //	     （文件内出现该 E-ID 字样）与非空 mutation.log，否则红；
-//	R-C  声明 none 时必须在同一文件写明「理由」，且全仓不得同时有 `[R]/[Q]` 条目；
+//	R-C  声明 none 的文件必须在同一文件写明「理由」，且**该文件自身**不得再登记
+//	     `[R]/[Q]` 条目（两者在同一个会话里互斥）。2026-12-01 订正：原规则写成
+//	     「全仓不得同时有 `[R]/[Q]`」，导致 core 第一次出现 `[R]`（W3 的 E-V17-2）
+//	     时，先前 W1/W2 会话各自写下的「本批不含产物类」none 宣言把它判红 ——
+//	     那些宣言描述的是**那个会话的批次**，不是「全仓永远没有产物」。
+//	     订正后语义按文件收窄：none 只能豁免自己这一份，跨文件不互相牵连；
+//	     同一文件里既写 none 又写产物编号仍然红（这才是「拿 none 躲证据」）。
 //	     本仓任何入库的 E-* 目录都必须显式登记（`[T]` 存量也要逐条列），未登记即 R-D 红；
 //	R-D  存在 E-* 目录却没登记 ⇒ 恒红（空目录在 R-B 已先红）；
 //	R-E  mutation.log 必须同时含四要素 —— 改坏后的失败证据（非零 exit + FAIL/failing）、
@@ -46,6 +52,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -105,8 +114,9 @@ type v2Merged struct {
 
 // v2NoneDecl 是一条 none 声明。
 type v2NoneDecl struct {
-	file   string
-	reason string
+	file     string
+	reason   string
+	products []string // 同一文件里在 none 之前出现的产物编号（互斥校验用）
 }
 
 func TestV2Evidence(t *testing.T) {
@@ -187,7 +197,7 @@ func v2MergeCoverage(t *testing.T, files []v2CoverageFile) v2Merged {
 	for _, f := range files {
 		products, tests, none, reason := v2ParseCoverage(f.text)
 		if none {
-			reg.none = append(reg.none, v2NoneDecl{file: f.name, reason: reason})
+			reg.none = append(reg.none, v2NoneDecl{file: f.name, reason: reason, products: products})
 		}
 		for _, id := range products {
 			reg.products = append(reg.products, id)
@@ -341,17 +351,73 @@ func v2CheckTestEvidence(t *testing.T, root string, reg v2Merged) {
 	}
 }
 
-// v2CheckNoneDeclaration 落实 R-C：none 必须有理由，且全仓不得同时有 `[R]/[Q]` 条目。
+// v2CheckNoneDeclaration 落实 R-C：none 必须有理由，且同一文件不得同时登记产物。
+//
+// 范围按**文件**收窄（2026-12-01 订正，见文件头 R-C）：一个会话声明「本批没有
+// 产物类证据」只豁免它自己；别的会话后来落下 `[R]/[Q]` 不该反过来判它红。
+// 「同一文件里既 none 又有产物编号」仍然红 —— 那才是拿 none 躲证据。
 func v2CheckNoneDeclaration(t *testing.T, reg v2Merged) {
 	t.Helper()
+	for _, issue := range v2NoneDeclarationIssues(reg) {
+		t.Errorf("%s", issue)
+	}
+}
+
+// v2NoneDeclarationIssues 是 R-C 的纯判定（与报告分开，便于自测规则本身）。
+func v2NoneDeclarationIssues(reg v2Merged) []string {
+	var issues []string
 	for _, decl := range reg.none {
 		if decl.reason == "" || !strings.Contains(decl.reason, "理由") {
-			t.Errorf("R-C 失败：%s 声明 none 后必须紧跟「理由：…」说明本仓为何没有 `[R]/[Q]` 产物类验收，当前为空或缺「理由」标记", decl.file)
+			issues = append(issues, "R-C 失败："+decl.file+
+				" 声明 none 后必须紧跟「理由：…」说明本会话为何没有 `[R]/[Q]` 产物类验收，当前为空或缺「理由」标记")
 		}
-		if len(reg.products) > 0 {
-			t.Errorf("R-C 失败：%s 声明 none，但全仓仍有 `[R]/[Q]` 登记 %v —— 二者互斥（none 只约束产物类，`[T]` 存量不受影响）", decl.file, reg.products)
+		if len(decl.products) > 0 {
+			issues = append(issues, "R-C 失败："+decl.file+" 同时声明 none 与 `[R]/[Q]` 登记 "+
+				strings.Join(decl.products, ",")+" —— 同一文件里二者互斥（none 只能豁免自己这一份）")
 		}
 	}
+	return issues
+}
+
+// TestV2EvidenceNoneScope 钉住 R-C 的**文件级**范围（2026-12-01 订正）。
+//
+// 背景：规则原写「全仓不得同时有 `[R]/[Q]`」，W3 第一条 `[R]`（E-V17-2）落地时
+// 把 W1/W2 两个会话各自写下的「本批不含产物类」none 宣言一起判红 —— 那等于
+// 让「后来有人交产物」反过来惩罚早先如实的会话。订正后只查本文件内部互斥。
+func TestV2EvidenceNoneScope(t *testing.T) {
+	t.Parallel()
+
+	t.Run("不同文件：none 与产物并存不报", func(t *testing.T) {
+		reg := v2Merged{
+			products: []string{"E-V17-2"},
+			none: []v2NoneDecl{{
+				file:   "w2-event-kernel-parity.md",
+				reason: "理由：本批全部为单测证据",
+			}},
+		}
+		assert.Empty(t, v2NoneDeclarationIssues(reg))
+	})
+
+	t.Run("同一文件：none 与产物并存必报", func(t *testing.T) {
+		reg := v2Merged{
+			products: []string{"E-V17-2"},
+			none: []v2NoneDecl{{
+				file:     "same-file.md",
+				reason:   "理由：写了也不该算",
+				products: []string{"E-V17-2"},
+			}},
+		}
+		issues := v2NoneDeclarationIssues(reg)
+		require.Len(t, issues, 1)
+		assert.Contains(t, issues[0], "同一文件里二者互斥")
+	})
+
+	t.Run("none 缺理由：必报", func(t *testing.T) {
+		reg := v2Merged{none: []v2NoneDecl{{file: "no-reason.md"}}}
+		issues := v2NoneDeclarationIssues(reg)
+		require.Len(t, issues, 1)
+		assert.Contains(t, issues[0], "理由")
+	})
 }
 
 // v2CheckOrphanDirs 落实 R-D：入库的 E-* 目录必须被某个登记文件认领。

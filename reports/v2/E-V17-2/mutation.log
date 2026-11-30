@@ -1,0 +1,80 @@
+# E-V17-2 破坏验证日志（滑点分解 I-V17.P3 / 账本查询 I-V17.P5）
+
+依据：设计 §3 E-V17-2 行（`[R]`：报告 + `go test ./pkg/ledger -run TestQuery -v`
++ `go test ./internal/repoguard -run TestV2Evidence -v`，失败条件「出现无法解释残差」）
+与 §0 判据纪律（每条判据至少一次「改坏必红、逐字节还原后必绿」）。
+
+本文件按施工顺序增量追加：P3 落地先记分解侧，P5 落地后补查询侧。
+
+## 基线（I-V17.P3 分解）
+
+```
+$ go test ./pkg/ledger -run TestSlippageDecomposition -count=1        → exit 0
+```
+
+## 破坏 1（I-V17.P3）：方向取号写死为 +1（卖单滑点符号反了）
+
+文件：`pkg/ledger/slippage.go`
+原始 SHA256：`A62988CF56245E9CCCEC9E01177582F2100A4A193985C2D4EE70D6F20ECA9B87`
+
+改坏点：`DecomposeSlippage` 里 `side := req.Side.sign()` 改成 `side := 1.0`
+（= 卖单跌价被算成收益，total/timing/residual 全部反号）。
+
+```
+$ go test ./pkg/ledger -run TestSlippageDecomposition -count=1        → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestSlippageDecomposition (0.00s)
+    --- FAIL: TestSlippageDecomposition/卖出：跌价才是成本（方向取号不能写反） (0.00s)
+        slippage_test.go:55:
+            	Error:      	Max difference between 30 and -29.99999999999936 allowed is 1e-06
+            	Messages:   	卖出价低于 arrival 30bps 是成本，应为正
+FAIL
+exit status 1
+```
+
+还原：逐字节回滚 `slippage.go`
+还原后 SHA256：`A62988CF56245E9CCCEC9E01177582F2100A4A193985C2D4EE70D6F20ECA9B87`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/ledger -run TestSlippageDecomposition -count=1        → exit 0
+```
+
+## 破坏 2（登记前置的门禁订正自检）：R-C 退回「全仓互斥」
+
+文件：`internal/repoguard/v2_evidence_test.go`
+原始 SHA256：`265EBF618936F0F42FD5E453AA78EE95F9176CD775F60AF5E62109414526976B`
+
+背景：R-C 原写「全仓不得同时有 `[R]/[Q]`」，本会话第一条 `[R]`（E-V17-2）落地时
+把 W1/W2 两个会话各自的「本批不含产物类」none 宣言一起判红。订正为**文件级**：
+none 只豁免自己这一份；同一文件既 none 又有产物编号仍红。
+
+改坏点：`v2NoneDeclarationIssues` 里 `len(decl.products) > 0` 改回 `len(reg.products) > 0`
+（= 恢复全仓互斥，等于让「后来交产物」惩罚早先如实的会话）。
+
+```
+$ go test ./internal/repoguard -run TestV2Evidence -count=1        → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestV2Evidence (0.05s)
+    v2_evidence_test.go:128: R-C 失败：w2-event-kernel-parity.md 同时声明 none 与 `[R]/[Q]` 登记 E-V17-2
+--- FAIL: TestV2EvidenceNoneScope (0.00s)
+    --- FAIL: TestV2EvidenceNoneScope/不同文件：none_与产物并存不报 (0.00s)
+FAIL
+exit status 1
+```
+
+还原：逐字节回滚 `v2_evidence_test.go`
+还原后 SHA256：`265EBF618936F0F42FD5E453AA78EE95F9176CD775F60AF5E62109414526976B`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./internal/repoguard -run TestV2Evidence -count=1        → exit 0
+```

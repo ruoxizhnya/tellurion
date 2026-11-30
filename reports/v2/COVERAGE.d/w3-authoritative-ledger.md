@@ -8,3 +8,8 @@
 ## [T] 单测证据
 
 - `E-V17-1` — 账本模型（主键/外键、`arrival_price` 显式未覆盖、守恒校验）与 JSONL 哈希链审计 + 日聚合双写对账，入口 `TestLedgerModel` / `TestDualAudit`（`pkg/ledger`）；破坏验证留痕在 `reports/v2/E-V17-1/` 目录
+
+## [R]/[Q] 登记项
+
+- `E-V17-2` — 逐笔滑点分解与账本查询的实测报告（分解四项 + 残差 + 不可判定分支），产物 `reports/v2/E-V17-2/slippage.md`，门禁 `TestSlippageDecomposition` / `TestQuery`（`pkg/ledger`）+ `TestV2Evidence`
+
