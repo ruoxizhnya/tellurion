@@ -21,7 +21,7 @@ verified-by: 2026-12-01 `CORE-V2-P1A-DATA-VERSION-READSTATUS` 按 ADR-043 改判
 
 > 本节 = 本轮（2026-11-11）台账重整时登记的遗留边界。此前 74 张已收口单的正文与施工记录全部在归档文件里，本文件不再镜像。
 
-### CORE-NT-SIDECAR-RC9-UPGRADE · NT 侧车 pin rc6 → rc9 与破坏性变更逐条评估 [P2] ✅ 2026-12-01
+### CORE-NT-SIDECAR-RC9-UPGRADE · NT 侧车 pin rc6 → rc9 与破坏性变更逐条评估 [P2] ✅ 2026-12-01（`8523ce3`）
 
 > 来源：2026-11-30 外部依赖复核（`reports/external-deps-2026-11-30.md` §3）登记「实际 pin 落后 3 个 RC、rc8/rc9 破坏性变更从未评估」· 主任裁决（2026-12-01）：「2.0 正式版不阻塞任何施工任务，所以不留尾巴」· 依赖：无
 
@@ -31,7 +31,7 @@ verified-by: 2026-12-01 `CORE-V2-P1A-DATA-VERSION-READSTATUS` 按 ADR-043 改判
 - **④ 约束与非目标**：只动 `nt-sidecar/` 与三处 pin 文件；**不动 core 其他包**（含 `pkg/backtest`，可能有并行会话）；不改 RunSpec 线格式与 `fill_timing` 口径；不为让测试变绿放宽断言；不追 nightly、不引入 `>=` / `~=`。
 - **⑤ 验收（可机械执行）**：① 容器（`python:3.13-slim` + rc9）`python -m pytest tests -q` → `108 passed, 37 subtests passed`；② 宿主 venv（Python 3.13.17，按 `requirements.txt` 安装）`python -m unittest discover -s tests -t .` → `Ran 108 tests … OK`；③ 破坏验证：rc9 + 旧 `catalog_path=` 形态 → `24 failed`（全部同一 `TypeError`），改成 `catalog=` 后 108 绿；④ 冒烟：`/healthz` 200、`POST /v1/backtest` 200 `completed`；⑤ 载荷对拍：`buy_and_hold`（2 标的 × 2024 全年）与 `weight_replay`（600519.SH × 2024-01）两腿的 `trades` + `equity_curve` 逐字节相同；⑥ `docker build` 成功且镜像内 `2.0.0rc9 / 3.13.18`。
 - **⑥ 边界**：侧车进程、pin 与升级文档归本仓；上游 `v2.0.0` 正式版适配**等上游 final**（重开条件：final 发布后按同一流程再走一遍）；`DOC-14` 的文档收口归 `tellurion-docs`。
-- **施工记录（2026-12-01，本单唯一 commit）**：三处 pin + README 改 rc9；`engine.py` 与 `tests/test_k14_replay.py` 的 `BacktestDataConfig` 改 `catalog=DataCatalogConfig(path=…)`；新增 [`nt-sidecar/docs/nt-2.0.0rc9-upgrade.md`](../nt-sidecar/docs/nt-2.0.0rc9-upgrade.md)（208 条破坏性变更逐条影响判定 + rc6↔rc9 等价性证据 + 下一次升级的检查清单）。
+- **施工记录（2026-12-01，`8523ce3`）**：三处 pin + README 改 rc9；`engine.py` 与 `tests/test_k14_replay.py` 的 `BacktestDataConfig` 改 `catalog=DataCatalogConfig(path=…)`；新增 [`nt-sidecar/docs/nt-2.0.0rc9-upgrade.md`](../nt-sidecar/docs/nt-2.0.0rc9-upgrade.md)（208 条破坏性变更逐条影响判定 + rc6↔rc9 等价性证据 + 下一次升级的检查清单）。
   - **实测证据**：容器 `108 passed / 37 subtests`（3.42s）；宿主 venv `Ran 108 tests … OK`（2.797s）；冒烟 `/healthz` `{"status":"ok","kernel":"nautilus"}`、回测 200 `completed` `total_return=0.2133` `orders=2` `trades=2` `equity_points=261`；镜像内 `2.0.0rc9 / 3.13.18`。rc6↔rc9 两腿载荷逐字节相同（`buy_and_hold` total_return 0.2133 / Sharpe 4.141548856416198 / 期末净值 1213300.0 / trades 2 / equity 261；`weight_replay` total_return −0.022411020000000018 / 期末净值 977588.98 / trades 3 / equity 22）。
   - **未覆盖（如实）**：K15 `dualrun -gate` 双腿未重跑（门的两侧输入已被「载荷逐字节相同」证明未变；重跑需 Go 侧构建 + 隔离栈，属并行会话可能改动的 area）；`tools/export_bars.py` 真取数未跑（需 Postgres + `ohlcv_daily_qfq`，且会改写 gitignore 的 `catalog/`；rc9 写入路径由 `test_k14_replay` 覆盖）；compose 的 `network host` 容器形态未实跑（与版本无关的既有 Windows Docker Desktop 限制，冒烟走宿主形态）。
 
