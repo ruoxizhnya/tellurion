@@ -149,3 +149,24 @@ go run ./cmd/dualrun ... -strategy quarterly -gate -out reports/test-2026-11-30/
 | W7.2 腿 2 | `w7-break-2-gate-tolerance.log` |
 | W7.2 腿 3 | `w7-break-3-ci-tool-pin.log` |
 | R1 残余取证 | `w7-residual-hermetic.log` |
+
+## 8. core 其余 ⏸ 条目重开条件复核（2026-11-30）
+
+> 判据：只看**今天的代码与运行环境**是否满足各条自己写的「重开条件」，不看台账自述。
+> 结论：**7 条全部仍不成立，无一条可开工**；逐条给出证据与「还差什么」。
+> （`X-CI-BASELINE-PIN` 是 🔶 伞条，core 腿已落并由本轮破坏验证 3 活体证明，其余仓腿归各仓，不在此表。）
+
+| 条目 | 重开条件（原文要点） | 今日证据 | 结论 / 还差什么 |
+|---|---|---|---|
+| `CORE-ANALYSISARTIFACT-RETENTION` | ADR-039 **T1 触发**：core 报告出口归零、analytics 成为唯一报告产出面 | `cmd/analysis/handlers_backtest.go:423` 仍调 `reporting.RenderHTML`；`:456` 仍调 `CompareReports`（T1 要求两个生产调用点归零） | **未触发**。差 T1（analytics 侧报告端点成为唯一产出面） |
+| `CORE-BROKER-RUNTIME-RECHECK` | 交易面进入「多环境共用一套 core」，或 `X6c` 真钱通道重开 | v2 目标 §4/§8 明写 broker **继续维持 Mock 边界**、完整订单生命周期与 broker 重连**不进入 P0~P2 前置**；`tellurion-broker:docs/TASKS.md` 的 `X6c` 仍 ⏸（外部依赖：XTP 全量适配器）；部署仍是单环境单栈（`BROKER_URL` / `BROKER_CHANNEL` 单值） | **不成立**。差 `X6c` 重开或多环境共用；且 v2 目标明确**不许提前复活** |
+| `CORE-RISK-SNAPSHOT-RELOAD` | 出现「不重启就要改风控」的运维需求，或 risk 侧提供**版本化快照的推送端点** | `tellurion-risk:docs/api-schema.md:35` 明写「**未落地**：外部推送通道」；`POST /api/risk/events` 是 core→risk 的回传（`backend→risk`），不是 risk→core 推送；全仓无该运维需求记录 | **不成立**。差 risk 的推送通道或该运维需求 |
+| `CORE-S1-EXIT-EVIDENCE` | 提供**可用的隔离全栈**（含 LLM 配额）并**授权消耗** | 今天唯一活跃全栈是共享的 `tellurion-next`（另一路会话在用，本轮 W7 也只借用其 PG 的独立库）；`docker exec tellurion-next-ai-service-1 env` 实测 `AI_API_KEY` / `AI_MODEL` **只在该容器内**；无第二套隔离全栈、无消耗授权 | **不成立**。差隔离全栈 + LLM 配额 + 授权（三项缺一不可） |
+| `CORE-V2-P1A-DATA-VERSION-READSTATUS` | orchestration 需要**机器可读**的数据版本状态，且 QT-63 列清单**放行加列** | `pkg/persistence/types.go:15` 仍写「列清单由 QT-63 ③-⑦ 固定；新增列要先过那张单」；`cmd/analysis/handlers_backtest_provenance.go` 的 DTO 仍 15 键；`tellurion-orchestration:internal/httpapi/provenance.go` 无任何 `data_version` 相关字段或需求 | **不成立**。差 QT-63 放行 + orchestration 的机器可读需求（UI 文案已表达，属重复表达） |
+| `CORE-V2-P1D-FREEZE-V1` | P1b 与 P1c 通过，且 strategy 两条身份单落地 | P1c 退市腿 ✅（`b20bade`），相关性已裁归 analytics（ODR-075 D3）；**P1b 未过**：`tellurion-agent:docs/TASKS.md` 的 `AGENT-S2-HYPOTHESIS-SOURCE` 仍 ⏸（等 S1 出口）；strategy 的 `STRATEGY-V2-P1D-EVIDENCE-REGISTRATION` / `STRATEGY-V2-P1D-FROZEN-V1-IDENTITY` 均 ⏸ | **不成立**。差 P1b 落地 + strategy 两单落地 |
+| `CORE-V2-P2A-MONITOR-WIRING` | P1d 冻结 V1 之后 | P1d 未开工（上一行） | **不成立**。差 P1d 收口 |
+
+**为什么这 7 条本轮一条都没开工**：没有一条是「实现难度」问题——分别是外部通道未重开（broker / risk / 真钱）、
+外部配额与授权未给（S1）、跨仓前置未过（P1b / strategy 两单）、以及「重复表达」的裁决（READSTATUS）。
+按各条自己写的重开条件，今天开工即等于**替主任改判据**或**伪造前置**，因此本轮只做复核、不动代码。
+
