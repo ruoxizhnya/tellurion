@@ -1,0 +1,46 @@
+# E-V12-5 破坏验证日志（I-V12.P5：出数权威归属与口径戳）
+
+依据：设计 §3 E-V12-5 行（判据「事件类型/必填字段口径固定」；命令列随契约仓
+`./engine -run TestEventVocabulary`）+ I-V12.P5 验收列（core 侧
+`go test ./pkg/backtest -run TestMetricAuthority -v`，失败条件「两套权威并行 /
+非权威悄悄出数」）。
+
+说明：契约仓 `TestEventVocabulary` 在 W0 已落地（事件词汇在 `contracts/domain/market`）；
+本条补的是 core 侧 V-12.P5 的真缺口——**权威归属校验**，故 E-V12-5 在本仓按
+`[T]` 登记 core 腿。
+
+判据测试：`TestMetricAuthority`（`go test ./pkg/backtest -run TestMetricAuthority -v`）。
+
+## 基线
+
+```
+$ go test ./pkg/backtest -run TestMetricAuthority -count=1     → exit 0
+```
+
+## 破坏 1：权威阶段与引擎对调（两套权威并行/非权威悄悄接管）
+
+文件：`pkg/backtest/metric_authority.go`
+原始 SHA256：`5983C989F73EB54B4FFE590C7B9CC65661EEA3D14F6F34E1995256325F205765`
+
+改坏点：`AuthorityPhase.AuthoritativeEngine` 把 `PhaseBeforeK3` 判成事件内核权威、
+`PhaseAfterK3` 判成日频引擎权威（= 权威归属反转，K3 前事件内核悄悄接管）。
+
+```
+$ go test ./pkg/backtest -run TestMetricAuthority -count=1     → exit 1
+```
+
+失败举证：
+
+```
+Error: Received unexpected error: backtest: 引擎 "event_kernel" 在阶段 "k3_after" 非权威...
+Error: An error is expected but got nil.  Messages: K3 后 legacy 非权威，需显式双跑
+FAIL
+```
+
+还原：逐字节回滚 `metric_authority.go`
+还原后 SHA256：`5983C989F73EB54B4FFE590C7B9CC65661EEA3D14F6F34E1995256325F205765`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/backtest -run TestMetricAuthority -count=1     → exit 0
+```

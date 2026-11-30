@@ -30,3 +30,6 @@ E-V22-3 冲击校准、E-V22-5 差异归因表）依赖 W3 的账本（`I-V17.P1
   破坏验证留痕）
 - `E-V12-3` — 账本守恒（现金+持仓市值=权益、平仓无残值、估值线性）
   （`pkg/backtest/tracker` 入口 `TestLedgerConservation`，破坏验证留痕）
+- `E-V12-5` — 出数权威归属 + 口径戳（同一时间单一权威、非权威须显式双跑、
+  `metric_caliber_id` 随指标打标）（`pkg/backtest` 入口 `TestMetricAuthority`，
+  破坏验证留痕；契约仓 `TestEventVocabulary` 在 W0 已落地）
