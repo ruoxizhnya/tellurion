@@ -55,6 +55,22 @@ const (
 	VerdictUnevaluable ScreenVerdict = "unevaluable"
 )
 
+// ScreenSurface 是海选对上层暴露的**唯一**面（I-V11.P3 / ADR-045 D8）。
+//
+// 只有 Screen：海选只有淘汰权。转正（MarkValidated / Approve）不在这张面上
+// ——那是治理签核，入口在 RegistrationBook，且必须带角色分离与证据包。
+// 上层（cmd/analysis、编排、agent 工具）依赖这个接口就**够不到**转正路径，
+// 「海选直接转正」不是靠约定禁止，而是这条路径上没有那个方法可调。
+type ScreenSurface interface {
+	Screen(ctx context.Context) ([]Record, error)
+}
+
+// 编译期断言：*Pipeline 提供海选面（登记权仍在 book 上，不在面里）。
+var _ ScreenSurface = (*Pipeline)(nil)
+
+// Screen 是海选面的实现：跑一轮「淘汰/进精验」，不提供任何转正动作。
+func (p *Pipeline) Screen(ctx context.Context) ([]Record, error) { return p.Run(ctx) }
+
 // Record 是「挖一条 → 测一条 → 用一条」的完整留痕。
 type Record struct {
 	// Candidate 是候选原文（产物是公式文本，不是代码）。
