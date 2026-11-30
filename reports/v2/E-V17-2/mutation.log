@@ -78,3 +78,44 @@ exit status 1
 ```
 $ go test ./internal/repoguard -run TestV2Evidence -count=1        → exit 0
 ```
+
+## 基线（I-V17.P5 查询）
+
+```
+$ go test ./pkg/ledger -run TestQuery -count=1        → exit 0
+```
+
+## 破坏 3（I-V17.P5）：arrival 未覆盖的成交混进滑点均值
+
+文件：`pkg/ledger/query.go`
+原始 SHA256：`41CD1C6F7DA5A61F68385A8A9BD0D80F8E36A1BB0AC47749D7FEDD4A1AA246FE`
+
+改坏点：`addFill` 里 `if !slipOK {` 改成 `if false && !slipOK {`
+（= 不可算滑点的成交按 0bps 计入均值，均值从 50 掉到 33.33）。
+
+```
+$ go test ./pkg/ledger -run TestQuery -count=1        → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestQuery (0.00s)
+    --- FAIL: TestQuery/全量切片：成交笔数/数量/成交额/费用/平均滑点 (0.00s)
+        query_test.go:80:
+            	Error:      	Not equal:
+            	            	expected: 2
+            	            	actual  : 3
+        query_test.go:81:
+            	Error:      	Max difference between 50 and 33.333333333333805 allowed is 1e-06
+FAIL
+exit status 1
+```
+
+还原：逐字节回滚 `query.go`
+还原后 SHA256：`41CD1C6F7DA5A61F68385A8A9BD0D80F8E36A1BB0AC47749D7FEDD4A1AA246FE`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/ledger -run TestQuery -count=1        → exit 0
+```

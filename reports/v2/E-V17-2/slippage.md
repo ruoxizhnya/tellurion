@@ -40,7 +40,25 @@
 | benchmark 未覆盖（无当日 VWAP） | `total` 与 `fee` 仍给出；`Undetermined = [timing, residual]` |
 | 模型冲击未覆盖（参数未校准） | `Undetermined = [impact, residual]`；不把 impact 当 0 算 |
 
-## 4. 本轮未覆盖的范围（如实登记）
+## 4. 账本查询（I-V17.P5 实测）
+
+`TestQuery` 在 3 笔成交（2 标的、3 种算法分组、跨 2 个交易日）上的真实输出：
+
+```
+全量：fills=3 qty=33000 notional=633050.00 fee=251.15 slip_avg=50.00bps
+      slip_count=2 undetermined=1
+```
+
+| 切片 | 实测 |
+|---|---|
+| 按标的 | `000001.SZ` 1 笔；`600000.SH` 2 笔（其中 1 笔 arrival 未覆盖） |
+| 按算法 | `""`（无算法单）1 笔、`twap` 1 笔、`vwap` 1 笔 |
+| 按规模（成交额分档） | small 2 笔、mid 0 笔、large 1 笔 |
+| 平均滑点 | 50.00bps（**仅** 2 笔可算；第 3 笔计入 `undetermined=1`，不参与均值） |
+| 超预算降级 | `Degraded=true`，给出 2 个交易日的日聚合；**不宣称**滑点（`Known=false`，全部计入 undetermined） |
+| 保留策略 | `KeepDays=1` 时 12-01 的 2 笔进 Archive、12-02 的 1 笔留 Hot；账本记录数不变（只分类不删除）；`KeepDays<=0` 与零时刻 `now` 均拒绝 |
+
+## 5. 本轮未覆盖的范围（如实登记）
 
 - **analytics 侧 TCA 聚合与报告**（`I-V37.*`）：不在本会话仓范围（core-only），
   由 `tellurion-analytics` 消费本仓 `pkg/ledger` 的分解结果后产出。
@@ -49,7 +67,7 @@
   「日聚合 + 差异比对」（`AggregateDaily` / `DiffAggregates`，见 `TestDualAudit`）。
 - **`I-V17.P4`（broker 对账）**：落点在 broker 仓，本会话不动。
 
-## 5. 门禁
+## 6. 门禁
 
 ```
 $ go test ./pkg/ledger -run "TestSlippageDecomposition|TestQuery" -count=1   → exit 0
