@@ -124,6 +124,15 @@ func WithRiskRulesProvider(p RiskRulesProvider) EngineOption {
 	}
 }
 
+// WithDatasetVersionResolver 注入数据版本号的取数口（CORE-V2-P1A）。
+// 传 nil 恢复「未接线」语义（provenance 的 data_version 为空 + not_configured）；
+// 非 nil 时每次 run 取一次，取不到只记 unregistered，不阻断 run。
+func WithDatasetVersionResolver(r DatasetVersionResolver) EngineOption {
+	return func(e *Engine) {
+		e.SetDatasetVersionResolver(r)
+	}
+}
+
 // WithLiveTrader 注入执行通道（QT-51：execution.ExecutionPort）。
 //
 // 实盘 / paper 的 trading.LiveTrader 需由装配层先适配成 ExecutionPort

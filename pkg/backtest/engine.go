@@ -148,6 +148,12 @@ type Engine struct {
 	// 非 nil 时每次 run 提交调用一次，取不到 hash 即 run 失败（裁-11）。
 	riskRulesProvider RiskRulesProvider
 
+	// datasetVersionResolver 是数据版本号的取数口（CORE-V2-P1A）。
+	// nil = 本部署未接线（provenance 的 data_version 记空串 + not_configured）；
+	// 非 nil 时每次 run 取一次，取不到只记 unregistered 缺口，不阻断 run
+	// —— 版本号不改变回测结果，理由见 dataset_version.go。
+	datasetVersionResolver DatasetVersionResolver
+
 	// L1 基本面缓存（P2-12）：symbol → 按可用日升序的财报序列。
 	//
 	// 只在策略声明需要（strategy.FundamentalAware）时预热一次，回测期间只读。

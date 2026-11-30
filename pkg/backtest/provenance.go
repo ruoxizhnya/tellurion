@@ -217,7 +217,24 @@ func (e *Engine) recordRunProvenance(
 	if hasIdentity {
 		identityPtr = &identity
 	}
-	rec, err := e.buildRunProvenance(state, tradingDays, runUniverse, adj, riskRules.Hash, identityPtr)
+
+	// CORE-V2-P1A：数据版本号（data 侧 /datasets/resolve 回显的
+	// `metadata.data_version`）。取不到不让 run 失败，只记 unregistered 缺口
+	// —— 见 dataset_version.go 的失败口径说明。
+	//
+	// as_of 取当前时刻：core 消费的是 data 现有全部历史，as_of 只用于
+	// visible_at 过滤；data 侧的版本号本身**不由时钟派生**（同批数据两次
+	// resolve 同值），所以「此刻可见」不会让身份随时间漂移。
+	dataVersion, dataVersionStatus := e.resolveDataVersionForRun(ctx, DatasetVersionRequest{
+		Symbols:    runUniverse,
+		Start:      state.Params.StartDate,
+		End:        state.Params.EndDate,
+		Frequency:  provenanceFrequency,
+		Adjustment: datasetVersionAdjustment,
+		AsOf:       time.Now().UTC(),
+	})
+
+	rec, err := e.buildRunProvenance(state, tradingDays, runUniverse, adj, riskRules.Hash, dataVersion, identityPtr)
 	if err != nil {
 		return err
 	}
@@ -231,6 +248,8 @@ func (e *Engine) recordRunProvenance(
 		Str("version_hash", rec.VersionHash).
 		Str("risk_rules_hash", rec.RiskRulesHash).
 		Str("risk_rules_status", riskRules.Status).
+		Str("data_version", dataVersion).
+		Str("data_version_status", dataVersionStatus).
 		Str("kernel", rec.Kernel).
 		Msg("Run provenance recorded")
 	return nil
@@ -245,6 +264,7 @@ func (e *Engine) buildRunProvenance(
 	runUniverse []string,
 	adj *adjustmentRun,
 	riskRulesHash string,
+	dataVersion string,
 	identity *StrategyAssetIdentity,
 ) (*persistence.RunProvenanceRecord, error) {
 	params := state.Params
@@ -281,11 +301,12 @@ func (e *Engine) buildRunProvenance(
 			End:   params.EndDate,
 		},
 		Frequency: provenanceFrequency,
-		// 数据版本（供应商批次 / 表水位）今天没有坐标系可填（QT-40 的
-		// aggregator 落点）。空串是「未登记」，不是「版本为空」—— 它让
-		// dataset hash 覆盖不到原始数据是否被回填，这一条如实登记在
-		// QT-63 的完成记录里，不在这里编一个假版本号。
-		DataVersion:     "",
+		// 数据版本（CORE-V2-P1A）：取 data 侧 /datasets/resolve 回显的
+		// `metadata.data_version`（`1d:<水位>+n=<行数>#c=<指纹>`）。空串只剩
+		// 两种合法含义 —— 本部署未接线（not_configured）或 data 侧没有登记
+		// 版本（unregistered），两者都在 recordRunProvenance 的日志里可见；
+		// 引擎自己不编版本号（真相在 tellurion-data，见 dataset_version.go）。
+		DataVersion:     dataVersion,
 		Calendar:        tradingDays,
 		AdjustmentBasis: adjustmentBasis,
 	}.Hash()

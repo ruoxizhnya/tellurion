@@ -179,6 +179,12 @@ type StrategyRuntimeDeps struct {
 	// 由 cmd/analysis 经 NewMarketDataRouter 构造一次后传进来；main 的
 	// walk-forward 窗口工厂拿的是同一个实例（QT-64）。
 	Router *marketdata.Router
+
+	// DataServiceURL 是 data 服务基址（CORE-V2-P1A：数据版本取数口用）。
+	// 由 cmd/analysis 在 Boot 前经 bootstrap.DataServiceURL 解析一次后注入：
+	// 本包不 import bootstrap（那是 builder 库，见文件头），也不持有第二份
+	// 默认值。空串 = 装配没传（与 data-engine 的取数面同址，正常不会为空）。
+	DataServiceURL string
 }
 
 // StrategyRuntimeModule 持有回测引擎，并在 Init 时完成对前序模块产物的
@@ -242,6 +248,11 @@ func (m *StrategyRuntimeModule) Init(context.Context) error {
 	if err := AttachRiskRulesFromConfig(engine, m.v, m.logger); err != nil {
 		return fmt.Errorf("kernel: risk rules resolve 装配失败: %w", err)
 	}
+	// CORE-V2-P1A：数据版本号的取数口。地址与取数面同源（`data_service.url`
+	// 由 cmd/analysis 在 Boot 前解析一次后注入，本包不持有默认值）；取不到
+	// 只记 unregistered，不阻断 run。walk-forward 的窗口引擎不走这里
+	// （本次范围只到主引擎）。
+	engine.SetDatasetVersionResolver(NewDatasetVersionResolver(d.DataServiceURL, m.logger))
 
 	m.Engine = engine
 	return nil

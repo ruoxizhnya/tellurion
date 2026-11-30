@@ -163,6 +163,8 @@ func assembleKernel(v *viper.Viper, store *storage.PostgresStore, logger zerolog
 		RiskEngine: riskMod,
 		ExecEngine: execMod,
 		Router:     mdRouter,
+		// CORE-V2-P1A：数据版本取数口与取数面同址（Boot 前解析的那一个）。
+		DataServiceURL: dataServiceBase,
 	})
 
 	// 三个 Noop 槽位（4/8/9）—— 理由见 cmd/analysis/wiring/modules_analysis.go 头部
