@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
+	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 )
 
 // assertLedgerIdentity 独立重算「现金 + Σ持仓×标记价」，与 GetPortfolioValue 对拍。
