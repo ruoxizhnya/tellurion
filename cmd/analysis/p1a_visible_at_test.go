@@ -23,15 +23,20 @@ package main
 //  ③ 过滤发生在桩（data 侧）而不是测试的断言里：桩记录「实际发出的行」，
 //     同一个桩、同一份原始行集，只改 visible_at 一个字段。
 //
-// 未设 `V2_PIT_IT` 时 SKIP：这条用例要跑起整个回测日循环，属于 opt-in 证据，
-// 不塞进默认 unit 套件（SKIP 不算绿，CI 由门禁显式开）。
+// 这条用例是**常态 CI 护栏**，不是手工证据：httptest 桩 + 纯内存，无外部依赖，
+// 单次 0.1 秒级，因此进 `go test ./...` 默认套件（CI 的 Test 步骤会跑到它）。
+// 早先的 `V2_PIT_IT=1` 开关已移除 —— 「未设开关即 SKIP」等于「没人在守」：
+// 将来有人改坏 data 侧 visible_at 过滤，CI 不会红。需要临时跳过时用
+// `go test -run` 选择器排除本用例，而不是焊一个静默放行的开关。
+//
+// 它跑起的是整轮回测日循环（HTTP 取数 → 日循环 → 信号 → 撮合），所以归 e2e 层；
+// 但 e2e 不等于「要外部环境」——这里的外部环境只有一个 in-process 的 data 桩。
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -320,11 +325,9 @@ func pitTradesOn(resp *backtest.BacktestResponse, day time.Time) []cdom.Trade {
 	return out
 }
 
-// TestP1A_VisibleAtFutureRowInvisible 是 P1a③ 的证据用例。
+// TestP1A_VisibleAtFutureRowInvisible 是 P1a③ 的证据用例（常态跑，不设开关）。
 func TestP1A_VisibleAtFutureRowInvisible(t *testing.T) {
-	if os.Getenv("V2_PIT_IT") == "" {
-		t.Skip("set V2_PIT_IT=1 to run the cross-repo visible_at counter-example (opt-in evidence)")
-	}
+	t.Parallel()
 
 	// 交易日：D1..D5 连续五个工作日。
 	d1 := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
