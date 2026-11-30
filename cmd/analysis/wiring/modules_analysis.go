@@ -249,10 +249,12 @@ func (m *StrategyRuntimeModule) Init(context.Context) error {
 		return fmt.Errorf("kernel: risk rules resolve 装配失败: %w", err)
 	}
 	// CORE-V2-P1A：数据版本号的取数口。地址与取数面同源（`data_service.url`
-	// 由 cmd/analysis 在 Boot 前解析一次后注入，本包不持有默认值）；取不到
-	// 只记 unregistered，不阻断 run。walk-forward 的窗口引擎不走这里
-	// （本次范围只到主引擎）。
-	engine.SetDatasetVersionResolver(NewDatasetVersionResolver(d.DataServiceURL, m.logger))
+	// 由 cmd/analysis 在 Boot 前解析一次后注入，本包不持有默认值）；token 复用
+	// 同一个 `data_service.token`（CORE-V2-P1A-RESOLVE-AUTH），不新增配置键。
+	// 取到空版本只记 unregistered；鉴权/网络失败让 run 失败。
+	// walk-forward 的窗口引擎不走这里（本次范围只到主引擎）。
+	engine.SetDatasetVersionResolver(NewDatasetVersionResolver(
+		d.DataServiceURL, m.v.GetString("data_service.token"), m.logger))
 
 	m.Engine = engine
 	return nil

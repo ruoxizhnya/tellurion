@@ -43,16 +43,30 @@ const (
 // httpDatasetVersionResolver 是 `backtest.DatasetVersionResolver` 的 HTTP 实现。
 type httpDatasetVersionResolver struct {
 	client *httpclient.Client
+	token  string
 	logger zerolog.Logger
 }
 
-// NewDatasetVersionResolver 构造取数口。baseURL 为空时请求会失败并由引擎
-// 记 unregistered（装配层已由 validateOutboundEndpoints 硬校验，不会走到这里）。
-func NewDatasetVersionResolver(baseURL string, logger zerolog.Logger) backtest.DatasetVersionResolver {
+// NewDatasetVersionResolver 构造取数口。
+//
+// token 与回测取数、网关反代同源（`data_service.token`），不新增配置键；
+// 空串 = 本部署没配，不发 Authorization 头（与 marketdata 的 HTTP provider
+// 同一口径）。baseURL 为空时请求会失败并被引擎判为取数口不可用。
+func NewDatasetVersionResolver(baseURL, token string, logger zerolog.Logger) backtest.DatasetVersionResolver {
 	return &httpDatasetVersionResolver{
 		client: httpclient.New(baseURL, datasetResolveTimeout, datasetResolveRetries),
+		token:  strings.TrimSpace(token),
 		logger: logger.With().Str("component", "data_version_resolver").Logger(),
 	}
+}
+
+// requestHeaders 是 resolve 的鉴权头。空 token 不发送 —— 空串当凭证只会
+// 换回一个 401，还会把「没配」与「配错」混成同一个现象。
+func (r *httpDatasetVersionResolver) requestHeaders() map[string]string {
+	if r.token == "" {
+		return nil
+	}
+	return map[string]string{"Authorization": "Bearer " + r.token}
 }
 
 // datasetResolveResponse 只解本次需要的两段：版本号与数据集 hash（后者只进
@@ -84,17 +98,25 @@ func (r *httpDatasetVersionResolver) ResolveDataVersion(ctx context.Context, req
 	}
 	path := datasetResolvePath + "?" + q.Encode()
 
-	resp, err := r.client.Do(ctx, httpclient.Request{Method: http.MethodGet, Path: path})
+	resp, err := r.client.Do(ctx, httpclient.Request{
+		Method:  http.MethodGet,
+		Path:    path,
+		Headers: r.requestHeaders(),
+	})
 	if err != nil {
-		return "", fmt.Errorf("data version resolve: GET %s: %w", path, err)
+		// CORE-V2-P1A-RESOLVE-AUTH：任何取数失败（401/403 由 httpclient 折成
+		// 错误、网络不可达等）都必须是「取数口不可用」，由引擎让 run 失败；
+		// 不能返回 nil-error 空版本 —— 那会被记成「data 没登记版本」。
+		return "", fmt.Errorf("%w: GET %s: %v", backtest.ErrDatasetVersionUnavailable, path, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("data version resolve: GET %s: status %d", path, resp.StatusCode)
+		return "", fmt.Errorf("%w: GET %s: status %d",
+			backtest.ErrDatasetVersionUnavailable, path, resp.StatusCode)
 	}
 
 	var out datasetResolveResponse
 	if err := json.Unmarshal(resp.Body, &out); err != nil {
-		return "", fmt.Errorf("data version resolve: decode response: %w", err)
+		return "", fmt.Errorf("%w: GET %s: decode response: %v", backtest.ErrDatasetVersionUnavailable, path, err)
 	}
 
 	version := strings.TrimSpace(out.Metadata.DataVersion)

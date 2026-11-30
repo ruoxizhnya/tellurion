@@ -219,13 +219,14 @@ func (e *Engine) recordRunProvenance(
 	}
 
 	// CORE-V2-P1A：数据版本号（data 侧 /datasets/resolve 回显的
-	// `metadata.data_version`）。取不到不让 run 失败，只记 unregistered 缺口
-	// —— 见 dataset_version.go 的失败口径说明。
+	// `metadata.data_version`）。200 + 空版本不让 run 失败，只记 unregistered
+	// 缺口；鉴权/网络失败则让 run 失败（CORE-V2-P1A-RESOLVE-AUTH）——
+	// 见 dataset_version.go 的失败口径说明。
 	//
 	// as_of 取当前时刻：core 消费的是 data 现有全部历史，as_of 只用于
 	// visible_at 过滤；data 侧的版本号本身**不由时钟派生**（同批数据两次
 	// resolve 同值），所以「此刻可见」不会让身份随时间漂移。
-	dataVersion, dataVersionStatus := e.resolveDataVersionForRun(ctx, DatasetVersionRequest{
+	dataVersion, dataVersionStatus, err := e.resolveDataVersionForRun(ctx, DatasetVersionRequest{
 		Symbols:    runUniverse,
 		Start:      state.Params.StartDate,
 		End:        state.Params.EndDate,
@@ -233,6 +234,15 @@ func (e *Engine) recordRunProvenance(
 		Adjustment: datasetVersionAdjustment,
 		AsOf:       time.Now().UTC(),
 	})
+	if err != nil {
+		// CORE-V2-P1A-RESOLVE-AUTH：401/403 / 非 200 / 网络失败是「接线或鉴权
+		// 坏了」，不是「data 没登记版本」。前者必须让 run 失败 —— 静默落成
+		// unregistered 会让配错 token 的部署看起来一切正常。
+		logger.Error().Err(err).
+			Str("data_version_status", "unavailable").
+			Msg("data version resolve failed — refusing to run without a resolvable dataset identity (auth/network failure, not a missing registration)")
+		return err
+	}
 
 	rec, err := e.buildRunProvenance(state, tradingDays, runUniverse, adj, riskRules.Hash, dataVersion, identityPtr)
 	if err != nil {

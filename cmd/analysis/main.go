@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -115,6 +116,19 @@ func main() {
 	listingBase, listingBaseErr := dataServiceURL(v)
 	if listingBaseErr != nil {
 		logger.Error().Err(listingBaseErr).Msg("listing windows seed skipped: data_service.url unresolved")
+	}
+
+	// CORE-V2-P1A-RESOLVE-AUTH：配了 data_service.token 时启动期探一次
+	// /datasets/resolve。401/403 ⇒ 拒绝启动（fail-fast），不让配错凭证的
+	// 部署跑到第一批 run 才表现为「数据版本未登记」。只拦鉴权失败：连不上
+	// 或其它状态码不拦（启动顺序归编排）。
+	if token := strings.TrimSpace(v.GetString("data_service.token")); token != "" && listingBaseErr == nil {
+		probeCtx, cancelProbe := context.WithTimeout(context.Background(), 10*time.Second)
+		probeErr := probeDataServiceToken(probeCtx, listingBase, token, httpClient, logger)
+		cancelProbe()
+		if probeErr != nil {
+			logger.Fatal().Err(probeErr).Msg("data service token rejected at startup (/datasets/resolve)")
+		}
 	}
 	listingLoader := listingseed.NewLoader(listingBase, v.GetString("data_service.token"), logger)
 	if listingBaseErr == nil && listingLoader != nil {

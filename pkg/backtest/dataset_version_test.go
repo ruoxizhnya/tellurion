@@ -6,9 +6,11 @@ package backtest
 //  1. **取到的版本进 hash**：resolver 给出 `1d:...` 时，core 的
 //     dataset_snapshot_hash 必须等于「同一份 DatasetSnapshotInput（含版本）」
 //     算出的 hash —— 也就是 data 侧 /datasets/resolve 回显的版本能对上号。
-//  2. **空不编造**：resolver 返回空 / 报错时 DataVersion 保持空串，hash 与
+//  2. **空不编造**：resolver 返回空时 DataVersion 保持空串，hash 与
 //     「未登记版本」逐位相同，状态是 unregistered（如实登记缺口，不假装有版本）。
 //  3. **未接线不失败**：resolver 为 nil 时状态是 not_configured，run 照常留痕。
+//  4. **失败要响**（CORE-V2-P1A-RESOLVE-AUTH）：resolver 报错（401/403/网络）
+//     时 run 失败，错误码 dataset_version_unavailable —— 不再压成 unregistered。
 //
 // 测的是 recordRunProvenance + 解析助手这条真实写入链（不是自己拼 hash）：
 // 「请求长什么样」「版本有没有被穿进去」都在这条链上，单测 builder 证明不了。
@@ -16,6 +18,7 @@ package backtest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -129,7 +132,8 @@ func TestDatasetIdentity_DataVersion(t *testing.T) {
 			WithDatasetVersionResolver(stub),
 		)
 
-		got, status := eng.resolveDataVersionForRun(context.Background(), DatasetVersionRequest{})
+		got, status, err := eng.resolveDataVersionForRun(context.Background(), DatasetVersionRequest{})
+		require.NoError(t, err, "200 + 空版本是可降级的合法状态")
 		assert.Empty(t, got)
 		assert.Equal(t, datasetVersionStatusUnregistered, status)
 
@@ -139,22 +143,27 @@ func TestDatasetIdentity_DataVersion(t *testing.T) {
 			capture.last(t).DatasetSnapshotHash, "空版本必须原样进 hash（DataVersion 保持空串）")
 	})
 
-	t.Run("取数失败不阻断 run", func(t *testing.T) {
-		stub := &datasetVersionStub{err: errors.New("data service 503")}
+	t.Run("取数失败让 run 失败（不静默降级）", func(t *testing.T) {
+		// CORE-V2-P1A-RESOLVE-AUTH：401/403/网络失败与「data 没登记版本」是
+		// 两件事。前者让 run 失败（错误码 dataset_version_unavailable），
+		// 否则配错 token 的部署会静默产出「版本未登记」的留痕，无人发现。
+		stub := &datasetVersionStub{err: errors.New("data service 401")}
 		capture := &provenanceCapture{}
 		eng, state, days, pool := datasetIdentityFixture(t,
 			WithRunProvenanceWriter(capture),
 			WithDatasetVersionResolver(stub),
 		)
 
-		got, status := eng.resolveDataVersionForRun(context.Background(), DatasetVersionRequest{})
+		got, status, err := eng.resolveDataVersionForRun(context.Background(), DatasetVersionRequest{})
+		require.Error(t, err, "鉴权/网络失败必须响，不能压成 unregistered")
+		assert.ErrorIs(t, err, ErrDatasetVersionUnavailable)
 		assert.Empty(t, got)
-		assert.Equal(t, datasetVersionStatusUnregistered, status)
+		assert.NotEqual(t, datasetVersionStatusUnregistered, status, "失败不是「未登记」这种合法状态")
 
-		require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop()),
-			"与 risk 规则不同：取不到数据版本只记缺口，不让 run 失败")
-		assert.Equal(t, wantDatasetHash(pool, state.Params.StartDate, state.Params.EndDate, days, ""),
-			capture.last(t).DatasetSnapshotHash)
+		err = eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop())
+		require.Error(t, err, "取不到版本身份时 run 必须失败")
+		assert.ErrorIs(t, err, ErrDatasetVersionUnavailable)
+		assert.Zero(t, capture.calls, "失败的 run 不得写出一份「版本未登记」的留痕")
 	})
 
 	t.Run("未接线记 not_configured", func(t *testing.T) {
@@ -162,7 +171,8 @@ func TestDatasetIdentity_DataVersion(t *testing.T) {
 		eng, state, days, pool := datasetIdentityFixture(t, WithRunProvenanceWriter(capture))
 		require.False(t, eng.HasDatasetVersionResolver())
 
-		got, status := eng.resolveDataVersionForRun(context.Background(), DatasetVersionRequest{})
+		got, status, err := eng.resolveDataVersionForRun(context.Background(), DatasetVersionRequest{})
+		require.NoError(t, err)
 		assert.Empty(t, got)
 		assert.Equal(t, datasetVersionStatusNotConfigured, status)
 
@@ -170,4 +180,28 @@ func TestDatasetIdentity_DataVersion(t *testing.T) {
 		assert.Equal(t, wantDatasetHash(pool, state.Params.StartDate, state.Params.EndDate, days, ""),
 			capture.last(t).DatasetSnapshotHash)
 	})
+}
+
+// TestDatasetIdentity_AuthFailureIsNotUnregistered：鉴权失败不得伪装成「未登记」。
+//
+// CORE-V2-P1A-RESOLVE-AUTH 的判据：开启 secret 后 core 仍能 resolve；取不到时
+// 必须「响」（run 失败），而不是落一条 unregistered 的留痕 —— 后者会让「token
+// 配错」和「data 真的没登记版本」在留痕里长得一模一样。
+func TestDatasetIdentity_AuthFailureIsNotUnregistered(t *testing.T) {
+	authErr := fmt.Errorf("%w: GET /datasets/resolve: status 401", ErrDatasetVersionUnavailable)
+	stub := &datasetVersionStub{err: authErr}
+	capture := &provenanceCapture{}
+	eng, state, days, pool := datasetIdentityFixture(t,
+		WithRunProvenanceWriter(capture),
+		WithDatasetVersionResolver(stub),
+	)
+
+	_, status, err := eng.resolveDataVersionForRun(context.Background(), DatasetVersionRequest{})
+	require.ErrorIs(t, err, ErrDatasetVersionUnavailable)
+	assert.NotEqual(t, datasetVersionStatusUnregistered, status, "401 不是「data 没登记版本」")
+	assert.NotEqual(t, datasetVersionStatusNotConfigured, status, "也不是「本部署没接线」")
+
+	require.ErrorIs(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop()),
+		ErrDatasetVersionUnavailable, "鉴权失败必须让 run 失败")
+	assert.Zero(t, capture.calls, "失败的 run 不得留痕")
 }

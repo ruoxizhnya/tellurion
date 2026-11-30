@@ -42,7 +42,7 @@ func TestDatasetVersionResolver_ParsesDataVersion(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	resolver := NewDatasetVersionResolver(ts.URL, zerolog.Nop())
+	resolver := NewDatasetVersionResolver(ts.URL, "", zerolog.Nop())
 	got, err := resolver.ResolveDataVersion(context.Background(), datasetVersionRequest())
 	require.NoError(t, err)
 	assert.Equal(t, version, got)
@@ -67,7 +67,7 @@ func TestDatasetVersionResolver_BlankVersionIsNotAnError(t *testing.T) {
 			_, _ = w.Write([]byte(body))
 		}))
 
-		got, err := NewDatasetVersionResolver(ts.URL, zerolog.Nop()).
+		got, err := NewDatasetVersionResolver(ts.URL, "", zerolog.Nop()).
 			ResolveDataVersion(context.Background(), datasetVersionRequest())
 		require.NoError(t, err, "缺版本不是取数错误：引擎侧记 unregistered")
 		assert.Empty(t, got, "不编造版本号（body=%s）", body)
@@ -83,7 +83,7 @@ func TestDatasetVersionResolver_Errors(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(status)
 			}))
-			_, err := NewDatasetVersionResolver(ts.URL, zerolog.Nop()).
+			_, err := NewDatasetVersionResolver(ts.URL, "", zerolog.Nop()).
 				ResolveDataVersion(context.Background(), datasetVersionRequest())
 			require.Error(t, err, "status=%d 必须报错", status)
 			ts.Close()
@@ -96,8 +96,48 @@ func TestDatasetVersionResolver_Errors(t *testing.T) {
 		}))
 		defer ts.Close()
 
-		_, err := NewDatasetVersionResolver(ts.URL, zerolog.Nop()).
+		_, err := NewDatasetVersionResolver(ts.URL, "", zerolog.Nop()).
 			ResolveDataVersion(context.Background(), datasetVersionRequest())
 		require.Error(t, err, "解不出响应 = 取不到版本，不能当空版本悄悄放过")
 	})
+}
+
+// CORE-V2-P1A-RESOLVE-AUTH：data 开启 secret 后，取数口必须带上 token，
+// 且鉴权失败要「响」——不能压成 nil-error 空版本（那会被引擎记成 unregistered）。
+func TestDatasetVersionResolver_SendsToken(t *testing.T) {
+	var gotAuth string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"dataset_hash":"abc","metadata":{"data_version":"1d:x+n=1#c=aa"}}`))
+	}))
+	defer ts.Close()
+
+	got, err := NewDatasetVersionResolver(ts.URL, "svc-token", zerolog.Nop()).
+		ResolveDataVersion(context.Background(), datasetVersionRequest())
+	require.NoError(t, err)
+	assert.Equal(t, "1d:x+n=1#c=aa", got)
+	assert.Equal(t, "Bearer svc-token", gotAuth, "resolve 必须与其它 data 调用同源带 Bearer")
+
+	// 空 token 不得发 Authorization（与行情取数同一口径：空串 = 本部署没配）。
+	gotAuth = ""
+	_, err = NewDatasetVersionResolver(ts.URL, "", zerolog.Nop()).
+		ResolveDataVersion(context.Background(), datasetVersionRequest())
+	require.NoError(t, err)
+	assert.Empty(t, gotAuth, "空 token 不得发送 Authorization 头")
+}
+
+func TestDatasetVersionResolver_UnauthorizedIsLoud(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError} {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+		}))
+
+		got, err := NewDatasetVersionResolver(ts.URL, "svc-token", zerolog.Nop()).
+			ResolveDataVersion(context.Background(), datasetVersionRequest())
+		require.Error(t, err, "status=%d 必须返回可识别错误，而不是空版本", status)
+		assert.ErrorIs(t, err, backtest.ErrDatasetVersionUnavailable,
+			"status=%d 的错误必须可被引擎判定为「取数口不可用」", status)
+		assert.Empty(t, got)
+		ts.Close()
+	}
 }

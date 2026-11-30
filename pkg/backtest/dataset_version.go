@@ -13,15 +13,27 @@ package backtest
 // HTTP 实现在 cmd/analysis/wiring。
 //
 // 与 risk 规则的关键不对称（刻意如此）：risk 规则取不到时 run 失败（裁-11，
-// 因为「同类规则不同结果」是正确性问题）；数据版本取不到只让 dataset 身份留下
-// 一个**已登记的缺口**（status = unregistered + WARN），run 继续跑 —— 回测
-// 结果本身不因为这个版本号而不同，角色是「事后能不能证明用的是哪版数据」。
+// 因为「同类规则不同结果」是正确性问题）；数据版本**只缺登记**（200 且
+// metadata.data_version 为空）时同样不让 run 失败 —— 回测结果本身不因为这个
+// 版本号而不同，角色是「事后能不能证明用的是哪版数据」。
+//
+// 但「取不到」与「没登记」必须分开（CORE-V2-P1A-RESOLVE-AUTH）：401/403 /
+// 其它非 200 / 网络失败是**接线或鉴权坏了**，让它静默落成 unregistered 会把
+// 「token 配错」伪装成「data 没登记版本」。这类失败返回
+// ErrDatasetVersionUnavailable，run 失败。
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
+
+// ErrDatasetVersionUnavailable 表示取数口本身不可用（鉴权失败 / 非 200 / 网络）。
+//
+// 与「200 且版本为空」的 unregistered 严格区分：前者是故障，后者是合法缺口。
+var ErrDatasetVersionUnavailable = errors.New("dataset_version_unavailable")
 
 // DatasetVersionRequest 是一次 resolve 的输入（与 data /datasets/resolve 的
 // 查询参数同源）。
@@ -78,33 +90,31 @@ const datasetVersionAdjustment = "qfq"
 
 // resolveDataVersionForRun 取本次 run 的数据版本号与它的状态。
 //
-// 失败口径（与 risk 规则刻意不同）：取数口未注入 ⇒ not_configured；报错或
-// 返回空白 ⇒ unregistered（WARN 一次，run 继续）。理由：版本号不改变回测
-// 结果，缺它只是「事后无法证明当初用的是哪版数据」——把它当 correctness
-// gate 会让一次 data 侧抖动废掉整批回测，而那批结果本身仍然可复现。
-func (e *Engine) resolveDataVersionForRun(ctx context.Context, req DatasetVersionRequest) (version string, status string) {
+// 失败口径（CORE-V2-P1A-RESOLVE-AUTH）：
+//   - 取数口未注入 ⇒ not_configured（唯一「本部署没接线」的合法状态）；
+//   - 取数口报错（401/403 / 其它非 200 / 网络）⇒ ErrDatasetVersionUnavailable，
+//     run 失败 —— 让鉴权配错响亮暴露，而不是落一条「版本未登记」的留痕；
+//   - 200 且版本为空 ⇒ unregistered（合法缺口，WARN 一次，run 继续）。
+func (e *Engine) resolveDataVersionForRun(ctx context.Context, req DatasetVersionRequest) (version string, status string, err error) {
 	e.mu.RLock()
 	r := e.datasetVersionResolver
 	e.mu.RUnlock()
 
 	if r == nil {
-		return "", datasetVersionStatusNotConfigured
+		return "", datasetVersionStatusNotConfigured, nil
 	}
 
-	got, err := r.ResolveDataVersion(ctx, req)
-	if err != nil {
-		e.logger.Warn().Err(err).
-			Str("data_version_status", datasetVersionStatusUnregistered).
-			Msg("data version resolve failed — dataset identity records an unregistered version (run continues)")
-		return "", datasetVersionStatusUnregistered
+	got, resolveErr := r.ResolveDataVersion(ctx, req)
+	if resolveErr != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrDatasetVersionUnavailable, resolveErr)
 	}
 	if v := strings.TrimSpace(got); v != "" {
-		return v, datasetVersionStatusResolved
+		return v, datasetVersionStatusResolved, nil
 	}
 
 	e.logger.Warn().
 		Str("data_version_status", datasetVersionStatusUnregistered).
 		Str("frequency", req.Frequency).
 		Msg("data service returned no data_version — dataset identity records an unregistered version (run continues)")
-	return "", datasetVersionStatusUnregistered
+	return "", datasetVersionStatusUnregistered, nil
 }
