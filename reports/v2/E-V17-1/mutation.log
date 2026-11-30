@@ -42,3 +42,40 @@ exit status 1
 ```
 $ go test ./pkg/ledger -run TestLedgerModel -count=1        → exit 0
 ```
+
+## 基线（I-V17.P2 审计链）
+
+```
+$ go test ./pkg/ledger -run TestDualAudit -count=1        → exit 0
+```
+
+## 破坏 2（I-V17.P2）：跳过审计行 hash 重算（篡改不再被发现）
+
+文件：`pkg/ledger/audit.go`
+原始 SHA256：`AC22215DAF7522937A1E155AD1E6AD66C99DBBB8D65255D98B8065FD56179C34`
+
+改坏点：`VerifyAudit` 里 `if got != rec.Hash` 改成 `if got != rec.Hash && false`
+（= 只比 prev_hash 不比内容，payload 改了也放过）。
+
+```
+$ go test ./pkg/ledger -run TestDualAudit -count=1        → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestDualAudit (0.00s)
+    --- FAIL: TestDualAudit/篡改_payload：链立即断 (0.00s)
+        audit_test.go:74:
+            	Error:      	An error is expected but got nil.
+FAIL
+exit status 1
+```
+
+还原：逐字节回滚 `audit.go`
+还原后 SHA256：`AC22215DAF7522937A1E155AD1E6AD66C99DBBB8D65255D98B8065FD56179C34`
+（还原前后 SHA256 一致，逐字节相同）
+
+```
+$ go test ./pkg/ledger -run TestDualAudit -count=1        → exit 0
+```

@@ -7,4 +7,4 @@
 
 ## [T] 单测证据
 
-- `E-V17-1` — 账本模型（主键/外键、`arrival_price` 显式未覆盖、守恒校验），入口 `TestLedgerModel`（`pkg/ledger`）；破坏验证留痕在 `reports/v2/E-V17-1/` 目录
+- `E-V17-1` — 账本模型（主键/外键、`arrival_price` 显式未覆盖、守恒校验）与 JSONL 哈希链审计 + 日聚合双写对账，入口 `TestLedgerModel` / `TestDualAudit`（`pkg/ledger`）；破坏验证留痕在 `reports/v2/E-V17-1/` 目录
