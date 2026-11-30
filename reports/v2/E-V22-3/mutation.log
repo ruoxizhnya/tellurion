@@ -42,9 +42,15 @@ exit status 1
 $ go test ./pkg/marketimpact -run TestImpactCalibration -count=1        → exit 0
 ```
 
-## 附：Sigma=0 边界为什么要保留
+## 附：`Sigma==0` 边界的最终裁决（2026-12-01 收紧）
 
 改造过程中曾把 `Sigma==0` 也判为非法，`pkg/backtest/execution` 的既有契约用例
 `TestImpact_SigmaZeroNoImpact` 立即变红（该用例文档化「Sigma=0 = 未选冲击模型」，
-且 `pkg/backtest` 本会话禁改）。按「设计点名缺陷是 `adv<=0 返回 0`」收窄后，
-该边界保持零冲击，`pkg/backtest/execution` 全绿；`Sigma<0`/NaN 仍拒绝。
+且 `pkg/backtest` 本会话禁改）。当时的处置是按设计点名的缺陷（`adv<=0 返回 0`）
+收窄，保留 `Sigma==0` 的零冲击边界。
+
+随后该边界被**收紧为「0 = 未校准」**（语义理由见
+`reports/v2/E-V22-3/impact-calibration.md` §5，由 `pkg/backtest` 的 owner 侧同步
+调整契约用例）。本会话的消费侧用例 `TestCostModel_ImpactModelErrorFallsBackToFixed`
+据此断言：`adv<=0`、`Sigma<0`、`Sigma==0` 三条路径**都退 fixed haircut**，
+「未校准」在执行价上可见而不是零成本。
