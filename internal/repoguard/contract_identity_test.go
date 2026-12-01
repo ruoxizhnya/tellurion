@@ -136,7 +136,7 @@ var shadowContractNameBaseline = map[string]string{
 // 被 import。
 func TestLegacyContractPackagesNotRebuilt(t *testing.T) {
 	t.Parallel()
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 
 	var rebuilt []string
 	for _, dir := range legacyContractDirs {
@@ -162,7 +162,7 @@ func TestLegacyContractPackagesNotRebuilt(t *testing.T) {
 // 是指向契约包的别名。
 func TestFacadeReexportsStayAliasesIntoContracts(t *testing.T) {
 	t.Parallel()
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 
 	names := contractExportedTypeNames(t, root)
 
@@ -212,7 +212,7 @@ func TestFacadeReexportsStayAliasesIntoContracts(t *testing.T) {
 // 顶层声明，要么是**指向契约包的别名**，要么就是第二份形状。
 func TestNoUnlistedShadowContractTypeDeclarations(t *testing.T) {
 	t.Parallel()
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 
 	names := contractExportedTypeNames(t, root)
 
@@ -296,7 +296,7 @@ func TestNoUnlistedShadowContractTypeDeclarations(t *testing.T) {
 // 而 .py 里这三串没有合法的散文用途。
 func TestMigratedPathsNotReadBySidecarCode(t *testing.T) {
 	t.Parallel()
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 
 	var hits []string
 	pyFiles := 0

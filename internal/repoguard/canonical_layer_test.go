@@ -77,7 +77,7 @@ var directTableAccessBaseline = map[string]string{
 func TestNoNewDirectPhysicalTableAccess(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 
 	violations := map[string][]string{} // file -> 命中的表名
 	stale := []string{}                 // 基线里已不再命中的文件

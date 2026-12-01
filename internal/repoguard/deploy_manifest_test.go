@@ -21,6 +21,8 @@ import (
 	"regexp"
 	"sort"
 	"testing"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 var (
@@ -31,13 +33,16 @@ var (
 	composeCmd      = regexp.MustCompile(`command: \["/app/([a-zA-Z0-9_-]+)"`)
 )
 
+// repoRoot 返回仓库根的绝对路径。
+//
+// 2026-12-01（门禁专项）：这里曾自己写一遍 `filepath.Abs(filepath.Join("..", ".."))`，
+// 而仓内另有 ~25 个测试文件各写一遍**相对**根。相对根交给 `WalkDir` 时，第一个
+// entry 的 Name() 就是 `..`，任何「跳过隐藏目录」的剪枝会在第一步把整棵树剪掉
+// （clip_provenance 的护栏曾因此空转）。现在统一走 pkg/testutil/scan：
+// 绝对路径 + `go.mod` 存在性自检，根走偏立刻红，而不是安静地扫到零个文件。
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatalf("解析仓根失败: %v", err)
-	}
-	return root
+	return scan.RepoRoot(t)
 }
 
 func readFile(t *testing.T, path string) string {

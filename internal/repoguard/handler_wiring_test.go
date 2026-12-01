@@ -50,7 +50,7 @@ var unwiredHandlers = map[string]unwiredHandlerDoc{}
 func TestEveryHandlerConstructorIsRegistered(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 	dir := filepath.Join(root, "cmd", "analysis")
 
 	constructors, wired, err := scanHandlerWiring(dir)

@@ -87,7 +87,7 @@ const factorRosterThreshold = 3
 func TestNoBypassOfFactorRegistry(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 
 	kernelViolations := map[string][]string{} // file -> 引用的内核方法
 	rosterViolations := map[string]int{}      // file -> 名册常量引用数

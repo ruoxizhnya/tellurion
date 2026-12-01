@@ -63,7 +63,7 @@ type registryCallViolation struct {
 func TestExecutionPathDoesNotUseSharedRegistryInstances(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 	violations, scanned := scanSharedRegistryGetCalls(root)
 
 	sorted := append([]registryCallViolation(nil), violations...)
@@ -84,7 +84,7 @@ func TestExecutionPathDoesNotUseSharedRegistryInstances(t *testing.T) {
 func TestRegistryGetGuardSeesTheExecutionPath(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 	_, scanned := scanSharedRegistryGetCalls(root)
 
 	require.Contains(t, scanned, registryGuardProviderFile,
@@ -104,7 +104,7 @@ func TestRegistryGetGuardSeesTheExecutionPath(t *testing.T) {
 func TestProviderImplementationResolvesInstancesPerRun(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 	rel := filepath.FromSlash(registryGuardProviderFile)
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filepath.Join(root, rel), nil, 0)

@@ -26,12 +26,15 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 func TestFactorCachePersistenceIsRetired(t *testing.T) {
 	t.Parallel()
 
 	root := repoRoot(t)
+	scanned := 0
 	readWriteSQL := regexp.MustCompile(
 		`(?i)\b(?:FROM|INTO|UPDATE|JOIN)\s+(?:public\.)?factor_cache\b` +
 			`|(?:CREATE|ALTER|TRUNCATE)\s+(?:TABLE[^;]{0,40})?(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:public\.)?factor_cache\b`)
@@ -46,6 +49,7 @@ func TestFactorCachePersistenceIsRetired(t *testing.T) {
 			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
+			scanned++
 			rel, relErr := filepath.Rel(root, path)
 			if relErr != nil {
 				return relErr
@@ -65,6 +69,9 @@ func TestFactorCachePersistenceIsRetired(t *testing.T) {
 			t.Fatalf("扫描 %s 失败: %v", dir, err)
 		}
 	}
+
+	// 自证：真扫到了生产代码（pkg/internal/cmd 合计 > 200 个；下限取保守值）。
+	scan.RequireScanned(t, scanned, 200, "pkg / internal / cmd 下的生产 Go 文件（factor_cache 退役扫描）")
 
 	// 正向对照：DROP 必须真实存在且只有一条。
 	postgres := stripGoLineComments(readFile(t, filepath.Join(root, "pkg", "storage", "postgres.go")))

@@ -29,6 +29,8 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 // 配置在仓库根的 config/ 下。路径经 repoRootForTest 用编译期文件路径定位
@@ -141,9 +143,10 @@ func TestCompose_DefaultRateLimitIs100AndOverridable(t *testing.T) {
 	root := repoRootForTest(t)
 
 	var offenders []string
+	scanned := 0
 	require.NoError(t, filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return nil
+			return walkErr
 		}
 		if d.IsDir() {
 			switch d.Name() {
@@ -156,9 +159,10 @@ func TestCompose_DefaultRateLimitIs100AndOverridable(t *testing.T) {
 		if ext != ".yml" && ext != ".yaml" {
 			return nil
 		}
+		scanned++
 		body, readErr := os.ReadFile(path)
 		if readErr != nil {
-			return nil
+			return readErr
 		}
 		if hardcoded.Match(body) {
 			rel, _ := filepath.Rel(root, path)
@@ -168,4 +172,8 @@ func TestCompose_DefaultRateLimitIs100AndOverridable(t *testing.T) {
 	}))
 	assert.Empty(t, offenders,
 		"部署面里出现了写死的 100000：env 覆盖会失效。e2e 高额度请用命令行 RATE_LIMIT_PER_MINUTE=100000")
+
+	// 自证：真的扫到了部署面。走空时 offenders 必然为空 —— 那就是一条假绿。
+	// 实测仓内（除 reports/）有 15 个 yml/yaml，下限取 5 的保守值。
+	scan.RequireScanned(t, scanned, 5, "部署面 yml/yaml 文件（100000 硬编码扫描）")
 }

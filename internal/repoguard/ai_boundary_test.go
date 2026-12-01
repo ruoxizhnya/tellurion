@@ -37,12 +37,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 func TestAILayerIsGoneFromCore(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := scan.RepoRoot(t)
 	mod := readModulePath(t, root)
 	aiPrefix := mod + "/pkg/ai"
 	agentPrefix := "github.com/ruoxizhnya/tellurion-agent"
@@ -56,6 +58,7 @@ func TestAILayerIsGoneFromCore(t *testing.T) {
 
 	// 不变量 2+3：core 的任何生产代码不得 import pkg/ai 或 agent 模块。
 	var violations []string
+	var scanned int
 
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -73,6 +76,7 @@ func TestAILayerIsGoneFromCore(t *testing.T) {
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			return nil
 		}
+		scanned++
 
 		raw, rerr := os.ReadFile(path)
 		if rerr != nil {
@@ -109,6 +113,9 @@ func TestAILayerIsGoneFromCore(t *testing.T) {
 		"core 对 AI 层的依赖必须为零（AI 拆仓阶段 2 的不变量）。"+
 			"下面这些 import 是反向边，必须消除：\n%s",
 		strings.Join(violations, "\n"))
+
+	// 自证：真扫到了生产代码（全仓 > 200 个；下限取保守值，理由见 scan 包注释）。
+	scan.RequireScanned(t, scanned, 200, "全仓生产 Go 文件（AI 边界扫描）")
 }
 
 // importerDirRel returns the module-relative (slash-separated) directory of

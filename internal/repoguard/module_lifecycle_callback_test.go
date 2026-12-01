@@ -79,7 +79,7 @@ type moduleLifecycleViolation struct {
 func TestModuleLifecycleMethodsNeverCallBackModule(t *testing.T) {
 	t.Parallel()
 
-	violations, _, _, err := scanModuleLifecycleCallbacks(filepath.Join("..", ".."))
+	violations, _, _, err := scanModuleLifecycleCallbacks(repoRoot(t))
 	require.NoError(t, err)
 
 	msgs := make([]string, 0, len(violations))
@@ -101,7 +101,7 @@ func TestModuleLifecycleMethodsNeverCallBackModule(t *testing.T) {
 func TestModuleLifecycleCallbackGuardSeesTheTree(t *testing.T) {
 	t.Parallel()
 
-	_, scanned, lifecycleMethods, err := scanModuleLifecycleCallbacks(filepath.Join("..", ".."))
+	_, scanned, lifecycleMethods, err := scanModuleLifecycleCallbacks(repoRoot(t))
 	require.NoError(t, err)
 
 	assert.Contains(t, scanned, "pkg/kernel/adapters.go",

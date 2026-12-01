@@ -101,7 +101,7 @@ var recoveryCallSites = []struct {
 func TestRecoveryFunctionsAreCalledFromTheRightPlace(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 
 	for _, want := range recoveryCallSites {
 		declPath := filepath.Join(root, filepath.FromSlash(want.declFile))
@@ -241,7 +241,7 @@ func contains(xs []string, want string) bool {
 func TestProductionCallSiteWalkerSeesTheTree(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 	sites, err := productionCallSites(root, "Info")
 	require.NoError(t, err)
 	require.NotEmpty(t, sites,

@@ -29,6 +29,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 func TestRedisRetiredArtifactsStayGone(t *testing.T) {
@@ -61,6 +63,7 @@ func TestNoGoRedisDependencyOrImport(t *testing.T) {
 	}
 
 	// 排除 repoguard 自身：本文件在断言里含有该字面量，不能自证其罪。
+	scanned := 0
 	err := filepath.Walk(filepath.Join(root), func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -74,6 +77,7 @@ func TestNoGoRedisDependencyOrImport(t *testing.T) {
 		if !strings.HasSuffix(path, ".go") {
 			return nil
 		}
+		scanned++
 		src, readErr := os.ReadFile(path)
 		if readErr != nil {
 			return readErr
@@ -87,6 +91,9 @@ func TestNoGoRedisDependencyOrImport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("扫描 .go 文件失败：%v", err)
 	}
+
+	// 自证：除 repoguard 外的全仓 .go 文件 > 200 个，下限取保守值。
+	scan.RequireScanned(t, scanned, 200, "全仓 Go 文件（go-redis 残留扫描）")
 }
 
 func TestDeployAndConfigSurfacesHaveNoRedis(t *testing.T) {

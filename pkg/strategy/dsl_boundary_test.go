@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"tellurion/pkg/expression"
+	"tellurion/pkg/testutil/scan"
 )
 
 // dslForbiddenImports 是 DSL 宿主禁止 import 的包根（边界匹配：精确或子包）。
@@ -43,7 +44,7 @@ var dslForbiddenImports = []struct {
 
 // TestDSLBoundary 执法 DSL 宿主的依赖方向与语言面。
 func TestDSLBoundary(t *testing.T) {
-	root := filepath.Join("..", "..")
+	root := scan.RepoRoot(t)
 	scanRoots := []string{
 		"pkg/expression",          // 表达式 DSL 内核
 		"pkg/strategy/expression", // 策略侧 DSL 宿主

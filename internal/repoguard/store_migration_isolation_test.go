@@ -114,7 +114,7 @@ type ctorCall struct {
 func TestMigratingStoreConstructorHasNoDefaultBuildTestCallers(t *testing.T) {
 	t.Parallel()
 
-	calls, scanned, err := scanStoreConstructorCalls(filepath.Join("..", ".."))
+	calls, scanned, err := scanStoreConstructorCalls(repoRoot(t))
 	require.NoError(t, err)
 
 	// 覆盖面自检（照 module_lifecycle 的格式先例）： walker 瞎了的时候「没有违规」
@@ -144,7 +144,7 @@ func TestMigratingStoreConstructorHasNoDefaultBuildTestCallers(t *testing.T) {
 func TestMigratingStoreConstructorProductionCallersAreNamed(t *testing.T) {
 	t.Parallel()
 
-	calls, _, err := scanStoreConstructorCalls(filepath.Join("..", ".."))
+	calls, _, err := scanStoreConstructorCalls(repoRoot(t))
 	require.NoError(t, err)
 
 	var unexpected, stale []string
@@ -185,7 +185,7 @@ func TestMigratingStoreConstructorProductionCallersAreNamed(t *testing.T) {
 func TestNoMigrateConstructorHasZeroProductionCallers(t *testing.T) {
 	t.Parallel()
 
-	calls, _, err := scanStoreConstructorCalls(filepath.Join("..", ".."))
+	calls, _, err := scanStoreConstructorCalls(repoRoot(t))
 	require.NoError(t, err)
 
 	// 自检腿：不迁移入口必须真的被默认构建的测试用着。若一个调用方都没抓到，
@@ -360,7 +360,7 @@ func TestStoreConstructorGuardDoesNotMatchItsOwnProse(t *testing.T) {
 	t.Parallel()
 
 	const self = "internal/repoguard/store_migration_isolation_test.go"
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 
 	calls, scanned, err := scanStoreConstructorCalls(root)
 	require.NoError(t, err)

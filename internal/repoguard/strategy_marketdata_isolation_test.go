@@ -32,6 +32,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 // strategyDir 是被隔离的策略包根目录（相对仓库根，slash 分隔）。
@@ -41,10 +43,11 @@ const strategyDir = "pkg/strategy"
 func TestStrategyPackage_CannotImportMarketdata(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := scan.RepoRoot(t)
 	strategyRoot := filepath.Join(root, filepath.FromSlash(strategyDir))
 
 	violations := []string{} // "file -> import path"
+	scanned := 0
 
 	err := filepath.WalkDir(strategyRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -62,6 +65,7 @@ func TestStrategyPackage_CannotImportMarketdata(t *testing.T) {
 		if rel == "" {
 			return nil // 模块外
 		}
+		scanned++
 		for _, imp := range marketdataImports(t, path) {
 			violations = append(violations, rel+" -> "+imp)
 		}
@@ -76,6 +80,9 @@ func TestStrategyPackage_CannotImportMarketdata(t *testing.T) {
 			"日内/日线数据一律走启动前快照 + 契约注入（strategy.IntradayFeatureProvider "+
 			"等）。若确有新合法通道需求，先改本护栏并写清理由，而不是就地绕过：\n%s",
 		strings.Join(violations, "\n"))
+
+	// 自证：pkg/strategy 的生产文件 > 20 个（实测 47），下限取保守值。
+	scan.RequireScanned(t, scanned, 20, "pkg/strategy 生产 Go 文件（D6 隔离扫描）")
 }
 
 // marketdataImports 返回文件中 import 了 pkg/marketdata 的路径列表。

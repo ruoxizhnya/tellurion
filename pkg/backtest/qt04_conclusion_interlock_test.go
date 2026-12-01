@@ -22,6 +22,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 const (
@@ -36,7 +38,7 @@ const (
 
 func qt04ReadRepoFile(t *testing.T, rel string) string {
 	t.Helper()
-	p := filepath.Join(append([]string{"..", ".."}, strings.Split(rel, "/")...)...)
+	p := scan.Path(t, strings.Split(rel, "/")...)
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatalf("读 %s 失败（QT-04 的结论互锁需要这些文件都在）: %v", rel, err)
@@ -54,7 +56,7 @@ type qt04LedgerSource struct {
 // 就退化成只看活卷，与瘦身前的行为一致。
 func qt04ReadLedgerSources(t *testing.T) []qt04LedgerSource {
 	t.Helper()
-	root := filepath.Join("..", "..")
+	root := scan.RepoRoot(t)
 	sources := []qt04LedgerSource{{rel: qt04LedgerRel, text: qt04ReadRepoFile(t, qt04LedgerRel)}}
 
 	archives, err := filepath.Glob(filepath.Join(root, "docs", "archive", "*.md"))

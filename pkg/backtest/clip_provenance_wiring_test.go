@@ -14,11 +14,12 @@ package backtest
 //     并把 `docs/TASKS.md` 的 `CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE` 一起改掉。
 //
 // 扫描纪律（2026-12-01 修过一次事故，四条都是硬要求）：
-//  1. root 用**绝对路径**：相对路径 `..` 的 `Name()` 是 `..`，会被「点前缀剪枝」直接剪掉；
+//  1. root 用**绝对路径**：相对路径 `..` 的 `Name()` 是 `..`，会被「点前缀剪枝」直接剪掉
+//     —— 现在统一走 pkg/testutil/scan.RepoRoot（Abs + go.mod 自检），不再手写；
 //  2. 点前缀剪枝**只对 path != root 生效**，根 entry 不剪；
 //  3. 只匹配**调用形态**（`= NewClipProvenance(` 等），并把定义文件排除 —— 否则
 //     `func NewClipProvenance(` 的函数签名会被误报成接线（恒红假阳性）；
-//  4. **自证**：扫描前统计生产 `.go` 文件数，低于下限直接 `t.Fatal("扫描未生效")`。
+//  4. **自证**：扫描同时统计生产 `.go` 文件数，经 scan.RequireScanned 与下限比较。
 //     目录扫描类判据没有这一条，就会在「剪枝写错、扫到 0 个文件」时安静地永远绿灯。
 
 import (
@@ -29,7 +30,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 // minScannedGoFiles 是扫描量下限。仓库实际 400+，这里取一个明显低于实际、但
@@ -45,9 +47,7 @@ var clipProvenanceCallPatterns = []string{
 }
 
 func TestClipProvenanceHasNoProductionWriter(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	require.NoError(t, err)
-	require.DirExists(t, root)
+	root := scan.RepoRoot(t)
 
 	// 定义处：这里的 `func NewClipProvenance(` / `func (p ClipProvenance) RequireComparable()`
 	// 是定义，不是接线。
@@ -59,7 +59,7 @@ func TestClipProvenanceHasNoProductionWriter(t *testing.T) {
 	)
 	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return nil
+			return walkErr
 		}
 		if entry.IsDir() {
 			// 根目录本身可能就是点开头的绝对路径，不能剪。
@@ -75,7 +75,7 @@ func TestClipProvenanceHasNoProductionWriter(t *testing.T) {
 
 		content, readErr := os.ReadFile(path)
 		if readErr != nil {
-			return nil
+			return readErr
 		}
 		text := string(content)
 		for _, pattern := range clipProvenanceCallPatterns {
@@ -94,13 +94,12 @@ func TestClipProvenanceHasNoProductionWriter(t *testing.T) {
 		}
 		return nil
 	})
-	require.NoError(t, walkErr)
+	if walkErr != nil {
+		t.Fatalf("遍历仓库失败: %v", walkErr)
+	}
 
 	// 自证：扫描确实生效（这是「剪枝把根剪掉、扫描恒为 0」那次事故的直接解药）。
-	if goFiles < minScannedGoFiles {
-		t.Fatalf("扫描未生效：只扫到 %d 个生产 .go 文件（下限 %d，root=%s）——"+
-			"先修扫描，再谈结论", goFiles, minScannedGoFiles, root)
-	}
+	scan.RequireScanned(t, goFiles, minScannedGoFiles, "生产 .go 文件（ClipProvenance 接线扫描）")
 
 	if len(hits) > 0 {
 		t.Fatalf("ClipProvenance 已被接进生产代码：%s\n"+

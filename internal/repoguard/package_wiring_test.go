@@ -187,7 +187,7 @@ var retiredPackages = map[string]string{
 func TestEveryPackageHasAConsumer(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 	mod := readModulePath(t, root)
 
 	imported := map[string]bool{}

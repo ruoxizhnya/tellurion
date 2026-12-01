@@ -43,6 +43,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 // handRolledDSNLiteral matches a postgres URL that carries a printf verb,
@@ -61,9 +63,10 @@ var dsnAssemblyAllowlist = map[string]string{
 func TestNoHandRolledPostgresDSNAssemblyOutsideStorage(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := scan.RepoRoot(t)
 
 	var unexpected []string
+	var scanned int
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -78,6 +81,7 @@ func TestNoHandRolledPostgresDSNAssemblyOutsideStorage(t *testing.T) {
 		if !strings.HasSuffix(d.Name(), ".go") {
 			return nil
 		}
+		scanned++
 
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -107,6 +111,9 @@ func TestNoHandRolledPostgresDSNAssemblyOutsideStorage(t *testing.T) {
 	assert.Empty(t, unexpected,
 		"这些文件手写了 postgres DSN 拼装 —— 改用 storage.BuildDSN，"+
 			"或把它加进 dsnAssemblyAllowlist 并写明理由：%v", unexpected)
+
+	// 自证：全仓 .go 文件（含测试）> 200 个，下限取保守值。
+	scan.RequireScanned(t, scanned, 200, "全仓 Go 文件（DSN 拼装扫描）")
 }
 
 // fileHasHandRolledDSNLiteral reports whether src contains a string literal

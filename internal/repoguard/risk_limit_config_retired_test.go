@@ -25,6 +25,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 func TestRiskLimitConfigIsRetired(t *testing.T) {
@@ -34,6 +36,7 @@ func TestRiskLimitConfigIsRetired(t *testing.T) {
 
 	// ① 配置读取器：全仓零 `risk_manager.` 读点。
 	readRe := regexp.MustCompile(`v\.Get\w*\("risk_manager\.`)
+	scanned := 0
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -48,6 +51,7 @@ func TestRiskLimitConfigIsRetired(t *testing.T) {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
+		scanned++
 		src := stripGoLineComments(readFile(t, path))
 		if loc := readRe.FindStringIndex(src); loc != nil {
 			rel, _ := filepath.Rel(root, path)
@@ -61,6 +65,9 @@ func TestRiskLimitConfigIsRetired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("遍历仓库失败：%v", err)
 	}
+
+	// 自证：全仓生产 Go 文件 > 200 个，下限取保守值。
+	scan.RequireScanned(t, scanned, 200, "全仓生产 Go 文件（risk_manager 配置读点扫描）")
 
 	// ② config/*.yaml 零限额键（键名按 risk 仓参数字典 + 旧 YAML 的并集）。
 	limitKey := regexp.MustCompile(`(?m)^\s*(risk_manager|target_volatility|max_position_weight|` +

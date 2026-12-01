@@ -28,6 +28,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 // TestWalkForwardReportsPersistenceIsRetired 断言持久化腿零残留。
@@ -92,6 +94,7 @@ func TestBacktestJobsPersistenceIsRetired(t *testing.T) {
 	writeRe := regexp.MustCompile(`(?i)(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+backtest_jobs\b`)
 	readRe := regexp.MustCompile(`(?i)FROM\s+backtest_jobs\b`)
 	createRe := regexp.MustCompile(`(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?backtest_jobs\b`)
+	scanned := 0
 
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -107,6 +110,7 @@ func TestBacktestJobsPersistenceIsRetired(t *testing.T) {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
+		scanned++
 		src := stripGoLineComments(readFile(t, path))
 		rel, _ := filepath.Rel(root, path)
 		for _, re := range []*regexp.Regexp{writeRe, readRe, createRe} {
@@ -121,6 +125,10 @@ func TestBacktestJobsPersistenceIsRetired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("遍历仓库失败：%v", err)
 	}
+
+	// 自证：这条腿自己扫了多少文件要说清楚。上面 ①② 的 nonTestGoFiles 只保证
+	// 「单目录非空」，管不到这条全仓遍历 —— 根走偏时它会零命中而恒绿。
+	scan.RequireScanned(t, scanned, 200, "全仓生产 Go 文件（backtest_jobs 残留扫描）")
 
 	postgres := stripGoLineComments(readFile(t, filepath.Join(root, "pkg", "storage", "postgres.go")))
 	if !regexp.MustCompile(`(?i)DROP\s+TABLE\s+IF\s+EXISTS\s+backtest_jobs\b`).MatchString(postgres) {

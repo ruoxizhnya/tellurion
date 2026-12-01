@@ -30,6 +30,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 const legacyLiveDir = "pkg/live"
@@ -38,7 +40,7 @@ const legacyLiveDir = "pkg/live"
 func TestLegacyLivePackageIsGone(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := scan.RepoRoot(t)
 
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(legacyLiveDir))); err == nil {
 		t.Errorf("%s 目录又出现了 —— 它已在 SVC-CORE-BROKER-RETIRE 步骤 A 改名为 "+
@@ -46,6 +48,7 @@ func TestLegacyLivePackageIsGone(t *testing.T) {
 	}
 
 	var violations []string // "file -> import path"
+	var scanned int
 
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -65,6 +68,7 @@ func TestLegacyLivePackageIsGone(t *testing.T) {
 		if rel == "" {
 			return nil // 模块外
 		}
+		scanned++
 		file, perr := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
 		if perr != nil {
 			return nil // 由 go build / go vet 报语法错误，护栏不重复
@@ -84,6 +88,9 @@ func TestLegacyLivePackageIsGone(t *testing.T) {
 		"SVC-CORE-BROKER-RETIRE：pkg/live 已改名为 pkg/trading，全仓不得再 import 旧路径。"+
 			"若确有新的合法用途，先改设计并更新本护栏，而不是把旧目录建回来：\n%s",
 		strings.Join(violations, "\n"))
+
+	// 自证：全仓 .go 文件（含测试）上千个，下限取 200 的保守值。
+	scan.RequireScanned(t, scanned, 200, "全仓 Go 文件（pkg/live 旧路径扫描）")
 }
 
 // isLegacyLiveImport 判定 import 路径是否属于旧的 pkg/live 域（含子包）。

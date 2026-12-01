@@ -29,6 +29,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 const (
@@ -40,10 +42,11 @@ const (
 func TestBacktestPackage_CannotImportTrading(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := scan.RepoRoot(t)
 	backtestRoot := filepath.Join(root, filepath.FromSlash(qt51BacktestDir))
 
 	violations := []string{} // "file -> import path"
+	scanned := 0
 
 	err := filepath.WalkDir(backtestRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -59,6 +62,7 @@ func TestBacktestPackage_CannotImportTrading(t *testing.T) {
 		if rel == "" {
 			return nil // 模块外
 		}
+		scanned++
 		for _, imp := range tradingImports(t, path) {
 			violations = append(violations, rel+" -> "+imp)
 		}
@@ -72,6 +76,9 @@ func TestBacktestPackage_CannotImportTrading(t *testing.T) {
 			"引擎只认 execution.ExecutionPort；trading.LiveTrader 的适配只允许住在 "+
 			"装配层（%s）。若确有新的合法通道，先改设计并更新本护栏，而不是就地绕过：\n%s",
 		qt51AdapterPath, strings.Join(violations, "\n"))
+
+	// 自证：pkg/backtest 全树 > 50 个 Go 文件（含测试）；下限取保守值。
+	scan.RequireScanned(t, scanned, 50, "pkg/backtest 全树 Go 文件（QT-51 依赖方向扫描）")
 }
 
 // TestLiveTraderAdapterExistsAtCompositionLayer 是正向腿：
@@ -79,7 +86,7 @@ func TestBacktestPackage_CannotImportTrading(t *testing.T) {
 func TestLiveTraderAdapterExistsAtCompositionLayer(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := scan.RepoRoot(t)
 	adapter := filepath.Join(root, filepath.FromSlash(qt51AdapterPath))
 
 	imports := allImports(t, adapter)

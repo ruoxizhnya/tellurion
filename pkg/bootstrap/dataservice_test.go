@@ -22,6 +22,8 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 func TestDataServiceURL(t *testing.T) {
@@ -75,10 +77,11 @@ func TestBuildBacktestEngineFailsClosedOnMissingDataServiceURL(t *testing.T) {
 func TestNoDataServiceDefaultLiterals(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := scan.RepoRoot(t)
 	forbidden := []string{"localhost:8081", "data-service:8081"}
 
 	var violations []string
+	var scanned int
 	fset := token.NewFileSet()
 	for _, dir := range []string{"pkg", "cmd", "internal"} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
@@ -88,6 +91,7 @@ func TestNoDataServiceDefaultLiterals(t *testing.T) {
 			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
+			scanned++
 			f, perr := parser.ParseFile(fset, path, nil, 0)
 			if perr != nil {
 				return perr
@@ -116,4 +120,7 @@ func TestNoDataServiceDefaultLiterals(t *testing.T) {
 
 	assert.Empty(t, violations,
 		"数据服务基址只能从配置读取（bootstrap.DataServiceURL）；这些位置又写回了硬编码默认值：%v", violations)
+
+	// 自证：pkg/cmd/internal 的生产 Go 文件 > 200 个（实测 411），下限取保守值。
+	scan.RequireScanned(t, scanned, 200, "pkg / cmd / internal 下的生产 Go 文件（数据服务默认值扫描）")
 }

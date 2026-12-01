@@ -75,7 +75,7 @@ const minExecutionPlaneFiles = 20
 func TestExecutionPlaneImports(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 
 	var (
 		scannedFiles int

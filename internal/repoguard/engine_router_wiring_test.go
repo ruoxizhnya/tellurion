@@ -12,44 +12,68 @@ package repoguard
 //  2. 主引擎（`cmd/analysis/wiring/modules_analysis.go`）与 walk-forward 窗口
 //     工厂（`cmd/analysis/main.go`）都经 `AttachMarketDataRouter` 这
 //     **同一个装配函数**接线；
-//  3. 生产代码里 `SetRouter(` 只允许出现在定义处（`pkg/backtest/intraday.go`、
-//     `pkg/backtest/options.go`）与这唯一的装配函数里 —— 第三处直连
-//     SetRouter 就是第二真相，必须回来改本护栏而不是绕过它。
+//  3. `SetRouter` 的**定义表**与**允许的调用点表**分开，且按次数钉死 ——
+//     定义之外多一处调用（第二真相）即红，条目失效也红。
 //
-// 破坏验证（QT-64 施工时实跑）：删掉 modules_analysis.go 的
+// 为什么第 3 条不再是一张「允许出现 `SetRouter(` 的文件」白名单：那张表把
+// `pkg/backtest/options.go`（只调用、不定义）与 `intraday.go`（只定义）混在
+// 一起，判据只问「文件在不在表里」。于是往 `options.go` 里再加一处接线调用
+// 看不见 —— 而那正是最可能的接线点（选项即装配）。2026-12-01 门禁专项把它
+// 拆成两张表，并把 `options.go` 的允许量钉成「调用 1 处」。
+//
+// 破坏验证（QT-64 施工时实跑，2026-12-01 复跑）：删掉 modules_analysis.go 的
 // AttachMarketDataRouter 调用 → 本测试红；在 cmd/analysis 里另写一处
-// `eng.SetRouter(...)` → 本测试红；逐字节还原后绿。
+// `eng.SetRouter(...)` → 本测试红；往 `pkg/backtest/options.go` 加第二处调用
+// → 本测试红；逐字节还原后绿。
 
 import (
-	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
-// routerAttachAllowedFiles 是允许出现 `SetRouter(` 调用/定义形态的生产文件。
-// 只列定义处与唯一装配函数：新增接线点必须改这里，改这里就得先想清楚
-// 为什么不是经 AttachMarketDataRouter。
-var routerAttachAllowedFiles = map[string]string{
-	"pkg/backtest/intraday.go":                 "SetRouter 定义（引擎侧 setter）",
-	"pkg/backtest/options.go":                  "WithRouter 选项转发到 SetRouter",
-	"cmd/analysis/wiring/marketdata_wiring.go": "唯一装配函数 AttachMarketDataRouter（主引擎与窗口引擎共用）",
+// routerDefinitions 是 `SetRouter` 的**定义表**。
+var routerDefinitions = []wiringRule{
+	{
+		Path:        "pkg/backtest/intraday.go",
+		Definitions: 1,
+		Reason:      "Engine 侧的 SetRouter 定义（D6 日内预热的注入点）",
+	},
+}
+
+// routerCallSites 是**允许的调用点**表：谁可以调用这个 setter。
+//
+// 只有两处：选项转发（`WithRouter`）与唯一装配函数（`AttachMarketDataRouter`）。
+// 任何第三处直连 SetRouter 都是第二条装配真相 —— 必须回来改本护栏，而不是绕过。
+var routerCallSites = []wiringRule{
+	{
+		Path:  "pkg/backtest/options.go",
+		Calls: 1,
+		Reason: "WithRouter 选项把 Router 转发给引擎 setter（选项即装配，" +
+			"只允许这一处转发；再加一处就是第二真相）",
+	},
+	{
+		Path:  "cmd/analysis/wiring/marketdata_wiring.go",
+		Calls: 2,
+		Reason: "唯一装配函数 AttachMarketDataRouter —— nil 与真 Router 两条分支" +
+			"（主引擎与 walk-forward 窗口引擎共用同一个函数）",
+	},
 }
 
 // TestEngineAssemblyCarriesMarketDataRouter 钉住三个装配点与唯一构造点。
 func TestEngineAssemblyCarriesMarketDataRouter(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
-
 	read := func(rel string) string {
 		t.Helper()
-		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-		require.NoError(t, err, "读取 %s 失败", rel)
+		raw, err := os.ReadFile(filepath.Join(scan.RepoRoot(t), filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("读取 %s 失败: %v", rel, err)
+		}
 		return string(raw)
 	}
 
@@ -77,42 +101,7 @@ func TestEngineAssemblyCarriesMarketDataRouter(t *testing.T) {
 	assert.Contains(t, kernelWiring, "Router:     mdRouter",
 		"构造出的 Router 必须传给 wiring.StrategyRuntimeDeps.Router（主引擎拿它）")
 
-	// ⑤ 生产代码里 SetRouter( 只允许出现在白名单文件。
-	var offenders []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() {
-			switch d.Name() {
-			case ".git", ".workbuddy-ai", "node_modules", "web", "testdata", "vendor":
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
-			return nil
-		}
-		rel, relErr := filepath.Rel(root, path)
-		require.NoError(t, relErr)
-		rel = filepath.ToSlash(rel)
-		raw, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return readErr
-		}
-		if !strings.Contains(string(raw), "SetRouter(") {
-			return nil
-		}
-		if _, ok := routerAttachAllowedFiles[rel]; ok {
-			return nil
-		}
-		offenders = append(offenders, rel)
-		return nil
-	})
-	require.NoError(t, err)
-
-	assert.Empty(t, offenders,
-		"以下生产文件出现了 SetRouter( 调用 —— 接线必须经 cmd/analysis/wiring.AttachMarketDataRouter，"+
-			"否则会有第二条装配真相（QT-64 ③-②）：\n%s",
-		strings.Join(offenders, "\n"))
+	// ⑤ 定义与调用点：两张表 + 次数钉死 + stale 自检。
+	assertWiringSites(t, "SetRouter", routerDefinitions, routerCallSites,
+		"接线必须经 cmd/analysis/wiring.AttachMarketDataRouter，否则会有第二条装配真相（QT-64 ③-②）")
 }

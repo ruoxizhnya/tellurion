@@ -125,7 +125,7 @@ func qt10IsErrNotNil(cond ast.Expr) bool {
 func TestQT10_GetSignalsErrorIsConsumed(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 	src, err := os.ReadFile(filepath.Join(root, "pkg", "backtest", "engine.go"))
 	require.NoError(t, err)
 

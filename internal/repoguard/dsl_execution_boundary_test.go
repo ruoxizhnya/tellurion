@@ -48,7 +48,7 @@ const minDSLHostFiles = 20
 func TestDSLExecutionBoundary(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 
 	var (
 		scannedFiles int

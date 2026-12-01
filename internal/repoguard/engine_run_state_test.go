@@ -131,7 +131,7 @@ type engineSeedWrite struct {
 func TestEngineFieldsMatchFrozenWhitelist(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 	got, err := engineStructFieldNames(root, engineGuardStructFile)
 	require.NoError(t, err, "读 Engine 结构体失败——护栏判不了就是没判")
 
@@ -145,7 +145,7 @@ func TestEngineFieldsMatchFrozenWhitelist(t *testing.T) {
 func TestEngineSeedWritesStayInAssemblyPath(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 	writes, scanned := scanEngineSeedWrites(root)
 
 	unexpected := make([]engineSeedWrite, 0, len(writes))
@@ -170,7 +170,7 @@ func TestEngineSeedWritesStayInAssemblyPath(t *testing.T) {
 func TestEngineSeedWriteGuardSeesTheAssemblyWrites(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..")
+	root := repoRoot(t)
 	writes, scanned := scanEngineSeedWrites(root)
 
 	require.NotEmpty(t, writes, "一个种子写点都没扫到：Engine 结构体改名了，还是扫描器瞎了？")
