@@ -909,6 +909,49 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/walkforward/window-lock:
+    post:
+      tags: [WalkForward]
+      summary: Issue or revalidate the test-window lock for a window plan
+      description: |
+        V-27.P3 的**算法面**端点：按窗口计划签发 / 复判测试窗锁。
+
+        与 `POST /api/walkforward` 的分工：那个端点会真的跑一次 WFA，它的锁绑在
+        run 身份上（策略 ⊕ 股票池 ⊕ 区间）并记录在进程内；本端点**不跑回测、
+        不落库、不记身份**，只回答「给定这份日历 + 参数 + 隔离带，折边界是什么、
+        digest 是多少」。调用方是编排（`tellurion-orchestration`）：它把父作业拆成
+        train / test 子 run 自己跑，需要一个**只签计划**的入口，而不是为了拿锁再
+        跑一遍回测，也不该自己造一份切窗实现再自己给自己开证明。
+
+        两态由 `test_window_lock` 决定：
+
+        1. 省略 ⇒ 用 `trading_days` + `walk_forward_params` + `purge_embargo` 切窗
+           并签发（`LockTestWindows`：隔离带合计 <1 直接拒，切不出折也拒）。
+        2. 给出 ⇒ 用**请求里的日历**重算窗口并逐折比对（`(*OOSLock).Verify`：先比
+           Digest 发现「锁被就地改写」，再比参数 / 隔离带 / 折边界）。任何一处不符
+           ⇒ `400`，**不回** `oos_valid=false`：那是请求被拒，不是一份可继续使用的
+           凭证，把拒绝折成布尔值只会让调用方漏读。
+
+        约束力来自「签发方重算并逐折比对」，不来自 Digest —— Digest 是无密钥的自算
+        指纹，改完折日期重算照样自洽（本仓 `/api/walkforward` 因此完全不采信客户端
+        递交的锁；本端点收锁的唯一用途是**复判**，复判本身不产生新的凭证）。
+      operationId: issueWindowLock
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WindowLockRequest'
+      responses:
+        '200':
+          description: 签发或复判通过
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WindowLockResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
   # ============================================================
   # Batch
   # ============================================================
@@ -6296,6 +6339,56 @@ components:
                 format: date
         digest:
           type: string
+
+    WindowLockRequest:
+      type: object
+      description: >-
+        V-27.P3 算法面端点的请求体（契约 `run.WindowLockRequest` 的同形副本）。
+        `test_window_lock` 省略 = 签发新锁；给出 = 用**同一份日历与参数**复判既有锁。
+        复判时 `purge_embargo` 仍然必填 —— 不给本次生效的隔离带，就等于放弃判据。
+      required: [trading_days, purge_embargo]
+      properties:
+        trading_days:
+          type: array
+          description: 交易日历（`YYYY-MM-DD`，严格递增）。乱序 / 重复 / 形状不对一律 400。
+          items:
+            type: string
+            format: date
+        walk_forward_params:
+          type: object
+          description: 切窗请求参数；省略字段 = 按默认（250/60/60），显式 0 / 负数 400。
+          properties:
+            train_days:
+              type: integer
+            test_days:
+              type: integer
+            step_days:
+              type: integer
+            min_train_days:
+              type: integer
+        purge_embargo:
+          $ref: '#/components/schemas/PurgeEmbargoSpec'
+        test_window_lock:
+          $ref: '#/components/schemas/TestWindowLock'
+
+    WindowLockResponse:
+      type: object
+      description: >-
+        签发 / 复判的回执。`oos_valid` / `oos_status` 由签发方写入，不由调用方自评；
+        本端点只在签发或复判**通过**时回 200（`locked` + `true`），不一致是 400，
+        不把拒绝折成 `false`——那会让调用方漏读后把改过参的计划当成已锁定。
+      required: [test_window_lock, oos_status, oos_valid, issued_at]
+      properties:
+        test_window_lock:
+          $ref: '#/components/schemas/TestWindowLock'
+        oos_status:
+          type: string
+          enum: [locked, unlocked]
+        oos_valid:
+          type: boolean
+        issued_at:
+          type: string
+          format: date-time
 
     WalkForwardReport:
       type: object

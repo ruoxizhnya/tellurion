@@ -115,6 +115,11 @@ var analysisRoutePolicy = authz.Policy{
 		// 403，把「无人干预」这条通路断在解参数后的第一次真跑上。
 		// 档位语义是 any-of，trader / admin 照旧可调，不构成功能回退。
 		"POST /api/walkforward",
+		// 窗口锁签发 / 复判（V-27.P3，2026-12-01）：纯算法，不跑回测、不落库，
+		// 但它是**样本外证据的签发口** —— 能调它的人就能给一份窗计划盖章。
+		// 调用方是编排（service token，无人干预）；trader / admin 照旧可调
+		// （any-of 语义，不构成功能回退）。
+		"POST /api/walkforward/window-lock",
 	},
 
 	// ── Trader：其余全部变更端点 ──

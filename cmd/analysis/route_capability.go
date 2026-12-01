@@ -67,6 +67,10 @@ var analysisRouteCapabilities = map[string]AnalysisCapability{
 	// Service 档：无人干预的出网腿（起回测 / walk-forward）—— 需要 run:execute。
 	"POST /api/backtest":    CapabilityAnalysisRun,
 	"POST /api/walkforward": CapabilityAnalysisRun,
+	// 窗口锁签发 / 复判（V-27.P3）：纯算法，不跑回测、不写库、不改任何状态，
+	// 因此只要 run:read；它不是「触发一次运行」，不该拿 run:execute 当通用放行券
+	// （route_capability_test 把 run:execute 钉在那两条运行触发路由上）。
+	"POST /api/walkforward/window-lock": CapabilityAnalysisRead,
 
 	// 只读 POST（纯计算，不写库）—— 只需要 run:read。
 	"POST /api/v1/ohlcv/bulk":           CapabilityAnalysisRead,

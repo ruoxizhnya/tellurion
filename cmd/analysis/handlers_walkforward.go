@@ -35,6 +35,10 @@ func registerWalkForwardRoutes(
 	wf := router.Group("/api/walkforward")
 	{
 		wf.POST("", runWalkForwardHandler(wfEngine, locks, tradingDays, logger))
+		// V-27.P3 的算法面：按窗口计划签发 / 复判测试窗锁，不跑回测、不落库
+		// （见 handlers_windowlock.go 的文件头：编排需要一个「只签计划」的入口，
+		// 不该为了拿锁再执行一遍 WFA）。
+		wf.POST("/window-lock", issueWindowLockHandler(logger))
 	}
 }
 
