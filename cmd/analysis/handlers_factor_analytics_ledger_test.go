@@ -133,12 +133,45 @@ func TestFactorAnalyticsComputeDefaultUsesApprovedOnly(t *testing.T) {
 
 func TestFactorAnalyticsComputeDefaultRejectsEmptyLedger(t *testing.T) {
 	computer := factoranalytics.NewComputer(fakeAnalyticsBars{}, nil, nil)
-	r := newFactorAnalyticsRouterWithLedger(&fakeFactorAnalyticsStore{}, computer, ledgerWith())
 
-	body := `{"start":"2026-01-26","end":"2026-03-05","min_cross_section":20}`
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/factor-analytics/compute", strings.NewReader(body)))
-	assert.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+	cases := []struct {
+		name string
+		regs []domain.FactorRegistration
+		want string
+	}{
+		{
+			name: "全新空库（一条登记都没有）",
+			want: "尚未登记任何因子",
+		},
+		{
+			name: "登记存在但都未签核",
+			regs: []domain.FactorRegistration{testFactorRegistration(cdom.FactorMomentum, domain.RegistrationDraft)},
+			want: "没有任何已批准",
+		},
+		{
+			name: "已批准的名字不在本计算器口径内",
+			regs: []domain.FactorRegistration{testFactorRegistration(cdom.FactorSize, domain.RegistrationApproved)},
+			want: "不在本计算器口径",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newFactorAnalyticsRouterWithLedger(&fakeFactorAnalyticsStore{}, computer, ledgerWith(tc.regs...))
+			body := `{"start":"2026-01-26","end":"2026-03-05","min_cross_section":20}`
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/factor-analytics/compute", strings.NewReader(body)))
+
+			require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+			var resp struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			assert.Equal(t, "factor_not_ready", resp.Code,
+				"422 必须是稳定错误码，前端不能把它当通用错误")
+			assert.Contains(t, resp.Error, tc.want)
+		})
+	}
 }
 
 func TestFactorAnalyticsRequiresLedgerWiring(t *testing.T) {

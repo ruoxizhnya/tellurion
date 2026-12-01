@@ -1363,7 +1363,11 @@ paths:
                         discoverable:
                           type: boolean
         '503':
-          description: Factor registration ledger unavailable (service started without a database or the ledger is inconsistent).
+          description: |
+            Factor registration ledger unavailable（服务未接库，或库内登记不自洽）。
+            **不得回退成空列表**：`factors: []` 的语义是「账本里没有任何可发现
+            因子」，与「读不到账本」是两件事；上游把 503 当空列表处理会把
+            治理面的故障伪装成「没有可用因子」。
           content:
             application/json:
               schema:
@@ -1433,8 +1437,12 @@ paths:
       summary: List factor analytics coverage（B-05）
       description: |
         每个因子在 factor_returns / ic_analysis 里的观测覆盖：日期区间、
-        再平衡日数、平均 IC 与最新 IC。`supported` 是本次部署可计算的因子名册
-        （momentum / value / quality）。
+        再平衡日数、平均 IC 与最新 IC。只列**账本可发现**（approved /
+        production，或兼容期内的 rolled_back）的因子。
+
+        `supported` 是「账本可发现 ∩ 本部署计算器实现了口径」的交集
+        （当前口径：momentum / value / quality）——未登记、未签核的名字
+        一律不在此列。
       operationId: listFactorAnalytics
       responses:
         '200':
@@ -1470,7 +1478,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
-          description: Factor analytics store unavailable (service started without a database).
+          description: Factor analytics store 或因子登记账本不可用（未接库 / 账本重建失败）；不是「没有数据」。
           content:
             application/json:
               schema:
@@ -1541,10 +1549,18 @@ paths:
                           type: number
         '400':
           $ref: '#/components/responses/BadRequest'
+        '404':
+          description: |
+            因子未登记，或当前没有已批准/已上线的可发现版本（未登记不可发现、
+            未批准不对外）。对外按「不存在」处理，不回显它卡在哪个状态。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
-          description: Factor analytics store unavailable.
+          description: Factor analytics store 或因子登记账本不可用（未接库 / 账本重建失败）；不是「没有数据」。
           content:
             application/json:
               schema:
@@ -1613,10 +1629,18 @@ paths:
                           type: number
         '400':
           $ref: '#/components/responses/BadRequest'
+        '404':
+          description: |
+            因子未登记，或当前没有已批准/已上线的可发现版本（未登记不可发现、
+            未批准不对外）。对外按「不存在」处理，不回显它卡在哪个状态。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
-          description: Factor analytics store unavailable.
+          description: Factor analytics store 或因子登记账本不可用（未接库 / 账本重建失败）；不是「没有数据」。
           content:
             application/json:
               schema:
@@ -1633,6 +1657,12 @@ paths:
         口径：momentum = close[t]/close[t-lookback]-1；value = 1/PE（PE>0）；
         quality = ROE；前向收益 = close[t+horizon]/close[t]-1。票池不足
         `min_cross_section` 的日期记入 `skipped`，不会写出半截分位。
+
+        因子名册以**登记账本**为准（I-V13.P3）：未登记的名字拒绝计算；
+        已登记但当前无可解析版本（draft/screened/validated/rolled_back/
+        retired）时整单 400 硬失败 —— 不跳过该因子，也不回退到内置种子定义。
+        省略 `factors` 时，默认集合 = 账本可发现 ∩ 本计算器口径；交集为空
+        返回 422 + `code=factor_not_ready`。
 
         敏感写：ADMIN 档 —— 它会重算并覆盖两表的历史区间。
       operationId: computeFactorAnalytics
@@ -1661,7 +1691,10 @@ paths:
                   items:
                     type: string
                     enum: [momentum, value, quality]
-                  description: 省略 = 三条全算。
+                  description: |
+                    省略 = 账本可发现 ∩ 本计算器口径（不再默认三条全算）。
+                    每个名字都必须已登记且当前有已批准/已上线版本，
+                    否则整单 400（未登记不可发现、未批准不对外）。
                 lookback_days:
                   type: integer
                 horizon_days:
@@ -1717,13 +1750,30 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '422':
-          description: 区间内凑不出有效再平衡日（无行情或票池不足）。
+          description: |
+            两种业务性不可计算，用 `code` 区分：
+
+            - `factor_not_ready`：当前没有任何「已登记、已批准、且本计算器
+              实现了口径」的因子。这是**治理就绪度**问题，不是请求参数问题：
+              全新空库（尚未登记任何因子）、登记均未签核、或已批准名字不在
+              本计算器口径内，都会返回它；`error` 文案会说明是哪一种。
+              迁移过的库把存量 active 映射为 production（migrations/069），
+              正常情况下不会出现。
+            - 其它 code：区间内凑不出有效再平衡日（无行情或票池不足）。
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+              examples:
+                factor_not_ready:
+                  summary: 全新空库：尚未登记任何因子
+                  value:
+                    code: factor_not_ready
+                    error: 尚未登记任何因子（factor_registrations 为空）：先登记因子并完成签核，再触发计算
         '503':
-          description: Factor analytics computation is not configured.
+          description: |
+            Factor analytics store 或因子登记账本不可用（未接库 / 账本重建失败）。
+            这是**不可读**，不是「没有已批准因子」：不得回退成空因子集合继续算。
           content:
             application/json:
               schema:
@@ -4671,6 +4721,9 @@ components:
             prose. Emitted by the single error sink (`internal/httpserver`), derived from
             the HTTP status: `bad_request` / `unauthorized` / `forbidden` / `not_found` /
             `conflict` / `rate_limited` / `unavailable` / `internal`.
+            端点可在调用点显式指定更细的契约取值（`FailCode`），此时以该端点的
+            响应文档为准 —— 例如 `POST /api/factor-analytics/compute` 的 422 使用
+            `factor_not_ready`。
         details:
           type: string
           description: Legacy field; not emitted by the current error sink.

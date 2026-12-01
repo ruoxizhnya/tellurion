@@ -307,7 +307,8 @@ func (h *FactorAnalyticsHandler) parseFactor(c *gin.Context) (cdom.FactorType, b
 //     还没过签核，旧定义不是「等价替代」，拿它算等于绕过审批。
 //
 // 请求不带 factors 时，默认集合 = 账本可发现 ∩ 本计算器实现了口径的因子；
-// 交集为空即拒（422），不回落到硬编码的三条名字 —— 那正是「未批准也对外」。
+// 交集为空即 422 + code=factor_not_ready（说明是哪一种空：未登记 / 未签核 /
+// 口径未实现），不回落到硬编码的三条名字 —— 那正是「未批准也对外」。
 func (h *FactorAnalyticsHandler) resolveComputeFactors(c *gin.Context, requested []string) ([]cdom.FactorType, bool) {
 	if h.ledger == nil {
 		httpserver.Fail(c, http.StatusServiceUnavailable, "factor registration ledger is not wired")
@@ -323,8 +324,13 @@ func (h *FactorAnalyticsHandler) resolveComputeFactors(c *gin.Context, requested
 	if len(requested) == 0 {
 		out := discoverableAnalyticsFactors(book)
 		if len(out) == 0 {
-			httpserver.Fail(c, http.StatusUnprocessableEntity,
-				"no approved factor is registered for computation — register and sign off a factor first")
+			// 422 的适用面只有这一种：**当前没有任何「已登记、已批准、且本计算器
+			// 实现了口径」的因子**。迁移过的库把存量 active 映射成 production
+			// （docs/migrations/069），因此除非库本来就没有登记行、或登记都卡在
+			// 签核前、或已批准的名字不在本计算器口径内，否则不会走到这里。
+			// 用稳定错误码 factor_not_ready 与「区间内无再平衡日」的 422 区分，
+			// 前端不必把它当通用错误。
+			httpserver.FailCode(c, http.StatusUnprocessableEntity, "factor_not_ready", noEligibleFactorMessage(book))
 			return nil, false
 		}
 		return out, true
@@ -351,6 +357,27 @@ func (h *FactorAnalyticsHandler) resolveComputeFactors(c *gin.Context, requested
 		out = append(out, factor)
 	}
 	return out, true
+}
+
+// noEligibleFactorMessage 把「默认因子集合为空」拆成三种可操作的状态。
+// 三者都对应 422 + code=factor_not_ready，但文案必须说清是哪一种，避免
+// 把「全新空库」与「签核没做完」混成一句「no factor」。
+func noEligibleFactorMessage(book *mining.RegistrationBook) string {
+	catalog := book.Catalog()
+	if len(catalog) == 0 {
+		return "尚未登记任何因子（factor_registrations 为空）：先登记因子并完成签核，再触发计算"
+	}
+	discoverable := book.Discoverable()
+	if len(discoverable) == 0 {
+		return fmt.Sprintf("已登记 %d 条因子版本，但没有任何已批准/已上线版本（draft/screened/validated/retired 均不可用）：先完成签核再触发计算",
+			len(catalog))
+	}
+	names := make([]string, 0, len(discoverable))
+	for _, e := range discoverable {
+		names = append(names, string(e.Name))
+	}
+	return fmt.Sprintf("已批准因子 %v 均不在本计算器口径（%v）内：当前没有可计算的因子",
+		names, factoranalytics.SupportedFactors())
 }
 
 // isSupportedAnalyticsFactor 报告本计算器是否实现了该因子的口径。
