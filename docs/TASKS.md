@@ -48,7 +48,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 >
 > **2026-12-01 进展：硬边界（V-33）已从「不适用」转为真判。** 依据是它的输入腿本来就在场 —— 单票权重上限与版本来自 `CheckOrder` 同一份限额（`risk.ManualOrderBounds`），目标权重由 handler 用 `quantity × 参考价 / 权益` 从同一个 `PortfolioReader` 折出。手工单现在 `verdict=adjudicated`、`evaluated=1`。
 >
-> **2026-12-01 第二笔：熔断（V-36）已适用，但只裁决接管态。** 接管态读面（`quant.risk_breaker_state`）已在，装配期挂上并启动加载；`active`/读不到 ⇒ `reject`，`clear` ⇒ **仍记 `not_evaluated`**（阈值触发因无权益观测生产者为不可判）。故 `evaluated` 仍是 1、`not_evaluated` 由 5 变 4 —— 查过一半不算判过，这是计数的诚实代价（见 ADR-046 §12）。**剩余四道**（新鲜度/冷静期/换手/流动性）仍不适用，原因见下。
+> **2026-12-01 第二笔：熔断（V-36）已适用，但只裁决接管态。** 接管态读面（`quant.risk_breaker_state`）已在，装配期挂上并启动加载；`active`/读不到 ⇒ `reject`，`clear` ⇒ **仍记 `not_evaluated`**（阈值触发因无权益观测生产者为不可判）。故 `evaluated` 仍是 1、`not_evaluated` 仍是 5（四道不适用 + 熔断适用但未判完）—— 计数看不出这次接线，接线证据是 breaker 行的 reason；查过一半不算判过，这是计数的诚实代价（见 ADR-046 §12）。**剩余四道**（新鲜度/冷静期/换手/流动性）仍不适用，原因见下。
 
 - **① 目标**：让 HTTP 手工单（`POST /api/execution/orders`）在 `risk.SourceManualOrder` 下把**剩余四道**（新鲜度/冷静期/换手/流动性）从 `not_evaluated` 变成「逐门有真实输入」——**补的是触发源/取数口**，不是给闸门填默认值。（熔断已于 2026-12-01 接上接管态，只剩阈值触发这一半缺生产者。）
 - **② 上下文（2026-12-01 实测，事实）**：`ExecutionHandler.createOrder` 只有 symbol/side/type/qty/price；`risk.RiskEngine.CheckOrder` 裁订单（数量/停牌/单票权重），不带参数包语义。剩余四道的输入腿现状：输入新鲜度（无预测；参考价端口与交易时钟判据已由 `CORE-V2-W5-V42-FRESHNESS-ASOF` 补上，仍缺**带时戳的行情生产者**）／**熔断已接（2026-12-01）：接管态读面接进手工单链，只裁决接管态；仍缺权益观测生产者，阈值触发不可判**／冷静期（无标的/策略冷却触发源）／换手（无日度记账面与当日权益归属）／流动性（无 ADT 取数口；`ComputeADT` 在 `pkg/backtest`，`pkg/risk` 不能 import，必须由调用方按单一口径算好传入）。

@@ -250,19 +250,53 @@ func ManualOrderPreset() GatePreset {
 // 默认的 `ManualOrderPreset()` 保持不变：读面没接线时熔断门必须报 `not_evaluated`，
 // 两套适用集由装配层按「本链真的装了什么」选择，不由运行期猜。
 func ManualOrderPresetWithBreakerTakeover() GatePreset {
+	preset, err := ManualOrderPresetWith(GateBreaker)
+	if err != nil {
+		// 参数是常量，构造失败只可能是本文件写错（不是运行期状态），直接 panic 更诚实。
+		panic(err)
+	}
+	return preset
+}
+
+// ManualOrderPresetWith 返回手工单在**额外接线若干门**之后的适用集。
+//
+// `gates` 只允许列「装配层真的装了源」的门；其余仍留在 `NotEvaluated` 并保留原因。
+// 适用集的顺序永远取自 `GateOrderSteps()`（不按调用方给的参数顺序），否则链顺序
+// 会随装配代码的书写次序漂移。
+func ManualOrderPresetWith(gates ...Gate) (GatePreset, error) {
 	preset := ManualOrderPreset()
-	var breakerStep, boundsStep GateStep
+	wired := make(map[Gate]bool, len(gates))
+	for _, gate := range gates {
+		if _, ok := preset.NotEvaluated[gate]; !ok {
+			return GatePreset{}, fmt.Errorf(
+				"risk: 门 %s 在手工单适用集里既不是「不适用」也无法登记为适用 —— 认不出的门不得跳过得过", gate)
+		}
+		if wired[gate] {
+			return GatePreset{}, fmt.Errorf("risk: 门 %s 被重复声明为适用", gate)
+		}
+		wired[gate] = true
+	}
+	keep := make(map[Gate]bool, len(preset.Applicable)+len(wired))
+	for _, step := range preset.Applicable {
+		keep[step.Gate] = true
+	}
+	for gate := range wired {
+		keep[gate] = true
+	}
+	applicable := make([]GateStep, 0, len(keep))
 	for _, step := range GateOrderSteps() {
-		switch step.Gate {
-		case GateBreaker:
-			breakerStep = step
-		case GateBounds:
-			boundsStep = step
+		if keep[step.Gate] {
+			applicable = append(applicable, step)
 		}
 	}
-	preset.Applicable = []GateStep{breakerStep, boundsStep}
-	delete(preset.NotEvaluated, GateBreaker)
-	return preset
+	preset.Applicable = applicable
+	for gate := range wired {
+		delete(preset.NotEvaluated, gate)
+	}
+	if err := preset.Validate(); err != nil {
+		return GatePreset{}, err
+	}
+	return preset, nil
 }
 
 // PresetFor 按来源返回适用集；未知来源返回错误（认不出的来源不得默认全适用）。

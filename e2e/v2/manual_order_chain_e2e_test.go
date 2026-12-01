@@ -78,12 +78,11 @@ func checkManualOrderChainAdjudicatedByBounds(resp orderChainProbe) error {
 				"CORE-V2-W5-V42-MANUAL-ORDER-SOURCES、ADR 与 golden，再改本条判据。",
 			resp.RiskChain.Evaluated)
 	}
-	if resp.RiskChain.NotEvaluated != 4 {
+	if resp.RiskChain.NotEvaluated != 5 {
 		return fmt.Errorf(
-			"未评估的门数变了：not_evaluated=%d（今天应为 4 —— 新鲜度/冷静期/换手/流动性）。\n"+
-				"熔断门在接管态读面接线的装配下是「适用但只查到一半」⇒ 仍记 not_evaluated；"+
-				"若它退回「不适用」，说明接线被摘了；若又少一道，说明有人新接了一道门。\n"+
-				"两种情况都要同步 P0 单、ADR 与 golden，不许只改这条断言。",
+			"未评估的门数变了：not_evaluated=%d（今天应为 5 —— 四道不适用 + 熔断「适用但只查到一半」）。\n"+
+				"熔断的接管态核查**不改变计数**（仍记 not_evaluated），所以计数不是接线证据，"+
+				"下面的 breaker 行才是；若它退回「不适用」，计数不变但 reason 会变。",
 			resp.RiskChain.NotEvaluated)
 	}
 	breaker := findGate(resp.RiskChain.Gates, "breaker")
@@ -118,7 +117,7 @@ func TestManualOrderChainAdjudicated_AssertionIsLive(t *testing.T) {
 	t.Parallel()
 
 	today := orderChainProbe{RiskChain: &riskChainProbe{
-		Preset: "manual_order", Verdict: "adjudicated", Evaluated: 1, NotEvaluated: 4,
+		Preset: "manual_order", Verdict: "adjudicated", Evaluated: 1, NotEvaluated: 5,
 		Gates: []gateProbe{
 			{Gate: "breaker", Status: "not_evaluated",
 				Reason: "接管态已核查为 clear（持久化真相 quant.risk_breaker_state）；阈值触发因无权益观测生产者为不可判"},
@@ -137,15 +136,16 @@ func TestManualOrderChainAdjudicated_AssertionIsLive(t *testing.T) {
 	}
 
 	t.Run("又接上一道真判的门 ⇒ 必须红（逼着改台账与 golden）", func(t *testing.T) {
-		more := mutate(func(c *riskChainProbe) { c.Evaluated = 2; c.NotEvaluated = 3 })
+		more := mutate(func(c *riskChainProbe) { c.Evaluated = 2; c.NotEvaluated = 4 })
 		err := checkManualOrderChainAdjudicatedByBounds(more)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "CORE-V2-W5-V42-MANUAL-ORDER-SOURCES")
 	})
 
 	t.Run("熔断门退回「不适用」⇒ 必须红（接线被摘了没人发现）", func(t *testing.T) {
+		// 计数不变（退回不适用也仍是 not_evaluated），只有 reason 能区分 —— 这正是
+		// 本条判据要钉的地方。
 		back := mutate(func(c *riskChainProbe) {
-			c.NotEvaluated = 5
 			c.Gates[0] = gateProbe{Gate: "breaker", Status: "not_evaluated",
 				Reason: "手工单路径没有权益曲线观测生产者（P0 单）"}
 		})
