@@ -67,22 +67,36 @@ type SignalGenerator struct {
 // the action is not "buy"/"sell".
 func NewSignalGenerator(cfg SignalConfig) (*SignalGenerator, error) {
 	if cfg.Expression == "" {
-		return nil, fmt.Errorf("signal: expression cannot be empty")
+		return nil, strategy.NewInputError(strategy.InputErrorSpec{
+			Owner:   strategy.OwnerStrategyDefinition,
+			Field:   "signal.expression",
+			Kind:    strategy.ErrInvalidExpression,
+			Problem: "SignalConfig.Expression 为空：没有可求值的 DSL 公式",
+			Fix:     "给 SignalConfig.Expression 写一条公式（例如 cs_rank(close) > 0.8），或改用非表达式策略",
+		})
 	}
 	if cfg.Action == "" {
 		cfg.Action = "buy"
 	}
 	if cfg.Action != "buy" && cfg.Action != "sell" {
-		return nil, fmt.Errorf("signal: action must be \"buy\" or \"sell\", got %q", cfg.Action)
+		return nil, strategy.NewInputError(strategy.InputErrorSpec{
+			Owner:   strategy.OwnerStrategyDefinition,
+			Field:   "signal.action",
+			Kind:    strategy.ErrInvalidStrategyConfig,
+			Problem: fmt.Sprintf("SignalConfig.Action=%q 不在词表内（只接受 \"buy\" / \"sell\"）", cfg.Action),
+			Fix:     "把 SignalConfig.Action 改成 \"buy\" 或 \"sell\"（空值等价于 \"buy\"）",
+		})
 	}
 	if cfg.Direction == "" {
 		cfg.Direction = cdom.DirectionLong
 	}
 
-	p := expr.NewParser()
-	expr, err := p.Parse(cfg.Expression)
+	// E-V29-2（I-V29.P3）：表达式在**构造期**一次编译完成，失败即结构化错误
+	//（owner=策略定义、字段名、offset、修法）。Generate 因此拿到的一定是可
+	// 求值 AST，不存在「跑到第一个 bar 才炸」的路径。
+	ast, err := strategy.ValidateSignalExpression("signal.expression", cfg.Expression)
 	if err != nil {
-		return nil, fmt.Errorf("signal: parse expression %q: %w", cfg.Expression, err)
+		return nil, err
 	}
 
 	lookback := cfg.Lookback
@@ -92,7 +106,7 @@ func NewSignalGenerator(cfg SignalConfig) (*SignalGenerator, error) {
 
 	return &SignalGenerator{
 		cfg:      cfg,
-		ast:      expr,
+		ast:      ast,
 		lookback: lookback,
 	}, nil
 }

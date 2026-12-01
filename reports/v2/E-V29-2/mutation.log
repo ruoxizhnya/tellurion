@@ -1,0 +1,86 @@
+# E-V29-2（core 腿）破坏验证留痕
+
+- 日期：2026-12-01 06:32（+01:00）
+- 执行位置：独立 git worktree `C:\Users\ruoxi\AppData\Local\Temp\ev29-2-wt`（detached HEAD `8bbc3a6`）。
+  共享工作树当时存在其他会话的未提交改动，破坏与还原均不在共享树内进行；验证后 worktree 已移除，共享树只保留本单待提交文件。
+- 被测文件（从共享树复制进 worktree 的未提交态）：
+  - `pkg/strategy/input_errors.go`（新增）
+  - `pkg/strategy/input_validation.go`（新增）
+  - `pkg/strategy/input_failfast_test.go`（新增）
+  - `pkg/strategy/input_readable_test.go`（新增）
+  - `pkg/strategy/input_construct_test.go`（新增）
+  - `pkg/strategy/expression/signal.go`（修改）
+
+## 一、基线（未改坏）
+
+```
+$ go test ./pkg/strategy -run "TestFailFast|TestReadableError" -count=1
+ok  	tellurion/pkg/strategy	0.061s
+```
+
+## 二、破坏点
+
+文件 `pkg/strategy/input_validation.go`，函数 `ValidateSignalExpression` 的解析失败分支：
+把结构化错误整段改回笼统文案——
+
+```diff
+ 	compiled, err := expr.Compile(formula, expr.DefaultLimits())
+ 	if err != nil {
+-		position := expressionPosition(err.Error())
+-		return nil, NewInputError(InputErrorSpec{
+-			Owner:    OwnerStrategyDefinition,
+-			Field:    field,
+-			Position: position,
+-			Kind:     ErrInvalidExpression,
+-			Cause:    err,
+-			Problem:  fmt.Sprintf("表达式 %q 无法编译：%v", truncateFormula(formula), err),
+-			Fix:      "……",
+-		})
++		return nil, fmt.Errorf("invalid expression")
+ 	}
+```
+
+## 三、改坏后（必须红）
+
+```
+$ go test ./pkg/strategy -run "TestFailFast|TestReadableError" -count=1
+--- FAIL: TestFailFast (0.00s)
+    --- FAIL: TestFailFast/非法表达式在构造期拒绝且可按场景分类 (0.00s)
+    --- FAIL: TestFailFast/词法错给出表达式位置 (0.00s)
+    --- FAIL: TestFailFast/一次报全而不是改一条重启一次 (0.00s)
+--- FAIL: TestReadableError (0.00s)
+--- FAIL: TestReadableError_ParameterFamilies (0.00s)
+--- FAIL: TestFailFast_ConstructionPath (0.00s)
+FAIL
+FAIL	tellurion/pkg/strategy	0.066s
+```
+
+关键断言命中（节选）：
+
+```
+input_failfast_test.go:28  Target error should be in err chain: expected "strategy: 表达式非法"
+input_failfast_test.go:43  Should be in error chain: expected *strategy.InputError
+input_failfast_test.go:108 Target error should be in err chain: expected "strategy: 表达式非法"
+input_readable_test.go:64  "invalid expression" does not contain "[策略定义]"
+input_readable_test.go:64  "invalid expression" does not contain "signal.expression"
+input_readable_test.go:64  "invalid expression" does not contain "offset"
+input_readable_test.go:64  "invalid expression" does not contain "修法："
+input_readable_test.go:64  "invalid expression" does not contain "括号"
+```
+
+## 四、逐字节还原后（必须回绿）
+
+```
+$ SHA256(共享树 pkg/strategy/input_validation.go)      = D3F3085A2B938C0529EA68388E2B76C5FB15E26F90370DA210361194A7AACE0D
+$ SHA256(worktree pkg/strategy/input_validation.go)    = D3F3085A2B938C0529EA68388E2B76C5FB15E26F90370DA210361194A7AACE0D
+$ go test ./pkg/strategy -run "TestFailFast|TestReadableError" -count=1
+ok  	tellurion/pkg/strategy	0.061s
+```
+
+## 五、收尾
+
+```
+$ git worktree remove --force C:\Users\ruoxi\AppData\Local\Temp\ev29-2-wt
+```
+
+共享工作树内未留下破坏痕迹；本单提交只包含实现、测试与本留痕文件。
