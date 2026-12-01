@@ -39,6 +39,18 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **破坏验证（临时 worktree，4 条红 → 逐字节还原绿）**：① `CaptureArrival` 的 nil 源返回 captured 0 ⇒ 缺来源用例红；② `EncodeArrivalPrice` 把 uncovered 编码成 0 ⇒ `TestEncodeArrivalPrice/uncovered` 红；③ `wireReq` 不带 `ArrivalPrice` ⇒ 写侧上 wire 用例红；④ `CapturePriceAt` 去掉来源必填 ⇒ 缺来源用例红。
   - **未覆盖（如实）**：真实实时 feed 未接线（core 无生产 quote feed），因此生产订单当前一律 uncovered + 原因；`GetOrder` 读回带只有值、没有来源/时戳（wire 契约如此），provenance 只保存在于本次下单结果与（将来的）账本写点。
 
+### CORE-V2-W5-V30-P6-PIT-AUDIT-PROD-WIRING · 沙箱越权审计的生产落地注入 [P1] ⏸ 2026-12-01
+
+> 来源：2026-12-01 上级裁决「先查清 `WASMSandbox` / `sandbox.Frame` 有没有生产构造点：有就在那注入 `PGAuditSink` 并用真库判据证明；没有就登记事实与重开条件，不造假入口」· 前置：`CORE-V2-W5-V30-P5P6`（沙箱 PIT 与审计落库已落）、`pkg/sandbox/wasm` 已接 `sandbox.Frame`
+
+- **① 目标**：让生产路径上的 PIT 越权拒绝真的写进 `sandbox.pit_audit_log`，而不是停在默认 `UnavailableAuditSink`（拒绝发生、库里无痕）。
+- **② 上下文（已查清，事实）**：`wasm.NewSandbox` 的**唯一生产构造点**是 `pkg/backtest/wasm_signal_provider.go:140`（`BeginRun` 内），上游 `pkg/backtest/run_context.go:645` 只传 `artifact / shardCfg / logger`；`pkg/backtest` 不持有 DB，`cmd/analysis` 虽持有 `deps.Store`，但引擎构造面没有把 `sandbox.AuditSink` 传下来的通道。`git grep "PITAudit\|AuditSink" pkg/backtest cmd/analysis` 只命中 `cmd/analysis/route_capability.go` 的能力审计（另一套事）。结论：**构造点在，但审计落地在构造点及其上游都不可达** —— 现在硬接等于新造一个没人调用的注入面。
+- **③ 要求（重开后）**：① 引擎构造链能拿到**已构造**的 `sandbox.AuditSink`（推荐外层传 `sandbox.NewPGAuditSink(pool)`，不让 `pkg/backtest` 直接依赖 pgxpool）；② 在 `wasm_signal_provider.go:140` 之后调用 `sb.SetPITAuditSink(sink)`；③ 判据必须是**真实宿主**（非桩 sink）越权后表中有行；④ 未注入时保持 `UnavailableAuditSink` 的失败语义，不静默降级。
+- **④ 约束与非目标**：不为凑接线在 `pkg/backtest` 造 Option 占位或默认 sink；不改 `pkg/sandbox` 既有判据语义；本单不动 `cmd/analysis` 装配（迁移在途）。
+- **⑤ 验收（重开后）**：新增 `TestPITAuditProductionWiring`（`pkg/backtest`，真库）：宿主越权 ⇒ `sandbox.pit_audit_log` 有行且四要素齐全；`go test ./pkg/sandbox/...` 语义与用例不变。
+- **⑥ 边界**：审计落地归 `pkg/sandbox`；引擎构造面归 `pkg/backtest`；池与装配归 `cmd/analysis`（迁移落定后再接）。
+- **核查记录（2026-12-01）**：`git grep "wasm.NewSandbox("` 生产调用仅 `pkg/backtest/wasm_signal_provider.go:140`；`git grep "sandbox.NewFrame("` 生产调用仅 `pkg/sandbox/wasm/pit_wiring.go:59`（宿主内部，每 bar 建帧）；无其它入口。当前默认 sink 为 `UnavailableAuditSink`，越权会拒绝并让帧失败（`Frame.Close` 报审计失败），但**不写库**。
+
 ### CORE-V2-V17-ARRIVAL-LEDGER-WRITE · 实盘订单 → 权威账本的写点 [P1] ✅ 2026-12-01（`0a2b03a`）
 
 > 来源：2026-12-01 上级裁决「实盘订单 → 账本的写点按你的判断挂起。真钱通道还没开，现在建写点就是建一条没人走的路径」· 前置：`CORE-V2-V17-ARRIVAL-CAPTURE`（捕获已落）、`I-V17.P1`（账本模型）
