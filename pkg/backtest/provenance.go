@@ -837,25 +837,33 @@ type ClipProvenance struct {
 	BoundsVersion string `json:"bounds_version"`
 	// BoundsHash 是边界数值的内容摘要（sha256 hex，`risk.Bounds.VersionHash`）。
 	BoundsHash string `json:"bounds_hash"`
+	// RulesVersionHash 是快照里 `parameter_bounds` 规则的 `version_hash`（risk 侧内容寻址，V-33.P4）。
+	// 它回答「这份风控口径是哪一版」；内容摘要（BoundsHash）回答「数值有没有被改过」。
+	// 只有 core 自报的两个字段时，provenance 证明不了自己出自哪一版口径 —— 所以缺它即拒。
+	RulesVersionHash string `json:"rules_version_hash"`
 }
 
-// NewClipProvenance 从边界构造 provenance；边界不可用（缺版本/数值非法）即错误。
-func NewClipProvenance(bounds risk.Bounds) (ClipProvenance, error) {
+// NewClipProvenance 从边界 + 快照里的规则版本构造 provenance；任一身份缺失即错误。
+func NewClipProvenance(bounds risk.Bounds, rulesVersionHash string) (ClipProvenance, error) {
 	if err := bounds.Validate(); err != nil {
 		return ClipProvenance{}, err
 	}
+	if err := validateClipRulesVersionHash(rulesVersionHash); err != nil {
+		return ClipProvenance{}, err
+	}
 	return ClipProvenance{
-		BoundsVersion: bounds.BoundsVersion,
-		BoundsHash:    bounds.VersionHash(),
+		BoundsVersion:    bounds.BoundsVersion,
+		BoundsHash:       bounds.VersionHash(),
+		RulesVersionHash: rulesVersionHash,
 	}, nil
 }
 
 // Empty 报告本 run 是否没有做参数包裁剪（零值 = 未接线）。
 func (p ClipProvenance) Empty() bool {
-	return p.BoundsVersion == "" && p.BoundsHash == ""
+	return p.BoundsVersion == "" && p.BoundsHash == "" && p.RulesVersionHash == ""
 }
 
-// Validate 校验身份完整：两个字段都必须有，hash 必须是 64 位 hex。
+// Validate 校验身份完整：三个字段都必须有，两个 hash 必须是 64 位 hex。
 func (p ClipProvenance) Validate() error {
 	if p.BoundsVersion == "" {
 		return errors.New("backtest: 裁剪 provenance 缺少 bounds_version —— 没有版本号的边界无法审计（V-33.P4）")
@@ -866,6 +874,40 @@ func (p ClipProvenance) Validate() error {
 	if _, err := hex.DecodeString(p.BoundsHash); err != nil {
 		return fmt.Errorf("backtest: 裁剪 provenance 的 bounds_hash 不是合法 hex：%w", err)
 	}
+	return validateClipRulesVersionHash(p.RulesVersionHash)
+}
+
+// VerifyAgainst 用边界重新派生内容摘要并比对：provenance 与边界必须是同一份口径。
+//
+// 「内容对不上即拒」的落点：版本字串可以手抄，数值摘要抄不了——边界被改过（哪怕版本没换）
+// 这里就会红，而不是把篡改过的数值当成原来那一版。
+func (p ClipProvenance) VerifyAgainst(bounds risk.Bounds) error {
+	if err := bounds.Validate(); err != nil {
+		return err
+	}
+	if bounds.BoundsVersion != p.BoundsVersion {
+		return fmt.Errorf("backtest: 裁剪 provenance 的 bounds_version=%q 与边界的 %q 不一致",
+			p.BoundsVersion, bounds.BoundsVersion)
+	}
+	if got := bounds.VersionHash(); got != p.BoundsHash {
+		return fmt.Errorf("backtest: 裁剪 provenance 的内容摘要对不上（provenance=%s 边界=%s）—— 边界被改过或不是同一份口径",
+			p.BoundsHash, got)
+	}
+	return nil
+}
+
+// validateClipRulesVersionHash 校验快照规则版本号形状（64 位 sha256 hex）；空即拒。
+func validateClipRulesVersionHash(hash string) error {
+	if hash == "" {
+		return errors.New("backtest: 裁剪 provenance 缺少 rules_version_hash —— 只剩 core 自报的版本与摘要，" +
+			"provenance 无法回答「这份口径是哪一版」（V-33.P4）")
+	}
+	if len(hash) != 64 {
+		return fmt.Errorf("backtest: 裁剪 provenance 的 rules_version_hash 必须是 64 位 sha256 hex，得到 %q", hash)
+	}
+	if _, err := hex.DecodeString(hash); err != nil {
+		return fmt.Errorf("backtest: 裁剪 provenance 的 rules_version_hash 不是合法 hex：%w", err)
+	}
 	return nil
 }
 
@@ -874,7 +916,7 @@ func (p ClipProvenance) Fingerprint() string {
 	if p.Empty() {
 		return ""
 	}
-	return "clip:" + p.BoundsVersion + "@" + p.BoundsHash
+	return "clip:" + p.BoundsVersion + "@" + p.BoundsHash + "#" + p.RulesVersionHash
 }
 
 // ── V-06.P4（E-V06-1）：随机过程估计器进 provenance ──────────────────

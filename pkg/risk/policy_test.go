@@ -33,6 +33,11 @@ func withScope(s contractsrisk.Scope) ruleOpt {
 	return func(r *contractsrisk.SnapshotRule) { r.Scope = s }
 }
 
+// withVersionHash 覆盖规则的 version_hash（参数包用例要写成 risk 的真实形状：64 位 sha256 hex）。
+func withVersionHash(h string) ruleOpt {
+	return func(r *contractsrisk.SnapshotRule) { r.VersionHash = h }
+}
+
 func rule(id string, t contractsrisk.RuleType, opts ...ruleOpt) contractsrisk.SnapshotRule {
 	r := contractsrisk.SnapshotRule{
 		RuleID:      id,
@@ -236,10 +241,14 @@ const parameterBoundsJSON = `{"max_position_weight":0.10,"max_leverage":1,` +
 	`"stop_loss_min":0.02,"stop_loss_max":0.10,"industry_exposure_cap":0.30,` +
 	`"style_exposure_cap":0.30,"daily_turnover_cap":0.20,"bounds_version":"pb-2026-11"}`
 
+// boundsRuleVersionHash 是 risk 侧规则 version_hash 的真实形状（64 位 sha256 hex）。
+const boundsRuleVersionHash = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+
 func boundsRules(t *testing.T, params string) []contractsrisk.SnapshotRule {
 	t.Helper()
 	rules := fourRules(contractsrisk.ScopeGlobal)
-	return append(rules, rule("rs-bounds", contractsrisk.RuleTypeParameterBounds, withParams(params), withScope(contractsrisk.ScopeGlobal)))
+	return append(rules, rule("rs-bounds", contractsrisk.RuleTypeParameterBounds,
+		withParams(params), withScope(contractsrisk.ScopeGlobal), withVersionHash(boundsRuleVersionHash)))
 }
 
 func TestPolicyFromSnapshot_ParameterBoundsUnregisteredThresholds(t *testing.T) {
@@ -247,6 +256,8 @@ func TestPolicyFromSnapshot_ParameterBoundsUnregisteredThresholds(t *testing.T) 
 	require.NoError(t, err)
 	require.NotNil(t, p.ParameterBounds, "下发了这一族就必须解析出来")
 	assert.Equal(t, "pb-2026-11", p.ParameterBounds.BoundsVersion)
+	assert.Equal(t, boundsRuleVersionHash, p.ParameterBoundsVersionHash,
+		"provenance 面要拿它回答「哪一版口径」，必须从快照带出来")
 	assert.Equal(t,
 		[]string{"max_drawdown_limit", "daily_loss_limit", "consecutive_loss_limit"},
 		p.MissingCircuitThresholds(),
@@ -284,4 +295,37 @@ func TestPolicyFromSnapshot_ParameterBoundsAbsentIsNil(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, p.ParameterBounds, "没下发这一族 = 未启用，不得凭空造一份边界")
 	assert.Nil(t, p.MissingCircuitThresholds())
+}
+
+// TestPolicyFromSnapshot_ParameterBoundsRequiresVersionHash 参数包带了数值却缺「哪一版」就必须拒：
+// provenance 面只有 core 自报的 bounds_version/摘要时，答不了「这份口径是哪一版、内容有没有被改过」。
+func TestPolicyFromSnapshot_ParameterBoundsRequiresVersionHash(t *testing.T) {
+	// 「空版本号」这一态由契约先拒（`Snapshot.Hash()` 本身就要求 version_hash 非空），
+	// 这里钉的是 core 侧的**形状**校验：长度不对 / 不是 hex 都不得当成身份。
+	cases := map[string]string{
+		"过短":    "abcdef",
+		"非 hex": strings.Repeat("z", 64),
+	}
+	for name, vh := range cases {
+		rules := append(fourRules(contractsrisk.ScopeGlobal),
+			rule("rs-bounds", contractsrisk.RuleTypeParameterBounds,
+				withParams(parameterBoundsJSON), withScope(contractsrisk.ScopeGlobal), withVersionHash(vh)))
+		_, err := PolicyFromSnapshot(snapshotJSON(t, rules))
+		require.Error(t, err, "%s：缺可校验的 version_hash 必须拒收（不许降级成无 provenance）", name)
+		assert.Contains(t, err.Error(), "version_hash")
+	}
+}
+
+// TestPolicyValidate_RejectsLooseVersionHash 版本号必须挂在真实规则上，且形状要合法。
+func TestPolicyValidate_RejectsLooseVersionHash(t *testing.T) {
+	p, err := PolicyFromSnapshot(snapshotJSON(t, boundsRules(t, parameterBoundsJSON)))
+	require.NoError(t, err)
+
+	loose := p
+	loose.ParameterBounds = nil
+	require.Error(t, loose.Validate(), "没有 parameter_bounds 却带着 version_hash = 版本号悬空")
+
+	badShape := p
+	badShape.ParameterBoundsVersionHash = "vh-rs-bounds"
+	require.Error(t, badShape.Validate(), "不是 64 位 sha256 hex 的版本号不算身份")
 }
