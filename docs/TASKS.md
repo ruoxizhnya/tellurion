@@ -10,7 +10,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 >
 > 状态：`⬜ 待做` / `🔶 进行中` / `⛔ 阻塞（有未解除前置）` / `⏸ 挂起（外部依赖或已裁决暂不实施；**不计入开放项**，重开须另立单并满足该条「重开条件」）` / `❌ 作废（主任裁决不做或前提证伪；**不计完成、不计入开放项**，留裁决记录）` / `✅ 完成（附日期，随即移入归档）`
 
-> **挂起计数（判据维护，勿手改）**：§一 11 · §二 0 · §三 0 · §四 0 · §五 0 · §六 6 · 合计 17
+> **挂起计数（判据维护，勿手改）**：§一 10 · §二 0 · §三 0 · §四 0 · §五 0 · §六 6 · 合计 16
 > 口径 = 各分区内 `### ` 条目标题含 `⏸` 的条数；判据 = `internal/repoguard/tasks_census_test.go`，手改数字一位即红并点名差在哪几条。下方 2026-11-12 的「18 条」是历史审计快照，不作现状读。
 
 > **台账口径订正（2026-11-12 复核查出）**：
@@ -75,7 +75,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **读面三态**：`GetBacktestResult` / `ListBacktestResults` 读回两列并派生 `GateOrderStatus`（`registered` / `unrecorded`）；`jobMapFromResult` 原样透传、`job.mapToJobRecord` 缺键回落 `unrecorded`（**不回落 `risk.GateOrderVersion`**）；`backtest.Job` 出 `gate_order_version/hash/status` 三键。
   - **守卫翻转**：`TestClipProvenanceHasNoProductionWriter` 改为 `TestClipProvenanceRequireComparableIsWiredToRecomputeEntry` —— 生产代码必须出现 `RequireComparable` 调用点，且 `pkg/storage/backtest_results.go` 必须在其中；扫描自证（`scan.RequireScanned`，本次实测 419 个生产 `.go`）保留，因为反向要求下「扫到 0 个文件」同样会假绿。
   - **判据与真库口径**：真库腿跑在**专用库** `tellurion_gate_order_test`（宿主 PG 16.15 `127.0.0.1:5432`，一次性建库 + 迁移），不碰 `tellurion-next` 活栈（`127.0.0.1:15432`）。
-  - **破坏验证（三条真做真还原，还原后四包全绿）**：① 写入口放宽成「空即放行」⇒ `TestSaveBacktestResultRequiresGateOrder` 红；② 摘掉 `requireRecomputable` 调用 ⇒ `TestSaveBacktestResultRejectsIncomparableRecompute` 两条子用例红（`An error is expected but got nil`）；③ 存量行回落成当前版本（storage 读面与 `mapToJobRecord` 各改一次）⇒ `TestBacktestResultLegacyRowIsUnrecorded` 与 `TestGateOrderPersistence_LegacyRowIsUnrecorded` / `_TaskFaceIsUnrecorded` 红。证据：`reports/v2/E-V42-5/mutation.log`。
+  - **破坏验证（三条真做真还原，还原后四包全绿）**：① 写入口放宽成「空即放行」⇒ `TestSaveBacktestResultRequiresGateOrder` 红；② 摘掉 `requireRecomputable` 调用 ⇒ `TestSaveBacktestResultRejectsIncomparableRecompute` 两条子用例红（`An error is expected but got nil`）；③ 存量行回落成当前版本（storage 读面与 `mapToJobRecord` 各改一次）⇒ `TestBacktestResultLegacyRowIsUnrecorded` 与 `TestGateOrderPersistence_LegacyRowIsUnrecorded` / `_TaskFaceIsUnrecorded` 红。证据：`reports/v2/E-V42-6/mutation.log`（设计 §3 的 `E-V42-6` = 门序身份接线自证；`E-V42-5` 是生产端清单，不属本条）。
   - **未做/边界**：`NewClipProvenance` 仍无生产调用点（它需要边界 + 规则版本，结果面写入点拿不到）；本单只让**可比性**判定进生产，不伪造 provenance 构造。`quant.run_provenance` 十四个列一字未动。
 
 ### CORE-E2E-STACK-PRECONDITIONS · e2e 两条环境红的判定、订正与「未验证」口径 [P2] ✅ 2026-12-01

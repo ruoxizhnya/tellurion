@@ -1,0 +1,130 @@
+# E-V42-6 · 门序身份接线自证 + 重算入口判据（core 腿）
+
+对应设计 `I-V42.P7`（验收 `E-V42-6`）与 `I-V42.P4` 的 core 落点；任务单
+`CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE`（`docs/TASKS.md`）。
+
+- 会话/任务：`CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE`（2026-12-01）
+- 设计来源：`tellurion-docs:docs/design/v2-0-implementation-design.md` §2 `I-V42.P4` / `I-V42.P7`、§3 `E-V42-6`
+- 本会话文件域：`pkg/storage/{backtest_results.go,postgres.go,backtest_gate_order_test.go}`、`pkg/persistence/types.go`、`pkg/backtest/{provenance.go,clip_provenance_wiring_test.go}`、`pkg/backtest/job/{job.go,job_test.go}`、`internal/orchestrationworker/{executor.go,worker_test.go}`、`cmd/{analysis,worker}`（不含 `pkg/risk/*` 与 `cmd/analysis/handlers_execution*.go`）
+
+## 判据命令（还原后）
+
+```
+$ go test ./pkg/backtest -run TestClipProvenanceRequireComparableIsWiredToRecomputeEntry -count=1 -v
+已扫描 419 个生产 .go 文件：`RequireComparable` 的调用点 = pkg/storage/backtest_results.go（含重算入口 pkg/storage/backtest_results.go）
+--- PASS
+ok  	tellurion/pkg/backtest
+```
+
+配套腿（同一批改动）：
+
+```
+$ go test ./pkg/storage -run "TestBacktestResultGateOrderDDL|TestSaveBacktestResultRequiresGateOrder" -count=1
+ok  	tellurion/pkg/storage
+$ TEST_DATABASE_DSN='postgres://postgres:postgres@127.0.0.1:5432/tellurion_gate_order_test?sslmode=disable' \
+  go test ./pkg/storage -count=1
+ok  	tellurion/pkg/storage
+$ go test ./cmd/analysis -run "TestGateOrderPersistence|TestLockedParams" -count=1
+ok  	tellurion/cmd/analysis
+$ go test ./pkg/backtest/job ./internal/orchestrationworker ./cmd/worker -count=1
+ok  	（三包全绿）
+```
+
+真库口径：专用库 `tellurion_gate_order_test`（宿主 PG 16.15 `127.0.0.1:5432`，
+一次性建库 + `storage.NewPostgresStore` 跑全量迁移）。**没有**连 `tellurion-next`
+活栈（`127.0.0.1:15432`）或 `:55432`。
+
+---
+
+## M1 写入口不强制表态（要求①：抛掉校验必须红）
+
+改动文件：`pkg/storage/backtest_results.go`（`validateGateOrder` 开头插入
+`if id.Empty() { return nil }`，即「空身份放行」）。
+
+```
+$ go test ./pkg/storage -run "TestSaveBacktestResultRequiresGateOrder" -count=1
+--- FAIL: TestSaveBacktestResultRequiresGateOrder/两列都空（存量行默认值不是写入借口）
+panic: runtime error: invalid memory address or nil pointer dereference
+FAIL	tellurion/pkg/storage	0.060s
+退出码：1
+```
+
+读法：空身份不再被校验拦下，写入直接走到 SQL（nil pool 让失败更显著）。
+
+**还原**：sha256 改坏前（HEAD 内容）= `f80b1f38bd3d530a3238b87c96606db6cd72a12576665f22e0b6ade3c3e43a27`；
+还原后（工作树）= `f80b1f38bd3d530a3238b87c96606db6cd72a12576665f22e0b6ade3c3e43a27`，
+`git hash-object` 两侧同为 `47885cd16e84108c426d4e62e3d65d771d22cdcd` —— **逐字节一致**。
+
+## M2 重算入口去掉校验（要求③：摘掉校验必须红）
+
+改动文件：`pkg/storage/backtest_results.go`（摘掉
+`if err := s.requireRecomputable(ctx, rec.RunID); err != nil { return nil, err }` 整段）。
+
+```
+$ TEST_DATABASE_DSN=… go test ./pkg/storage -run "TestSaveBacktestResultRejectsIncomparableRecompute" -count=1
+--- FAIL: TestSaveBacktestResultRejectsIncomparableRecompute/旧版本（gate-order-v0）
+    An error is expected but got nil.
+--- FAIL: TestSaveBacktestResultRejectsIncomparableRecompute/版本没换但摘要被改过
+    An error is expected but got nil.
+FAIL	tellurion/pkg/storage	0.137s
+退出码：1
+```
+
+**还原**：sha256 改坏前/还原后均为
+`f80b1f38bd3d530a3238b87c96606db6cd72a12576665f22e0b6ade3c3e43a27`，`git hash-object`
+两侧同为 `47885cd16e84108c426d4e62e3d65d771d22cdcd` —— **逐字节一致**。
+
+## M3 存量行回落成当前版本（要求②：回落成当前版本必须红）
+
+两处各改一次，分别打两层读面。
+
+### M3a 结果面读（`pkg/storage/backtest_results.go`）
+
+改动：`GetBacktestResult` 与 `ListBacktestResults` 在派生状态后加「版本为空 ⇒ 填
+`risk.GateOrderVersion` 并把状态改成 `registered`」。
+
+```
+$ TEST_DATABASE_DSN=… go test ./pkg/storage -run "TestBacktestResultLegacyRowIsUnrecorded" -count=1
+        	            	actual  : "registered"
+    backtest_gate_order_test.go:191: Error: Should be empty, but was gate-order-v1
+FAIL	tellurion/pkg/storage	0.140s
+退出码：1
+```
+
+### M3b job 读面（`pkg/backtest/job/job.go`）
+
+改动：`mapToJobRecord` 末尾加「版本为空 ⇒ `gate-order-v1` + `registered`」。
+
+```
+$ go test ./cmd/analysis -run "TestGateOrderPersistence_LegacyRowIsUnrecorded|TestGateOrderPersistence_TaskFaceIsUnrecorded" -count=1
+--- FAIL: TestGateOrderPersistence_LegacyRowIsUnrecorded
+--- FAIL: TestGateOrderPersistence_TaskFaceIsUnrecorded
+FAIL	tellurion/cmd/analysis	0.087s
+退出码：1
+```
+
+**还原**：两处均删掉。`pkg/storage/backtest_results.go` 还原后 sha256 =
+`f80b1f38bd3d530a3238b87c96606db6cd72a12576665f22e0b6ade3c3e43a27`（改坏前同值）；
+`pkg/backtest/job/job.go` 还原后 sha256 =
+`a375690681c51dad8136d8f691e4ff733d4d86d4528d35dcedfda72adc8c2613`（改坏前同值），
+`git hash-object` 为 `abe2ae0d2bf74e3c245b048ed9af60bc26337803` —— 两文件均**逐字节一致**。
+
+复绿：`go test ./pkg/storage -count=1` + `go test ./cmd/analysis -run "TestGateOrderPersistence|TestLockedParams" -count=1`
++ `go test ./pkg/backtest/job ./internal/orchestrationworker ./cmd/worker -count=1` 全绿，
+`exit 0`（见上方「判据命令（还原后）」段）。
+
+---
+
+## 守卫自证（反向要求下的假绿防线）
+
+`TestClipProvenanceRequireComparableIsWiredToRecomputeEntry` 保留
+`scan.RequireScanned` 与 `minScannedGoFiles=100`：翻成「必须至少有一个命中」之后，
+若扫描因剪枝写错而扫到 0 个文件，这条守卫会安静地绿 —— 自证就是防这个（本次实测
+419 个生产 `.go`）。
+
+## 纪律事故记录（不掩盖）
+
+M1–M3 的「改坏 → 跑 → 还原」最初**直接在主工作树**执行，导致并发会话在窗口内看到
+`pkg/storage/backtest_results.go` 编译红（`risk` 未定义 + 残留 `MUTATION-M3` 注释）。
+后续同类破坏验证必须在 `git worktree add` 出来的独立树或 `%TEMP%` 副本里做，主工作树
+只承载还原后的内容。
