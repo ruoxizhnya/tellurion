@@ -2329,7 +2329,11 @@ func (e *Engine) checkStopLossesWithATR(ctx context.Context, tracker *Tracker, p
 		// 止损宽度必须用**市场 regime**：曾经这里用 InferRegimeFromMarket 按持仓
 		// 浮盈亏反推 regime，等于「亏 → 判 bear → 放宽止损 → 亏更多」的自我强化
 		// 回路。风险参数不能由结果反推（裁决口径），缺失时 fail-closed。
-		events, err := rm.CheckStopLoss(ctx, positionsList, prices, regime)
+		//
+		// 同时必须走 WithATR：引擎已经用当日行情算好了 ATR，退回 RiskManager 里
+		// 「现价 × 2%」的粗估会让止损宽度又被另一个价格口径改写（2026-12-01
+		// 分解出的真实缺陷）。
+		events, err := rm.CheckStopLossWithATR(ctx, positionsList, prices, precomputedATR, regime)
 		if err != nil {
 			return nil, apperrors.Wrap(err, apperrors.ErrCodeInternal, "in-process stop loss check with ATR failed", "checkStopLossesWithATR")
 		}

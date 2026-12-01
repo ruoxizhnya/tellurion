@@ -441,6 +441,25 @@ func (rm *RiskManager) CheckStopLoss(ctx context.Context, positions []domain.Pos
 	return events, nil
 }
 
+// CheckStopLossWithATR 与 CheckStopLoss 同语义，但用调用方给的 ATR（由真实
+// OHLCV 算出），不在这里用「现价 × 2%」的粗估。
+//
+// 回测主路径必须走这条：引擎手上就有当日行情可算 ATR，退回粗估等于把止损宽度
+// 换成另一个价格口径 —— 这会让「统一 regime 来源」看起来生效、实际宽度仍被
+// 另一条隐式通道改写（这正是 2026-12-01 分解出的真实缺陷）。
+func (rm *RiskManager) CheckStopLossWithATR(ctx context.Context, positions []domain.Position, prices map[string]float64, atrData map[string]float64, regime *cdom.MarketRegime) ([]domain.StopLossEvent, error) {
+	if regime == nil {
+		return nil, kiterrors.InvalidInput(
+			"market regime is required for stop loss width (no P&L-derived fallback)", "CheckStopLossWithATR")
+	}
+	events, err := rm.stopLossChecker.CheckStopLoss(ctx, positions, prices, atrData, regime)
+	if err != nil {
+		rm.logger.Error().Err(err).Msg("stop loss check failed")
+		return nil, err
+	}
+	return events, nil
+}
+
 // GetVolatilitySizer returns the volatility sizer for direct access.
 func (rm *RiskManager) GetVolatilitySizer() *VolatilitySizer {
 	return rm.volatilitySizer

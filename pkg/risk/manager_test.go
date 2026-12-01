@@ -306,8 +306,42 @@ func TestRiskManager_CalculatePositionsBatch_ConsistencyWithSingle(t *testing.T)
 	assert.Equal(t, singleResult.Weight, batchPS.Weight, "batch weight should match single")
 }
 
-func TestRiskManager_RegimeDetector_SidewaysMarket(t *testing.T) {
-	logger := zerolog.Nop()
+// TestRiskManager_CheckStopLossWithATR_UsesCallerATR 钉住「回测主路径用真实 ATR」。
+//
+// 背景（2026-12-01 实测缺陷）：止损 regime 来源统一时，engine 的
+// checkStopLossesWithATR 被改成调用 RiskManager.CheckStopLoss，而后者内部用
+// 「现价 × 2%」粗估 ATR，把引擎已经算好的真实 ATR 丢掉了 —— regime 看似统一，
+// 止损宽度其实被另一条隐式价格口径改写。这条用例把两条通道分开钉住。
+func TestRiskManager_CheckStopLossWithATR_UsesCallerATR(t *testing.T) {
+	rm, err := NewRiskManager(RiskManagerConfig{
+		ATRPeriod: 14, BaseMultiplier: 2.0, BullMultiplier: 2.0,
+		BearMultiplier: 2.0, SidewaysMultiplier: 2.0, TakeProfitMult: 3.0,
+	}, zerolog.Nop())
+	require.NoError(t, err)
+
+	positions := []domain.Position{{Symbol: "600000.SH", Quantity: 100, AvgCost: 10}}
+	prices := map[string]float64{"600000.SH": 4}
+	regime := &cdom.MarketRegime{Trend: "sideways"}
+
+	// 真实 ATR = 5 ⇒ 止损价 = 10 − 2×5 = 0（不可用），价格 4 不得触发。
+	withATR, err := rm.CheckStopLossWithATR(context.Background(), positions, prices,
+		map[string]float64{"600000.SH": 5}, regime)
+	require.NoError(t, err)
+	assert.Empty(t, withATR, "用调用方 ATR 时止损价在 0，不得触发")
+
+	// 同一组输入走「现价 × 2%」粗估（CheckStopLoss）⇒ 止损价 9.84，必触发。
+	// 两条通道给出不同结论，证明 WithATR 没有回落成粗估。
+	proxy, err := rm.CheckStopLoss(context.Background(), positions, prices, regime)
+	require.NoError(t, err)
+	require.Len(t, proxy, 1, "粗估通道应当触发（用于对照，不是生产口径）")
+
+	// 两条通道都要 fail-closed。
+	_, err = rm.CheckStopLossWithATR(context.Background(), positions, prices,
+		map[string]float64{"600000.SH": 5}, nil)
+	assert.Error(t, err, "缺市场 regime 时 WithATR 也必须拒绝")
+}
+
+func TestRiskManager_RegimeDetector_SidewaysMarket(t *testing.T) {	logger := zerolog.Nop()
 	rd := NewRegimeDetector(RegimeConfig{
 		FastMAPeriod: 10,
 		SlowMAPeriod: 30,

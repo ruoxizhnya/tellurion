@@ -96,3 +96,31 @@ func TestREV22_StopLossLoop_NoBackgroundCtx(t *testing.T) {
 	assert.NotContains(t, rest, "context.Background()",
 		"processStopLosses 不得用 Background ctx 做止损检查/撮合（取消语义必须一致，REV-22-(8)）")
 }
+
+// TestStopLossUsesCallerATR 是源码守卫：checkStopLossesWithATR 必须把引擎已经
+// 算好的 ATR 传下去（走 RiskManager.CheckStopLossWithATR），不得退回
+// RiskManager.CheckStopLoss 里「现价 × 2%」的粗估。
+//
+// 为什么需要这条（2026-12-01 实测缺陷）：把止损 regime 来源统一到市场 regime 时，
+// 这一处被顺手改成调用 rm.CheckStopLoss，ATR 通道被一起丢掉 —— regime 看起来
+// 统一了，止损宽度却仍由另一条隐式价格口径决定。行为测试很难发现（两种口径在
+// 大多数行情下结论相同），源码守卫直接钉住调用点。
+func TestStopLossUsesCallerATR(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile("engine.go")
+	require.NoError(t, err)
+	src := string(raw)
+
+	start := strings.Index(src, "func (e *Engine) checkStopLossesWithATR(")
+	require.GreaterOrEqual(t, start, 0, "checkStopLossesWithATR 必须存在")
+	rest := src[start:]
+	if end := strings.Index(rest[1:], "\nfunc "); end >= 0 {
+		rest = rest[:end+1]
+	}
+
+	assert.Contains(t, rest, "rm.CheckStopLossWithATR(",
+		"回测主路径必须用调用方 ATR（否则引擎算好的真实 ATR 被丢掉）")
+	assert.NotContains(t, rest, "rm.CheckStopLoss(",
+		"不得退回「现价 × 2%」粗估的那条入口")
+}
