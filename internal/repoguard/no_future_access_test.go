@@ -82,7 +82,7 @@ var noFutureScopes = []noFutureScope{
 // noFutureAllow 把「命中但已裁决不是前视」的位置登记为 `相对路径:函数名`，值是理由。
 // 每条理由必须回答两件事：为什么这里的下标/墙钟不是决策输入；什么条件下要复核。
 var noFutureAllow = map[string]string{
-	"pkg/strategy/checkpoint.go:isDateBoundary":        "读 i+1 的 Date 只用于判日界（最后一根或次日首根），取的是日期不是行情，且不参与信号/估值；复核条件：该函数被改为取价、取量或参与收益计算。断点保存点只按日期分界，改判据会破坏续跑等价性（见该文件头裁决）",
+	"pkg/strategy/checkpoint.go:isDateBoundary":             "读 i+1 的 Date 只用于判日界（最后一根或次日首根），取的是日期不是行情，且不参与信号/估值；复核条件：该函数被改为取价、取量或参与收益计算。断点保存点只按日期分界，改判据会破坏续跑等价性（见该文件头裁决）",
 	"pkg/backtest/wasm_symbol_scope.go:isShardDateBoundary": "同上：日界判定读下一根的 Date，不进入决策输入；复核条件：读的字段从 Date 扩到价格/成交量",
 }
 
