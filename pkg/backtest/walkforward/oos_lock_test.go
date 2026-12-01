@@ -116,6 +116,71 @@ func TestLockedOOS(t *testing.T) {
 	})
 }
 
+// TestLockedOOS_GapRequired 钉住 2026-12-01 的零隔离带裁决：**能跑 ≠ 能锁**。
+//
+// 零值在运行路径上是「未配置（历史相邻切分）」，但锁声称的是「能当样本外证据」。
+// 锁层必须自己拒 gap 全零 —— 否则绕过 HTTP 入口（那里强制显式 gap）的调用照样
+// 能锁出一份没有隔离带的计划，再凭这把锁跑出「已锁定」的报告。
+func TestLockedOOS_GapRequired(t *testing.T) {
+	days := purgeTestDays(400)
+	params := purgeTestParams()
+
+	t.Run("零值隔离带不许锁", func(t *testing.T) {
+		_, err := LockTestWindows(days, params, PurgeEmbargoSpec{})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "隔离带")
+		assert.Contains(t, err.Error(), "锁定")
+	})
+
+	t.Run("显式两项皆 0 同拒（0 不是「不要隔离」的写法）", func(t *testing.T) {
+		_, err := LockTestWindows(days, params, PurgeEmbargoSpec{PurgeDays: 0, EmbargoDays: 0})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "purge_days 与 embargo_days 都是 0")
+	})
+
+	t.Run("负数隔离带拒绝", func(t *testing.T) {
+		_, err := LockTestWindows(days, params, PurgeEmbargoSpec{PurgeDays: -1, EmbargoDays: 3})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "不能为负")
+	})
+
+	t.Run("gap=0 的锁即使 Digest 自洽也不得当 OOS 凭证", func(t *testing.T) {
+		lock, err := LockTestWindows(days, params, PurgeEmbargoSpec{PurgeDays: 5, EmbargoDays: 3})
+		require.NoError(t, err)
+
+		// 模拟「旧口径签出的锁 / 被人改写成 gap=0 又重新自算 Digest」的那一份：
+		forged := *lock
+		forged.Gap = PurgeEmbargoSpec{}
+		forged.Digest = forged.computeDigest()
+		require.NotEmpty(t, forged.Digest, "自洽指纹必须造得出来，否则这条用例钉不住 Digest 不是凭证")
+
+		err = forged.Verify(days, params, PurgeEmbargoSpec{})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "隔离带")
+		assert.Contains(t, err.Error(), "OOS 凭证")
+	})
+
+	t.Run("运行路径仍允许未配置隔离带（能跑 ≠ 能锁）", func(t *testing.T) {
+		wf := NewWalkForwardEngine(func() (contracts.EngineRunner, error) {
+			return &lockFakeRunner{}, nil
+		}, zerolog.Nop())
+		wf.SetTradingDaysSource(func(_ context.Context, _, _ time.Time) ([]time.Time, error) {
+			return days, nil
+		})
+		report, err := wf.RunWalkForward(context.Background(), WalkForwardRequest{
+			Strategy:          "momentum",
+			StockPool:         []string{"600000.SH"},
+			StartDate:         "2020-01-01",
+			EndDate:           "2022-12-31",
+			InitialCapital:    1_000_000,
+			WalkForwardParams: params,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, report)
+		assert.NotEmpty(t, report.Windows, "未配置隔离带的历史跑批口径不得被这次裁决误伤")
+	})
+}
+
 // lockFakeRunner 每次调用返回一份可用的成功响应（窗口本身无关紧要）。
 type lockFakeRunner struct{}
 

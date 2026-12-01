@@ -16,6 +16,23 @@ package walkforward
 // 逐字段比。任何一处不同都返回点名错误，调用方据此拒绝本次运行（设计 §2.2
 // V-27.P3 的失败条件「测试后改参拒绝」）。Digest 用于发现锁定对象本身被改写
 // ——改了折日期却没改 Digest，同样拒绝，不靠调用方自觉。
+//
+// 零隔离带的裁决（2026-12-01）：**锁层拒绝 gap 全零，运行路径不禁**。
+//
+// 问题的形态：`PurgeEmbargoSpec` 的零值在运行路径上是「未配置（历史相邻切分）」
+// （见 purge_embargo.go），而 `LockTestWindows` 收的是值类型，签名上无法区分
+// 「未配置」与「显式 0」。此前它对两项皆 0 直接跳过校验，于是绕过 HTTP 入口
+// （那里强制显式 gap）的调用能锁出一份 gap=0 的计划，再凭这把锁跑出「已锁定」
+// 的报告 —— 一份没有隔离带的报告却带着样本外凭证。
+//
+// 裁决依据：零在这两层不是同一个语义。运行路径的零 = 「没配隔离带，照样可以
+// 跑研究批」；锁的零 = 「把没有隔离带的计划钉成样本外证据」，而设计 V-27.P2 的
+// 失败条件正是「没有隔离带的 WFA 报告不能当样本外证据」。所以：
+//   - 能跑 ≠ 能锁：`LockTestWindows` 无条件 Validate，gap 合计 <1 一律拒；
+//   - 旧锁/被改写锁里出现 gap=0 ⇒ `Verify` 拒绝，即使 Digest 自洽也不算数
+//     （Digest 是无密钥自算指纹，改完重算照样自洽，不能拿它当凭证）；
+//   - 未配置隔离带的报告照旧可以产出，但它在入口层的 `leakage_control` 里被标成
+//     `oos_valid=false / oos_status=unlocked` 并附告警，不会看起来跟「隔了」一样。
 
 import (
 	"crypto/sha256"
@@ -57,12 +74,19 @@ type OOSLock struct {
 // 失败语义：切窗本身失败（例如 purge 吃掉训练窗）上抛；切不出任何折时拒绝
 // 锁定——空计划锁下来毫无约束力，只会给人「我锁过了」的错觉。
 func LockTestWindows(days []time.Time, params domain.WalkForwardParams, gap PurgeEmbargoSpec) (*OOSLock, error) {
-	// 零值 = 未配置（与 resolvePurgeEmbargo 同口径）；只要填了任一项就严格校验，
-	// 负数是配置错误而不是「没配」。
-	if gap.PurgeDays != 0 || gap.EmbargoDays != 0 {
-		if err := gap.Validate(); err != nil {
-			return nil, fmt.Errorf("walk-forward: 隔离带配置非法：%w", err)
-		}
+	// 2026-12-01 裁决：**锁层不接受零隔离带**（见文首「零隔离带的裁决」）。
+	//
+	// 运行路径里零值有正当语义（= 未配置，历史相邻切分），但那只是**能跑**；
+	// 锁声称的是**能当样本外证据**，两者不是一件事。本函数收的是值类型，签名上
+	// 就分不清「未配置」与「显式 0」——到了这一层两者只剩一个含义：锁一份训练
+	// 末尾紧贴测试开头的计划。放行它等于把 gap=0 写进锁档与 Digest，给一份没有
+	// 隔离带的计划签发「已锁定 OOS」凭证（设计 V-27.P2：没有隔离带的 WFA 报告
+	// 不能当样本外证据）。
+	//
+	// 此前只有两条 HTTP 入口强制显式 gap 且 Validate，库层跳过校验，绕过入口的
+	// 调用照样能锁出 gap=0 的计划 —— 这条纪律不能落在调用方自觉上。
+	if err := gap.Validate(); err != nil {
+		return nil, fmt.Errorf("walk-forward: 锁定测试窗必须带隔离带（purge/embargo 合计 ≥1 个交易日）：%w", err)
 	}
 	wf := &WalkForwardEngine{}
 	resolved, err := ResolveWindowParams(params)
@@ -104,6 +128,13 @@ func (l *OOSLock) Verify(days []time.Time, params domain.WalkForwardParams, gap 
 	}
 	if len(l.Folds) == 0 {
 		return fmt.Errorf("walk-forward: 测试窗锁定对象没有任何折 —— 无法校验（拒绝把它当成「已锁定」）")
+	}
+	// 锁里的隔离带为 0 ⇒ 拒绝：这把锁不可能是在「带隔离带」的前提下签发的，
+	// 只可能是旧口径签出的、或被就地改写的。它不构成样本外凭证，即使 Digest
+	// 自洽（Digest 是无密钥自算指纹，改完重算照样自洽）。
+	if l.Gap.Gap() == 0 {
+		return fmt.Errorf("walk-forward: 测试窗锁定里的隔离带为 0（purge_days=%d embargo_days=%d）—— 没有隔离带的计划不是样本外证据，该锁不得作为 OOS 凭证（V-27.P2）；请按 purge/embargo 合计 ≥1 重新锁定",
+			l.Gap.PurgeDays, l.Gap.EmbargoDays)
 	}
 	if want := l.computeDigest(); l.Digest == "" || l.Digest != want {
 		return fmt.Errorf("walk-forward: 测试窗锁定内容在锁档后被改写（Digest 不符：记录 %q，实际 %q）—— 本次运行拒绝",

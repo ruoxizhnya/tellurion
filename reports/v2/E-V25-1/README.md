@@ -52,3 +52,41 @@
   `pkg/backtest/walkforward/shadow_spec.go`，判据与命令随之上移一个包层级；
   重开条件：根目录释放后如需把它挪进 run_context，只搬文件不改判据。
 - `mutation.log` 记录破坏验证（改坏应红、逐字节还原后复绿）。
+
+## 附录 · V-27 隔离带零值的裁决（2026-12-01）
+
+**结论：锁层（`LockTestWindows` / `OOSLock.Verify`）必须拒「purge+embargo 全零」；运行路径不禁。**
+
+### 问题的形态
+
+`oos_lock.go` 此前对「两项皆 0」直接跳过校验（`if gap.PurgeDays != 0 || gap.EmbargoDays != 0`），
+于是 `LockTestWindows(days, params, PurgeEmbargoSpec{})` 能锁出一份 `gap:0/0` 的计划，`Verify`
+也照收。真实入口之所以没出事，全靠两条 HTTP 入口在外面强制 `purge_embargo` 显式给出并 `Validate`
+（`cmd/analysis/handlers_walkforward.go` 的 H1 分支）—— 这是「调用方自觉」，不是结构性事实。
+
+### 为什么判「库层必须拒」
+
+1. **零在这两层不是同一个语义。** 运行路径上的零 = 「没配隔离带，历史相邻切分，照样能跑研究批」
+   （`PurgeEmbargoSpec` 零值文档、`resolvePurgeEmbargo(nil)` 都这么写）；锁上的零 = 「把一份没有
+   隔离带的计划钉成样本外证据」。设计 §2.2 V-27.P2 的失败条件恰好是「没有隔离带的 WFA 报告不能
+   当样本外证据」—— 两者不能共用一个判据。
+2. **锁的函数签名分不清「未配置」与「显式 0」。** `LockTestWindows` 收的是值类型
+   `PurgeEmbargoSpec`，到了这一层两者只剩一个含义：训练末尾紧贴测试开头。放行它等于把 `gap=0`
+   写进锁档与 Digest，给「已锁定 OOS」盖章。
+3. **Digest 不能当凭证。** `OOSLock.Digest` 是无密钥自算指纹，改完 gap 重算一遍照样自洽
+   （入口层 H3 已因此拒绝客户端递交的锁）。所以「旧锁 / 被改写成 gap=0 的锁」也必须在 `Verify`
+   里拒，否则这把锁在服务端记录之外仍有约束力假象。
+4. **纪律必须落在库里。** 绕过 HTTP 的调用（库内直调、批量侧、其它进程装配）不该因为「入口挡过」
+   就跑得出 gap=0 的锁定报告 —— 这与 vision「把不可能越界变成结构性事实而非纪律」同口径。
+
+### 零的正当语义怎么保住
+
+未配置隔离带的报告照旧可以产出（历史口径不变，`buildWindows` 与 `resolvePurgeEmbargo(nil)` 不动），
+但它**拿不到锁**；入口层的 `leakage_control` 对这类报告写 `oos_valid=false / oos_status=unlocked`
+并附「不得作为样本外证据」告警 —— 让它显式看起来跟「隔了」的不一样，而不是长得一样。
+
+### 判据（`go test ./pkg/backtest/walkforward -run TestLockedOOS -count=1 -v`）
+
+`TestLockedOOS_GapRequired` 五条子用例：零值不许锁、显式两项皆 0 同拒、负数拒绝、
+`gap=0` 的锁即使 Digest 自洽也不得当 OOS 凭证、**运行路径仍允许未配置隔离带（能跑 ≠ 能锁）**。
+改坏就红的记录见 `mutation.log` 的同名小节。
