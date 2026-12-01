@@ -2,10 +2,13 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 )
 
@@ -105,6 +108,19 @@ var FactorRunHashSchemaDDL = []string{
 	END $$`,
 }
 
+// FactorAuditActionWidthDDL 是 Migration 073：审计动作列宽修正。
+//
+// Migration 069 把动作枚举扩到 register / rollback / transition /
+// transition_rejected，但动作列从 Migration 053 起就是 `VARCHAR(16)`——
+// `transition_rejected` 有 19 个字符，CHECK 允许、物理上存不下，任何一次
+// 「被拒留痕」都会撞 22001。枚举与列宽必须同时成立，否则「拒绝也要留痕」
+// 只在纸面上成立（本缺陷由 I-V13.P6 补上写入口后在真库上实测暴露）。
+//
+// 只放宽类型、不改语义：动作仍是那四个枚举值，CHECK 不动。
+var FactorAuditActionWidthDDL = []string{
+	`ALTER TABLE factor_registration_audit ALTER COLUMN action TYPE TEXT`,
+}
+
 // TransitionFactorRegistration 持久化一次生命周期迁移。
 //
 // 语义与进程内 `RegistrationBook.Transition` 逐条对齐（拒绝同三类：目标态
@@ -150,3 +166,141 @@ func (s *PostgresStore) TransitionFactorRegistration(ctx context.Context, name c
 		At:          at,
 	})
 }
+
+// MarkFactorRegistrationValidated 是 screened → validated 的库侧写入口
+// （精验签核，I-V13.P6）。
+//
+// 判定不在本文件：`domain.SignOff` 是唯一实现，进程内账本与库路径共用。
+// 本函数只负责「锁行 → 判定 → 乐观 UPDATE → 同事务写审计」。
+func (s *PostgresStore) MarkFactorRegistrationValidated(ctx context.Context, name cdom.FactorType, versionHash, validator, reason string, exception *domain.RoleException, at time.Time) error {
+	return s.signOffFactorRegistration(ctx, name, versionHash, domain.RegistrationValidated, validator, reason, nil, exception, at)
+}
+
+// ApproveFactorRegistration 是 validated → approved 的库侧写入口（审批转正，
+// I-V13.P6；证据包 I-V13.P2 / ADR-045 D5）。
+func (s *PostgresStore) ApproveFactorRegistration(ctx context.Context, name cdom.FactorType, versionHash, approver, reason string, evidence *domain.FactorPromotionEvidence, exception *domain.RoleException, at time.Time) error {
+	return s.signOffFactorRegistration(ctx, name, versionHash, domain.RegistrationApproved, approver, reason, evidence, exception, at)
+}
+
+// signOffFactorRegistration 是两条治理签核写入口的共用实现。
+//
+// 事务边界即纪律：
+//   - 读行用 `FOR UPDATE` 锁住这一版，判定基于库里的**当前**状态（不是调用方
+//     手里的旧投影）；
+//   - UPDATE 再带一次 `AND status = from` 做乐观并发——并发签核时后到者会看到
+//     状态已前进而拒绝，绝不把一条过期迁移写进账本；
+//   - 状态与审计在同一事务里落，二者要么都在、要么都不在。
+//
+// 被拒绝时**只提交审计那条写**（状态一行不动）：`transition_rejected` 记录
+// 「谁试过越过哪一条治理线」，如果跟着拒绝一起回滚，等于系统对越权尝试失忆。
+func (s *PostgresStore) signOffFactorRegistration(ctx context.Context, name cdom.FactorType, versionHash string, to domain.RegistrationStatus, actor, reason string, evidence *domain.FactorPromotionEvidence, exception *domain.RoleException, at time.Time) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin sign-off %s@%s: %w", name, versionHash, err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // 提交后再回滚是 no-op
+
+	reg, err := loadFactorRegistrationForUpdate(ctx, tx, name, versionHash)
+	if err != nil {
+		return err
+	}
+
+	outcome, signErr := domain.SignOff(reg, to, actor, evidence, exception, at)
+	if signErr != nil {
+		rejection := domain.RegistrationAuditEntry{
+			Name:        name,
+			VersionHash: versionHash,
+			Action:      domain.ActionTransitionRejected,
+			Actor:       actor,
+			Reason:      signErr.Error(),
+			Detail:      fmt.Sprintf("attempted → %s", to),
+			At:          time.Now().UTC(),
+		}
+		if auditErr := appendRegistrationAuditWith(ctx, tx, rejection); auditErr != nil {
+			return fmt.Errorf("factor %q version %s: sign-off rejected (%v) and rejection audit failed: %w", name, versionHash, signErr, auditErr)
+		}
+		if commitErr := tx.Commit(ctx); commitErr != nil {
+			return fmt.Errorf("commit rejection audit %s@%s: %w", name, versionHash, commitErr)
+		}
+		return signErr
+	}
+
+	var evidenceArg any
+	if outcome.Registration.Evidence != nil {
+		raw, err := json.Marshal(outcome.Registration.Evidence)
+		if err != nil {
+			return fmt.Errorf("marshal promotion evidence %q: %w", name, err)
+		}
+		evidenceArg = string(raw)
+	}
+	const query = `
+		UPDATE factor_registrations
+		SET status = $4,
+		    validated_by = $5,
+		    approved_by = $6,
+		    exception_expires_at = $7,
+		    exception_reason = $8,
+		    promotion_evidence = $9::jsonb
+		WHERE factor_name = $1 AND version_hash = $2 AND status = $3
+	`
+	tag, err := tx.Exec(ctx, query,
+		string(name), versionHash, string(outcome.From), string(outcome.Registration.Status),
+		outcome.Registration.ValidatedBy, outcome.Registration.ApprovedBy,
+		outcome.Registration.ExceptionExpiresAt, outcome.Registration.ExceptionReason,
+		evidenceArg,
+	)
+	if err != nil {
+		return fmt.Errorf("sign off factor registration %s@%s: %w", name, versionHash, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("factor %q: version %s is not in state %s; refusing %s → %s (stale ledger projection)",
+			name, versionHash, outcome.From, outcome.From, outcome.Registration.Status)
+	}
+	if err := appendRegistrationAuditWith(ctx, tx, domain.RegistrationAuditEntry{
+		Name:        name,
+		VersionHash: versionHash,
+		Action:      domain.ActionTransition,
+		Actor:       actor,
+		Reason:      reason,
+		Detail:      signOffDetail(outcome),
+		At:          at,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit sign-off %s@%s: %w", name, versionHash, err)
+	}
+	return nil
+}
+
+// loadFactorRegistrationForUpdate 锁读一条登记（不存在 → 明确报错，不做 upsert）。
+func loadFactorRegistrationForUpdate(ctx context.Context, tx pgx.Tx, name cdom.FactorType, versionHash string) (domain.FactorRegistration, error) {
+	query := `SELECT ` + factorRegistrationColumns + `
+		FROM factor_registrations
+		WHERE factor_name = $1 AND version_hash = $2
+		FOR UPDATE
+	`
+	reg, err := scanFactorRegistration(tx.QueryRow(ctx, query, string(name), versionHash))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.FactorRegistration{}, fmt.Errorf("factor %q: version %s not registered; nothing to sign off", name, versionHash)
+		}
+		return domain.FactorRegistration{}, fmt.Errorf("load factor registration %s@%s for sign-off: %w", name, versionHash, err)
+	}
+	return reg, nil
+}
+
+// signOffDetail 是审计里的「改了什么」：状态边 / 证据包指纹 / 角色例外。
+// 与进程内账本（pkg/mining.signOff）同一拼法，事后两条审计流可对读。
+func signOffDetail(o domain.SignOffOutcome) string {
+	detail := fmt.Sprintf("%s → %s", o.From, o.Registration.Status)
+	if o.Registration.Status == domain.RegistrationApproved && o.Registration.Evidence != nil {
+		detail += fmt.Sprintf("；证据包 %s", o.Registration.Evidence.Hash())
+	}
+	if o.ExceptionApplied && o.Registration.ExceptionExpiresAt != nil {
+		detail += fmt.Sprintf("；角色例外：%s（到期 %s）",
+			o.Registration.ExceptionReason, o.Registration.ExceptionExpiresAt.Format(time.RFC3339))
+	}
+	return detail
+}
+

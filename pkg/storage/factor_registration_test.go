@@ -294,17 +294,36 @@ func TestFactorRegistrations_BypassWritePathBlockedByDBGuardrail(t *testing.T) {
 
 	// 破坏腿④：绕过写入路径把「提出人」同时当「批准人」（同人兼任且无例外）
 	// → 角色分离 CHECK 拒绝。
+	//
+	// 这里必须带上证据包：不带的话这条行同时违反 070（角色分离）与 071（approved
+	// 必须有证据）两条约束，报哪一条由约束检查顺序决定，断言「必须报 roles_separated」
+	// 就变成了对实现细节的依赖（2026-12-01 在完整迁移过的库上实测：先报的是
+	// approved_evidence）。只违反一条，断言才有意义；「approved 无证据」另立一条腿。
 	_, err = store.pool.Exec(ctx, `
 		INSERT INTO factor_registrations (factor_name, version_hash, definition, registrar, status, registered_at,
-		                                 proposed_by, approved_by)
-		VALUES ('momentum', $1, $2::jsonb, 'alice', 'approved', NOW(), 'alice', 'alice')`,
-		strings.Repeat("d", 64), leafDef,
+		                                 proposed_by, approved_by, promotion_evidence)
+		VALUES ('momentum', $1, $2::jsonb, 'alice', 'approved', NOW(), 'alice', 'alice', $3::jsonb)`,
+		strings.Repeat("d", 64), leafDef, `{"definition_hash":"`+strings.Repeat("d", 64)+`"}`,
 	)
 	if err == nil {
 		t.Fatal("raw INSERT with the same person proposing and approving must be rejected by DB CHECK")
 	}
 	if !strings.Contains(err.Error(), "factor_registrations_roles_separated") {
 		t.Fatalf("expected role-separation CHECK to trip, got: %v", err)
+	}
+
+	// 破坏腿⑤：绕过写入路径插一条 approved 但**没有证据包**的行 → 071 拒绝。
+	_, err = store.pool.Exec(ctx, `
+		INSERT INTO factor_registrations (factor_name, version_hash, definition, registrar, status, registered_at,
+		                                 proposed_by)
+		VALUES ('momentum', $1, $2::jsonb, 'alice', 'approved', NOW(), 'alice')`,
+		strings.Repeat("e", 64), leafDef,
+	)
+	if err == nil {
+		t.Fatal("raw INSERT with approved status but no promotion evidence must be rejected by DB CHECK")
+	}
+	if !strings.Contains(err.Error(), "factor_registrations_approved_evidence") {
+		t.Fatalf("expected approved-evidence CHECK to trip, got: %v", err)
 	}
 
 	// 还原腿：走正常写入路径 → 绿（护栏只在绕过时红，不误伤正路）。

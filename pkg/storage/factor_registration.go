@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 )
 
@@ -115,12 +116,25 @@ func (s *PostgresStore) RollbackFactorRegistration(ctx context.Context, name cdo
 	})
 }
 
+// auditExecer 是「能写审计」的最小执行面（*pgxpool.Pool 与 pgx.Tx 都满足）。
+//
+// 为什么要这层抽象：签核写路径必须在**同一事务**里改状态与写审计——状态改了
+// 而审计没写（或反之）会让「凭什么批的」无法回答。拒绝时的留痕同样要能提交，
+// 见 factor_lifecycle.go 的 signOffFactorRegistration。
+type auditExecer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
 func (s *PostgresStore) appendRegistrationAudit(ctx context.Context, e domain.RegistrationAuditEntry) error {
+	return appendRegistrationAuditWith(ctx, s.pool, e)
+}
+
+func appendRegistrationAuditWith(ctx context.Context, ex auditExecer, e domain.RegistrationAuditEntry) error {
 	const query = `
 		INSERT INTO factor_registration_audit (factor_name, version_hash, action, actor, reason, detail, audited_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`
-	if _, err := s.pool.Exec(ctx, query,
+	if _, err := ex.Exec(ctx, query,
 		string(e.Name), e.VersionHash, string(e.Action), e.Actor, e.Reason, e.Detail, e.At,
 	); err != nil {
 		return fmt.Errorf("append registration audit %s@%s: %w", e.Name, e.VersionHash, err)
@@ -128,16 +142,60 @@ func (s *PostgresStore) appendRegistrationAudit(ctx context.Context, e domain.Re
 	return nil
 }
 
+// factorRegistrationColumns 是登记行的统一读列：全量加载与「锁单行签核」共用
+// 同一份列清单，少一列就会让两条读路径看到不同的记录形状。
+const factorRegistrationColumns = `factor_name, version_hash, definition, registrar, status,
+		       registered_at, rolled_back_at, rolled_back_by, rollback_reason,
+		       proposed_by, validated_by, approved_by, exception_expires_at, exception_reason,
+		       promotion_evidence`
+
+// rowScanner 是「能扫一行」的最小面（pgx.Rows 与 pgx.Row 都满足）。
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+// scanFactorRegistration 把一行登记读成领域记录。
+//
+// 逐条重新 derive 哈希并与库里存的版本比对：不符 = 库被绕过写入路径改过
+// → error（fail-closed），而不是「将就着用」。
+func scanFactorRegistration(row rowScanner) (domain.FactorRegistration, error) {
+	var reg domain.FactorRegistration
+	var storedHash string
+	var defJSON []byte
+	var evidenceJSON []byte
+	if err := row.Scan(
+		&reg.Definition.Name, &storedHash, &defJSON, &reg.Registrar, &reg.Status,
+		&reg.RegisteredAt, &reg.RolledBackAt, &reg.RolledBackBy, &reg.RollbackReason,
+		&reg.ProposedBy, &reg.ValidatedBy, &reg.ApprovedBy,
+		&reg.ExceptionExpiresAt, &reg.ExceptionReason,
+		&evidenceJSON,
+	); err != nil {
+		return domain.FactorRegistration{}, err
+	}
+	if err := json.Unmarshal(defJSON, &reg.Definition); err != nil {
+		return domain.FactorRegistration{}, fmt.Errorf("unmarshal factor definition %q: %w", reg.Definition.Name, err)
+	}
+	if len(evidenceJSON) > 0 {
+		reg.Evidence = &domain.FactorPromotionEvidence{}
+		if err := json.Unmarshal(evidenceJSON, reg.Evidence); err != nil {
+			return domain.FactorRegistration{}, fmt.Errorf("unmarshal promotion evidence %q: %w", reg.Definition.Name, err)
+		}
+	}
+	derived := reg.Definition.VersionHash()
+	if derived != storedHash {
+		return domain.FactorRegistration{}, fmt.Errorf("factor registration %q: stored version hash %s does not match derived %s — the library row was modified outside the write path",
+			reg.Definition.Name, storedHash, derived)
+	}
+	reg.VersionHash = derived
+	return reg, nil
+}
+
 // LoadFactorRegistrations 读全部登记（按因子名、登记时刻升序）。
 //
 // 逐条重新 derive 哈希并与库里存的版本比对：不符 = 库被绕过写入路径改过
 // → 返回 error（fail-closed），而不是「将就着用」。
 func (s *PostgresStore) LoadFactorRegistrations(ctx context.Context) ([]domain.FactorRegistration, error) {
-	const query = `
-		SELECT factor_name, version_hash, definition, registrar, status,
-		       registered_at, rolled_back_at, rolled_back_by, rollback_reason,
-		       proposed_by, validated_by, approved_by, exception_expires_at, exception_reason,
-		       promotion_evidence
+	query := `SELECT ` + factorRegistrationColumns + `
 		FROM factor_registrations
 		ORDER BY factor_name, registered_at
 	`
@@ -149,34 +207,10 @@ func (s *PostgresStore) LoadFactorRegistrations(ctx context.Context) ([]domain.F
 
 	var out []domain.FactorRegistration
 	for rows.Next() {
-		var reg domain.FactorRegistration
-		var storedHash string
-		var defJSON []byte
-		var evidenceJSON []byte
-		if err := rows.Scan(
-			&reg.Definition.Name, &storedHash, &defJSON, &reg.Registrar, &reg.Status,
-			&reg.RegisteredAt, &reg.RolledBackAt, &reg.RolledBackBy, &reg.RollbackReason,
-			&reg.ProposedBy, &reg.ValidatedBy, &reg.ApprovedBy,
-			&reg.ExceptionExpiresAt, &reg.ExceptionReason,
-			&evidenceJSON,
-		); err != nil {
+		reg, err := scanFactorRegistration(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan factor registration: %w", err)
 		}
-		if err := json.Unmarshal(defJSON, &reg.Definition); err != nil {
-			return nil, fmt.Errorf("unmarshal factor definition %q: %w", reg.Definition.Name, err)
-		}
-		if len(evidenceJSON) > 0 {
-			reg.Evidence = &domain.FactorPromotionEvidence{}
-			if err := json.Unmarshal(evidenceJSON, reg.Evidence); err != nil {
-				return nil, fmt.Errorf("unmarshal promotion evidence %q: %w", reg.Definition.Name, err)
-			}
-		}
-		derived := reg.Definition.VersionHash()
-		if derived != storedHash {
-			return nil, fmt.Errorf("factor registration %q: stored version hash %s does not match derived %s — the library row was modified outside the write path",
-				reg.Definition.Name, storedHash, derived)
-		}
-		reg.VersionHash = derived
 		out = append(out, reg)
 	}
 	if err := rows.Err(); err != nil {

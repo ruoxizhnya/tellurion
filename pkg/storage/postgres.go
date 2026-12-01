@@ -676,6 +676,9 @@ func allMigrationStatements() []string {
 	migrations = append(migrations, FactorPromotionEvidenceSchemaDDL...)
 	// Migration 072（V2.0 W3 / I-V11.P6）：挖掘留痕的运行指纹。
 	migrations = append(migrations, FactorRunHashSchemaDDL...)
+	// Migration 073（V2.0 W3 / I-V13.P6）：审计动作列宽修正——069 扩了
+	// transition_rejected 枚举，053 建的列只有 VARCHAR(16)，被拒留痕写不进去。
+	migrations = append(migrations, FactorAuditActionWidthDDL...)
 	return migrations
 }
 

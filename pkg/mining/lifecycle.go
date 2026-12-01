@@ -9,7 +9,6 @@ package mining
 // retired；回滚（rolled_back）是账本操作，见 Rollback。
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -19,36 +18,23 @@ import (
 
 import "tellurion/pkg/domain"
 
-// ErrIllegalTransition 是非法迁移的哨兵：跳过中间态、倒退、从终态再出发
-// 一律拒绝（fail-closed），且拒绝本身也写审计。
-var ErrIllegalTransition = errors.New("mining: illegal lifecycle transition")
+// 签核判定（角色分离 / 有限期例外 / 证据包）的唯一实现在 `pkg/domain.SignOff`：
+// 库写路径（pkg/storage）与进程内账本用的是同一份规则，本包只做「锁 + 审计 +
+// 落地」三件事。三个哨兵与例外类型保持本包原名，调用方与用例不必改。
+var (
+	// ErrIllegalTransition 是非法迁移的哨兵：跳过中间态、倒退、从终态再出发
+	// 一律拒绝（fail-closed），且拒绝本身也写审计。
+	ErrIllegalTransition = domain.ErrIllegalTransition
+	// ErrRoleSeparation 是治理角色冲突的哨兵：同一个人不得同时占提出/验证/
+	// 批准中的两个角色——除非带一份**有限期**的显式例外（ADR-045 D6）。
+	ErrRoleSeparation = domain.ErrRoleSeparation
+	// ErrMissingEvidence 是证据包缺失/不匹配的哨兵（ADR-045 D5）。
+	ErrMissingEvidence = domain.ErrMissingEvidence
+)
 
-// ErrRoleSeparation 是治理角色冲突的哨兵：同一个人不得同时占提出/验证/批准
-// 中的两个角色——除非带一份**有限期**的显式例外（ADR-045 D6）。
-var ErrRoleSeparation = errors.New("mining: governance role separation violated")
-
-// ErrMissingEvidence 是证据包缺失/不匹配的哨兵（ADR-045 D5）。
-var ErrMissingEvidence = errors.New("mining: promotion evidence missing or mismatched")
-
-// RoleException 是同人兼任的显式破例：原因 + 到期时刻。
-//
-// 破例必须有限期：到期即失效，下一次迁移一律重判。不允许「先例已经破了」
-// 这种无限期借口——否则角色分离会在第一次例外之后永久失效。
-type RoleException struct {
-	Reason    string
-	ExpiresAt time.Time
-}
-
-// validate 校验例外本身可用（原因非空 + 尚未到期）。
-func (e RoleException) validate(at time.Time) error {
-	if strings.TrimSpace(e.Reason) == "" {
-		return fmt.Errorf("%w: 例外必须写明原因", ErrRoleSeparation)
-	}
-	if !e.ExpiresAt.After(at) {
-		return fmt.Errorf("%w: 例外已于 %s 到期（破例有限期，到期即失效）", ErrRoleSeparation, e.ExpiresAt.Format(time.RFC3339))
-	}
-	return nil
-}
+// RoleException 是同人兼任的显式破例：原因 + 到期时刻（定义在 domain，
+// 与库写路径共用同一个类型）。
+type RoleException = domain.RoleException
 
 // CanTransition 报告 from → to 是否是一条允许的生命周期迁移。
 //
@@ -144,7 +130,8 @@ func (b *RegistrationBook) Approve(name cdom.FactorType, versionHash, approver, 
 	return b.signOff(name, versionHash, domain.RegistrationApproved, approver, reason, evidence, exception, at)
 }
 
-// signOff 是两个治理签核入口的共用实现：状态边 → 角色 → 例外 → 证据 → 审计。
+// signOff 是治理签核入口的落地：判定交给 `domain.SignOff`（库写路径用同一份），
+// 本函数只做「锁 → 审计 → 改投影」三件事，不复制任何判定条件。
 func (b *RegistrationBook) signOff(name cdom.FactorType, versionHash string, to domain.RegistrationStatus, actor, reason string, evidence *domain.FactorPromotionEvidence, exception *RoleException, at time.Time) (*domain.FactorRegistration, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -156,82 +143,20 @@ func (b *RegistrationBook) signOff(name cdom.FactorType, versionHash string, to 
 	if !ok {
 		return nil, fmt.Errorf("factor %q: version %s not registered; nothing to sign off", name, versionHash)
 	}
-	if strings.TrimSpace(actor) == "" {
-		err := fmt.Errorf("%w: factor %q version %s → %q: actor missing（签核必须记「谁」）", ErrRoleSeparation, name, versionHash, to)
-		b.auditIllegal(name, versionHash, to, actor, err)
-		return nil, err
-	}
-	from := reg.Status
-	if !domain.CanTransition(from, to) {
-		err := fmt.Errorf("%w: factor %q version %s: %s → %s 不是允许的迁移", ErrIllegalTransition, name, versionHash, from, to)
+	outcome, err := domain.SignOff(*reg, to, actor, evidence, exception, at)
+	if err != nil {
 		b.auditIllegal(name, versionHash, to, actor, err)
 		return nil, err
 	}
 
-	// 证据包：只有 approved 需要，且是硬前置（缺了不放行、不「差不多」）。
-	if to == domain.RegistrationApproved {
-		if evidence == nil {
-			err := fmt.Errorf("%w: factor %q version %s: 证据包缺失（精验报告/5+1/OOS/快照身份/定义 hash 五项齐全才能 approved）", ErrMissingEvidence, name, versionHash)
-			b.auditIllegal(name, versionHash, to, actor, err)
-			return nil, err
-		}
-		if err := evidence.Validate(); err != nil {
-			err = fmt.Errorf("factor %q version %s: %w", name, versionHash, err)
-			b.auditIllegal(name, versionHash, to, actor, err)
-			return nil, err
-		}
-		if evidence.DefinitionHash != versionHash {
-			err := fmt.Errorf("%w: factor %q version %s: 证据包指向定义 %s（拿别的版本给这一版背书）",
-				ErrMissingEvidence, name, versionHash, evidence.DefinitionHash)
-			b.auditIllegal(name, versionHash, to, actor, err)
-			return nil, err
-		}
+	*reg = outcome.Registration
+	detail := fmt.Sprintf("%s → %s", outcome.From, outcome.Registration.Status)
+	if outcome.Registration.Status == domain.RegistrationApproved {
+		detail += fmt.Sprintf("；证据包 %s", outcome.Registration.Evidence.Hash())
 	}
-
-	// 角色冲突：新签核人与已有角色同人 → 必须有限期例外。
-	conflict := ""
-	switch to {
-	case domain.RegistrationValidated:
-		if actor == reg.ProposedBy {
-			conflict = fmt.Sprintf("validated_by=%s 同时是 proposed_by", actor)
-		}
-	case domain.RegistrationApproved:
-		if actor == reg.ProposedBy {
-			conflict = fmt.Sprintf("approved_by=%s 同时是 proposed_by", actor)
-		} else if actor == reg.ValidatedBy {
-			conflict = fmt.Sprintf("approved_by=%s 同时是 validated_by", actor)
-		}
-	}
-	if conflict != "" {
-		if exception == nil {
-			err := fmt.Errorf("%w: factor %q version %s: %s（同人兼任必须登记有限期例外）", ErrRoleSeparation, name, versionHash, conflict)
-			b.auditIllegal(name, versionHash, to, actor, err)
-			return nil, err
-		}
-		if err := exception.validate(at); err != nil {
-			err = fmt.Errorf("factor %q version %s: %w（%s）", name, versionHash, err, conflict)
-			b.auditIllegal(name, versionHash, to, actor, err)
-			return nil, err
-		}
-		expires := exception.ExpiresAt
-		reg.ExceptionExpiresAt = &expires
-		reg.ExceptionReason = exception.Reason
-	}
-
-	switch to {
-	case domain.RegistrationValidated:
-		reg.ValidatedBy = actor
-	case domain.RegistrationApproved:
-		reg.ApprovedBy = actor
-		reg.Evidence = evidence
-	}
-	reg.Status = to
-	detail := fmt.Sprintf("%s → %s", from, to)
-	if to == domain.RegistrationApproved {
-		detail += fmt.Sprintf("；证据包 %s", evidence.Hash())
-	}
-	if conflict != "" {
-		detail += fmt.Sprintf("；角色例外：%s（到期 %s）", exception.Reason, exception.ExpiresAt.Format(time.RFC3339))
+	if outcome.ExceptionApplied {
+		detail += fmt.Sprintf("；角色例外：%s（到期 %s）",
+			outcome.Registration.ExceptionReason, outcome.Registration.ExceptionExpiresAt.Format(time.RFC3339))
 	}
 	b.audit = append(b.audit, domain.RegistrationAuditEntry{
 		Name:        name,
