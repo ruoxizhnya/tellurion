@@ -104,9 +104,9 @@ var singleEquityWhitelist = map[string]string{
 	"pkg/risk/breaker.go|decl BreakerState.lastEquity":       "最近一个观测点的原值留痕（审计/回报用），Observe 从 BreakerInput 透传赋值（breaker.go:105），不参与判定也不派生",
 	"pkg/risk/breaker.go|decl BreakerState.lastDrawdown":     "同上（breaker.go:106 透传），供 Drawdown() 回报最近观测值",
 	// V-35.P1 / P6：冷静期判据只**消费**权益，从不产出。
-	"pkg/risk/cooldown_controller.go|decl pkg.ErrCooldownEquityMissing": "这是个错误值（哨兵），名字里有 equity 但内容是「判据不可执行」的拒绝理由；既不持有数值也不派生，cooldown_controller.go:103 用它在权益非正时拒评",
-	"pkg/risk/cooldown_controller.go|decl StopLossObservation.Equity":   "触发日权益入参快照（backtest 的 tracker / trading 的持仓侧算出后推入）：判据只用它把 bps 阈值折成金额，非正/非有限即拒（cooldown_controller.go:103），本包不补算、不累计",
-	"pkg/risk/cooldown_trigger.go|decl CooldownTriggerPolicy.EquityBasis": "权益**口径名**（字符串标签，如 mark_to_market_total_value），不是权益数值；只进判据身份串（Identity → run_spec_hash），不参与任何数值计算",
+	"pkg/risk/cooldown_controller.go|decl pkg.ErrCooldownEquityMissing":     "这是个错误值（哨兵），名字里有 equity 但内容是「判据不可执行」的拒绝理由；既不持有数值也不派生，cooldown_controller.go:103 用它在权益非正时拒评",
+	"pkg/risk/cooldown_controller.go|decl StopLossObservation.Equity":       "触发日权益入参快照（backtest 的 tracker / trading 的持仓侧算出后推入）：判据只用它把 bps 阈值折成金额，非正/非有限即拒（cooldown_controller.go:103），本包不补算、不累计",
+	"pkg/risk/cooldown_trigger.go|decl CooldownTriggerPolicy.EquityBasis":   "权益**口径名**（字符串标签，如 mark_to_market_total_value），不是权益数值；只进判据身份串（Identity → run_spec_hash），不参与任何数值计算",
 	"pkg/risk/cooldown_trigger.go|decl pkg.CooldownEquityBasisMarkToMarket": "同上是口径名的常量字面量：registry 里登记「引擎真算得出来的那一种权益」，本身不持有数值",
 }
 

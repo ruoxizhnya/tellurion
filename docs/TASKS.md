@@ -73,9 +73,27 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 
 - **① 目标**：把成交侧的止损已实现亏损接成**唯一写入口** `PersistentCooldown.TriggerIfWarranted`（经 `NewPersistentCooldownController`），使状态行在真实交易里真的会被写、解除真的会留痕。
 - **② 上下文（实测，2026-12-01）**：`pkg/trading` 的 `LiveEngine` 已接 `CooldownController`（判据），但用的是 `NewCooldownController`（无持久化，不落库）；`NewPersistentCooldownController` 全仓零生产调用点；`pkg/backtest` 的 run 路径用内存状态机（tick 推进、可复现，故意不落库）。
+  - **2026-12-01 更新**：生产构造入口 `pkg/trading.NewWiredLiveEngine` 已落地并调用 `NewPersistentCooldownController`（落库 + 构造时 `Restore`），但**该入口在生产上零调用方**（真实链是 `LiveTrader` + `ExecutionHandler`，没有成交回报流）⇒ 本条仍未收口，见 `CORE-V2-W5-LIVE-FILL-FEED`。
 - **③ 要求**：① 落库失败必须上报（不得 `_ =`）：内存保持冷却、库没写 = 重启会丢；② 解除只走 `ReleaseBy(actor, reason)`（落库成功才改内存）；③ 到期与人工放行分 kind（`expired` / `release`）；④ 装配 scope 必须与读面同源（`risk.CooldownScopeDefault`），否则门永远读到「没有冷却」。
 - **④ 边界**：不改闸门链与适用集（已由 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` 接完）；不把触发判据的阈值接进 `cmd/analysis` 的放行判断（门只按库判到期）；回测路径保持不落库（确定性优先）。
 - **⑤ 重开判据**：真实栈的手工单 cooldown 行从「库中没有记录」变成能读出 active／已解除的那一刻。在那之前，这道门的 `pass` 只说明「库里没有记录」，不说明冷却机制在生效 —— 这句话必须同时写在 ADR-046 §12.3 与启动日志里。
+
+### CORE-V2-W5-LIVE-FILL-FEED · 实盘路径缺成交回报流：冷却 / 熔断 / 换手预算在真实链上不可达 [P0] ⛔ 2026-12-01 登记
+
+> 档 5（v2 门禁）· 来源：2026-12-01 收口 `RISK-V35-COOLDOWN-UNWIRED` 时的施工前核查 · 关联：`CORE-V2-W5-V35-COOLDOWN-PRODUCER`、`CORE-V2-W5-V36-BREAKER-TAKEOVER` ⑥、risk 仓 `RISK-V35-COOLDOWN-UNWIRED`
+
+- **① 目标**：让三道依赖「成交侧事实」的门在**实际跑的那条链**上可判 —— 冷静期（要止损成交的已实现盈亏）、熔断（要权益的时序观测，日度快照即可）、换手预算（要成交额）。前提是先有**成交回报流**；在此之前这三道门在真实路径上不是「没接线」，是「**不可达**」。
+- **② 事实与证据（2026-12-01 实测，均可复现）**：
+  - 构造点：`git grep -n "NewLiveEngine(" -- "*.go"` 的非测试命中只有定义处 `pkg/trading/engine.go:85`；`NewLiveEngine(` 只出现在 `pkg/trading/*_test.go` 与 `e2e/v2/cooldown_parity_test.go` ⇒ **生产零构造点**。
+  - 权益端口：`git grep -n "func .*GetAccountBalance" -- "*.go"` 只命中测试实现；`pkg/brokerhttp` 的 `AccountInfo.TotalAssets` 属于另一条链（`trading.LiveTrader`）的端口，不是 `trading.Broker` 的实现。
+  - 真实链：`cmd/analysis` 走 `trading.LiveTrader`（`pkg/brokerhttp`）→ `NewExecutionHandler`（`handlers_execution.go`）。`LiveTrader` 的方法集只有 `GetPositions` / `GetAccount` / `SubmitOrder` / `GetOrders`，**没有成交回报订阅**；`ExecutionHandler` 不消费成交事件 ⇒ 「止损成交 → 已实现盈亏」在这条链上**不产生**。
+- **③ 影响面（点名，不泛指）**：
+  - **冷静期**：唯一把「止损成交 → 判据 → 状态 → 库」串起来的是 `LiveEngine.handleStopLossCooldown`，它挂在不跑的引擎上 ⇒ 真实链上 `quant.risk_cooldown_state` 永远没有生产写入行，闸门 `pass` 只说明「库里没有记录」。
+  - **熔断**：`BreakerState.ObserveContext` 需要权益/回撤观测；真实链只有 `AccountInfo.TotalAssets` 的点值，无持久化时序、无调度（见 `CORE-V2-W5-V36-BREAKER-TAKEOVER` ⑥「权益曲线观测生产者仍缺」）。
+  - **换手预算**：`TurnoverBudget` 需要成交额；真实链上没有任何成交额累计点。
+- **④ 重开施工时的要求**：① 成交回报流必须有**唯一生产者**与明确职责方（broker 回调 / 对账轮询二选一，写明谁的职责）；② 每笔成交至少带：成交前成本、方向、数量、成交额、成交时刻、**当时账户总权益点值**；③ 三道门接在**同一个**成交回报点上（一次成交同时喂冷却 / 换手预算 / 熔断观测），禁止各自轮询出三份「事实」；④ 冷静期落库走 `risk.NewPersistentCooldownController`，core 侧唯一装配入口是 `pkg/trading.NewWiredLiveEngine`（缺 store / policy / 权益口径 / scope / 时钟即构造失败）。
+- **⑤ 重开条件**：出现第一条**生产**成交回报流（真实下单后，库里能读到该笔成交及其已实现盈亏）。三条门任一声称「已可判」时，必须在真实栈上有一条可读的状态行，不以用例通过为据。
+- **⑥ 关闭禁令**：本条**不得以「`LiveEngine` 已接冷却」为由关闭**。`NewWiredLiveEngine` 交付的是「能力就绪 + 宿主接线只有一条路」（守卫 `TestLiveEngineOnlyBuiltThroughWiredConstructor` 禁止生产代码直接调 `NewLiveEngine`），**不是**「冷却在真实下单里生效」——真实链上没有它的构造点，也没有成交回报。
 
 ### CORE-V2-W5-V36-BREAKER-TAKEOVER · 熔断接管态持久化与读面（重启不解封、解除必留痕）[P0] ✅ 2026-12-01
 

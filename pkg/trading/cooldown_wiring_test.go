@@ -7,6 +7,7 @@ package trading
 // 未接判据时保留旧口径但只报一次「未经判据」。
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ func TestHandleStopLossCooldown(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewCooldownController: %v", err)
 		}
-		e := &LiveEngine{cooldown: state, cooldownCtl: ctl, cooldownEquity: func() float64 { return 1_000_000 }}
+		e := &LiveEngine{cooldown: state, cooldownCtl: ctl, cooldownEquity: func() (float64, error) { return 1_000_000, nil }}
 		var errs []error
 		e.onError = func(err error) { errs = append(errs, err) }
 
@@ -116,7 +117,7 @@ func TestHandleStopLossCooldown(t *testing.T) {
 		t.Parallel()
 
 		e := &LiveEngine{}
-		if err := e.SetCooldownController(nil, func() float64 { return 1 }); err == nil {
+		if err := e.SetCooldownController(nil, func() (float64, error) { return 1, nil }); err == nil {
 			t.Fatal("nil 控制器必须拒绝（撤判据请用 SetCooldownState(nil)）")
 		}
 		state := tradingTestState(t)
@@ -126,6 +127,37 @@ func TestHandleStopLossCooldown(t *testing.T) {
 		}
 		if err := e.SetCooldownController(ctl, nil); err == nil {
 			t.Fatal("缺权益来源必须拒绝（判据会永远不可执行）")
+		}
+	})
+
+	// 权益取数失败 ≠ 可以用 0 顶替：必须上报「判据未执行、冷却未生效」，且**不观测**
+	// （观测了就会产出一条按假分母判出来的结论）。
+	t.Run("权益点值取不到 ⇒ 不观测、不冷却、错误点名冷却未生效", func(t *testing.T) {
+		t.Parallel()
+
+		state := tradingTestState(t)
+		ctl, err := risk.NewCooldownController(state, tradingTestPolicy())
+		if err != nil {
+			t.Fatalf("NewCooldownController: %v", err)
+		}
+		e := &LiveEngine{cooldown: state, cooldownCtl: ctl, cooldownEquity: func() (float64, error) {
+			return 0, errors.New("broker 账户快照超时")
+		}}
+		var errs []error
+		e.onError = func(err error) { errs = append(errs, err) }
+
+		e.handleStopLossCooldown("600000.SH", -900_000, day)
+		if len(errs) != 1 {
+			t.Fatalf("判据未执行必须上报一次，得到 %d 条：%v", len(errs), errs)
+		}
+		if !strings.Contains(errs[0].Error(), "冷却未生效") {
+			t.Fatalf("错误必须点名冷却未生效：%v", errs[0])
+		}
+		if !strings.Contains(errs[0].Error(), "broker 账户快照超时") {
+			t.Fatalf("错误必须带上取数失败的原因（不许吞成「缺权益」）：%v", errs[0])
+		}
+		if err := state.CheckOpen("600000.SH"); err != nil {
+			t.Fatalf("没观测到权益就不该产生冷却结论：%v", err)
 		}
 	})
 }

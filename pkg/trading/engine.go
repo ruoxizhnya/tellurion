@@ -44,9 +44,13 @@ type LiveEngine struct {
 	// cooldownCtl 是止损成交的**判据接线**（I-V35.P1）。nil = 未接判据：
 	// 止损仍走旧口径（任何一笔都触发），并通过 onError 报一次「未经判据」。
 	cooldownCtl *risk.CooldownController
-	// cooldownEquity 提供触发日权益（元）。判据按 bps 阈值，没有权益就不可执行。
+	// cooldownEquity 提供触发判据的**权益点值**（元）：处理这笔止损成交那一刻的
+	// 账户总权益（现金 + 持仓市值），不是曲线、不是可用资金、不是初始资金。
+	//
+	// 用 `(float64, error)` 而不是 `float64`：取不到时必须让「判据未执行、冷却未
+	// 生效」可见（走 onError），而不是返回 0 让 bps 阈值除以一个假分母。
 	// nil 且已接控制器 ⇒ 每次止损都通过 onError 上报「判据未执行」，不静默。
-	cooldownEquity func() float64
+	cooldownEquity func() (float64, error)
 	// cooldownLegacyOnce 让「未接判据」只报一次，避免每个止损一条重复错误掩盖别的告警。
 	cooldownLegacyOnce sync.Once
 
@@ -63,6 +67,12 @@ type Broker interface {
 	CancelOrder(orderID string) error
 	GetOrderStatus(orderID string) (string, error)
 	GetPositions() ([]domain.Position, error)
+	// GetAccountBalance 返回**账户总权益**的点值（元）：现金 + 持仓市值。
+	//
+	// 这个口径是契约的一部分，不是命名巧合：冷静期判据的阈值是 `bps of equity`，
+	// 用它当分母（见 `LiveCooldownWiring.Equity`）。返回「可用资金」或「昨收净资产」
+	// 的实现会让同一个 3% 折成另一个亏损金额 —— 口径错了用例看不出来，只能靠这里
+	// 与装配方自证。取不到就返回 error，不许用 0 顶替。
 	GetAccountBalance() (float64, error)
 }
 
@@ -224,13 +234,17 @@ func (e *LiveEngine) CooldownState() *risk.CooldownState {
 
 // SetCooldownController 接线止损成交的**触发判据**（I-V35.P1）。
 //
-// `equity` 必须是触发日的真实权益（现金 + 持仓市值）：判据阈值是 bps，没有权益
-// 就折不出金额，`ObserveStopLoss` 会返回错误——这里直接拒绝装配，避免上线后
-// 每次止损都报「判据不可执行」却没人改。
+// `equity` 必须返回触发那一刻的**账户总权益点值**（现金 + 持仓市值）：判据阈值是
+// bps，没有权益就折不出金额，`ObserveStopLoss` 会返回错误——这里直接拒绝装配，
+// 避免上线后每次止损都报「判据不可执行」却没人改。取数失败要返回 error，不要
+// 返回 0（0 会被判据当成「不可执行」，但错误原因就丢了）。
+//
+// 生产构造请走 `NewWiredLiveEngine`：它把状态机、落库、重启恢复与这里的接线绑成
+// 一件事，缺一件即构造失败。
 //
 // 未接线（nil）时止损仍是「任何一笔都触发」的旧口径，且每次都会经 `onError`
 // 报一次「未经判据」：不再有 `_ =` 这种把失败吞掉的写法。
-func (e *LiveEngine) SetCooldownController(ctl *risk.CooldownController, equity func() float64) error {
+func (e *LiveEngine) SetCooldownController(ctl *risk.CooldownController, equity func() (float64, error)) error {
 	if ctl == nil {
 		return fmt.Errorf("trading: SetCooldownController 传入 nil —— 撤判据请用 SetCooldownState(nil)，不要用 nil 控制器冒充「已接线」")
 	}
@@ -434,7 +448,8 @@ func (e *LiveEngine) tryFillOrder(order *domain.Order, quote Quote) {
 //
 // 三条路径全部留痕，不再有 `_ =` 那种「失败也没人知道」的写法：
 //   - 已接判据：`ObserveStopLoss`；没越线是**正常结论**（不冷却，不是失败），
-//     判据不可执行（缺权益）或落库失败走 `onError`（Error 级，冷却没生效）；
+//     判据不可执行（缺权益 / 权益取数失败）或落库失败走 `onError`（Error 级，
+//     冷却没生效）——缺权益时**不观测**，绝不用 0 或旧值凑一个分母；
 //   - 只接了状态机：旧口径无条件触发，并经 `onError` 报一次「未经判据」；
 //   - 都没接：什么也不做（与接线前一致）。
 //
@@ -461,12 +476,19 @@ func (e *LiveEngine) handleStopLossCooldown(symbol string, realizedPnL float64, 
 		return
 	}
 
-	equity := 0.0
+	// 权益点值取不到 = 判据没有分母 = 冷却没生效：必须可见，且**不观测**。
+	// 不用 0 / 上次值 / 初始资金顶替：那会产出一条「按假分母判过」的结论。
 	e.mu.RLock()
 	equityFn := e.cooldownEquity
 	e.mu.RUnlock()
-	if equityFn != nil {
-		equity = equityFn()
+	if equityFn == nil {
+		e.emitError(fmt.Errorf("trading: 冷静期判据未执行，冷却未生效（symbol=%s key=%s）：缺权益来源", symbol, key))
+		return
+	}
+	equity, equityErr := equityFn()
+	if equityErr != nil {
+		e.emitError(fmt.Errorf("trading: 冷静期判据未执行，冷却未生效（symbol=%s key=%s）: %w", symbol, key, equityErr))
+		return
 	}
 	if _, err := ctl.ObserveStopLoss(context.Background(), risk.StopLossObservation{
 		Key:         key,
