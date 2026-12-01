@@ -1203,6 +1203,7 @@ FactorComputer.ComputeFactorByName(ctx, name, date)
 | ExceptionReason | exception_reason | 角色例外的原因（审计「为什么破例」） |
 | Evidence | promotion_evidence | 转正证据包引用与哈希（ADR-045 D5）：精验报告 / 5+1 结果 / OOS 指标的**证据坐标** + `dataset_snapshot_hash` + 定义 hash（必须 == `version_hash`）。正文落 orchestration，账本只存引用——`Status=approved` 时必填 |
 | Status | status | 生命周期态（ADR-045 D2 六态）：draft（登记未验）/ screened（过海选）/ validated（过精验）/ approved（审批通过，带证据，可被新引用解析）/ production（已上线，可解析）/ retired（退役，不再对外），外加 rolled_back（回滚标记：新引用不再命中，钉住的历史引用仍可读） |
+| RunIdentity | run_identity | 这一版绑定的 run 身份（B5）：`run_spec_hash`（**由 run 自己的 spec 派生**，不收外部值）/ `dataset_snapshot_hash` / `data_version` / `seed`（指针：nil = 没给，≠ 0）/ `comparison{segment(train\|test), start_date, end_date, commission_rate, slippage_rate}`。整块**可选但全有全无**：nil = 没绑定 run（读面如实报 identity 缺席），非 nil 必须处处填满，缺一项即拒收（Migration 081 的库层 CHECK 同口径） |
 | RegisteredAt | registered_at | 登记时刻（审计「何时」） |
 | RolledBackAt | rolled_back_at | 回滚时刻。仅 Status=rolled_back 时有值 |
 | RolledBackBy | rolled_back_by | 回滚人。仅 Status=rolled_back 时有值 |

@@ -55,17 +55,30 @@ func (s *PostgresStore) SaveFactorRegistration(ctx context.Context, reg domain.F
 		INSERT INTO factor_registrations (
 			factor_name, version_hash, definition, registrar, status, registered_at,
 			proposed_by, validated_by, approved_by, exception_expires_at, exception_reason,
-			promotion_evidence
+			promotion_evidence,
+			run_spec_hash, dataset_snapshot_hash, data_version, seed,
+			comparison_segment, comparison_start_date, comparison_end_date,
+			comparison_commission_rate, comparison_slippage_rate
 		)
-		VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+		VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb,
+			$13, $14, $15, $16, $17, $18, $19, $20, $21)
 		ON CONFLICT (factor_name, version_hash) DO NOTHING
 	`
+	// run 身份整块为空表示「这一版没绑定 run」——与 Migration 081 的
+	// 「全有全无」约束同义：不存在「登记了但字段空」。
+	identity := reg.RunIdentity
+	if identity == nil {
+		identity = &domain.FactorRunIdentity{}
+	}
 	tag, err := s.pool.Exec(ctx, query,
 		string(reg.Definition.Name), reg.VersionHash, string(defJSON),
 		reg.Registrar, string(reg.Status), reg.RegisteredAt,
 		reg.ProposedBy, reg.ValidatedBy, reg.ApprovedBy,
 		reg.ExceptionExpiresAt, reg.ExceptionReason,
 		evidenceArg,
+		identity.RunSpecHash, identity.DatasetSnapshotHash, identity.DataVersion, identity.Seed,
+		string(identity.Comparison.Segment), identity.Comparison.StartDate, identity.Comparison.EndDate,
+		identity.Comparison.CommissionRate, identity.Comparison.SlippageRate,
 	)
 	if err != nil {
 		return fmt.Errorf("save factor registration %s@%s: %w", reg.Definition.Name, reg.VersionHash, err)
@@ -147,7 +160,10 @@ func appendRegistrationAuditWith(ctx context.Context, ex auditExecer, e domain.R
 const factorRegistrationColumns = `factor_name, version_hash, definition, registrar, status,
 		       registered_at, rolled_back_at, rolled_back_by, rollback_reason,
 		       proposed_by, validated_by, approved_by, exception_expires_at, exception_reason,
-		       promotion_evidence`
+		       promotion_evidence,
+		       run_spec_hash, dataset_snapshot_hash, data_version, seed,
+		       comparison_segment, comparison_start_date, comparison_end_date,
+		       comparison_commission_rate, comparison_slippage_rate`
 
 // rowScanner 是「能扫一行」的最小面（pgx.Rows 与 pgx.Row 都满足）。
 type rowScanner interface {
@@ -163,14 +179,39 @@ func scanFactorRegistration(row rowScanner) (domain.FactorRegistration, error) {
 	var storedHash string
 	var defJSON []byte
 	var evidenceJSON []byte
+	var runSpecHash, datasetSnapshotHash, dataVersion string
+	var seed *int64
+	var comparisonSegment, comparisonStart, comparisonEnd string
+	var commissionRate, slippageRate float64
 	if err := row.Scan(
 		&reg.Definition.Name, &storedHash, &defJSON, &reg.Registrar, &reg.Status,
 		&reg.RegisteredAt, &reg.RolledBackAt, &reg.RolledBackBy, &reg.RollbackReason,
 		&reg.ProposedBy, &reg.ValidatedBy, &reg.ApprovedBy,
 		&reg.ExceptionExpiresAt, &reg.ExceptionReason,
 		&evidenceJSON,
+		&runSpecHash, &datasetSnapshotHash, &dataVersion, &seed,
+		&comparisonSegment, &comparisonStart, &comparisonEnd,
+		&commissionRate, &slippageRate,
 	); err != nil {
 		return domain.FactorRegistration{}, err
+	}
+	// 整块为空 = 这一版没绑定 run（历史行与只做公式闸门的草稿都走这条），
+	// 不补半截身份；只要有一列有值就整块还原，由 reg.Validate() 判齐不齐。
+	if runSpecHash != "" || datasetSnapshotHash != "" || dataVersion != "" ||
+		seed != nil || comparisonSegment != "" || comparisonStart != "" || comparisonEnd != "" {
+		reg.RunIdentity = &domain.FactorRunIdentity{
+			RunSpecHash:         strings.TrimSpace(runSpecHash),
+			DatasetSnapshotHash: strings.TrimSpace(datasetSnapshotHash),
+			DataVersion:         dataVersion,
+			Seed:                seed,
+			Comparison: domain.RegistrationComparison{
+				Segment:        domain.RegistrationSegment(strings.TrimSpace(comparisonSegment)),
+				StartDate:      strings.TrimSpace(comparisonStart),
+				EndDate:        strings.TrimSpace(comparisonEnd),
+				CommissionRate: commissionRate,
+				SlippageRate:   slippageRate,
+			},
+		}
 	}
 	if err := json.Unmarshal(defJSON, &reg.Definition); err != nil {
 		return domain.FactorRegistration{}, fmt.Errorf("unmarshal factor definition %q: %w", reg.Definition.Name, err)

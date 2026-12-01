@@ -143,11 +143,20 @@ func TestFactorStageSource_EvidenceClasses(t *testing.T) {
 
 		v1 := statusOf(snapshot.EvidenceClasses, evidence.ClassV1Elements)
 		require.Equal(t, evidence.StatusAbsent, v1.Status)
-		require.Contains(t, v1.Reason, "E-V44")
+		require.Contains(t, v1.Reason, "file_lake=absent",
+			"五要素逐项报（B5）：缺席项必须在 reason 里逐项可见，不折叠成一句「V1 未完成」")
+		require.Len(t, v1.Elements, 5, "五要素逐项结论必须随类带出")
 
 		// 读不到/缺席都不许补结构：闸门要看到的是「没有」，不是「有但没填完」。
-		require.Equal(t, champion.StageRequest{}, snapshot.Evidence,
-			"缺席类别不得被补成零值结构，也不得凭阶段猜证据")
+		require.Nil(t, snapshot.Evidence.Shadow, "absent 不得补成 &ShadowComparison{}")
+		require.Nil(t, snapshot.Evidence.OOS, "absent 不得补成 &OOSConclusion{}")
+		require.Equal(t, champion.Identity{}, snapshot.Evidence.Identity, "身份缺席不得补半份")
+		// V1 是唯一允许有值的：事件引擎 / 风控两腿的证据（报告）确实存在。
+		require.NotEmpty(t, snapshot.Evidence.V1.EventEngine, "有证据的要素必须喂进闸门")
+		require.NotEmpty(t, snapshot.Evidence.V1.RiskFirewall)
+		require.Empty(t, snapshot.Evidence.V1.FileLake, "没有证据的要素不得被填上")
+		require.Empty(t, snapshot.Evidence.V1.WideTable)
+		require.Empty(t, snapshot.Evidence.V1.OOSAndIdentity)
 	})
 
 	t.Run("账本说没有：absent，且不补零值结构", func(t *testing.T) {
@@ -292,9 +301,12 @@ func TestProductionStageSource_DoesNotFabricateEvidence(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, champion.StageShadow, snapshot.Stage)
 
-	// 证据包必须是零值：读面只回答「四类各自是什么状态」，不替来源臆造内容。
-	require.Equal(t, champion.StageRequest{}, snapshot.Evidence,
-		"读面不得凭空造证据：阶段归账本，证据归各自的来源")
+	// 身份 / 影子 / OOS 必须零值：读面只回答「四类各自是什么状态」，不替来源臆造内容。
+	// V1 是唯一例外：事件引擎 / 风控两腿的证据（E-V44-1 报告）确实存在，喂的是
+	// 真实坐标；湖 / 宽表 / OOS+身份三项没有证据，保持空串由闸门点名。
+	require.Equal(t, champion.Identity{}, snapshot.Evidence.Identity)
+	require.Nil(t, snapshot.Evidence.Shadow)
+	require.Nil(t, snapshot.Evidence.OOS)
 	require.Len(t, snapshot.EvidenceClasses, 4)
 
 	decision := champion.NewStageGate().Evaluate(champion.StageRequest{
@@ -310,6 +322,7 @@ func TestProductionStageSource_DoesNotFabricateEvidence(t *testing.T) {
 	require.False(t, decision.Allowed, "真实读面当前不可能放行：这是已知边界，不是缺陷的掩饰")
 
 	// 缺失清单必须逐类逐条：任何「合并成一句证据不足」都会让下面这条断言红。
+	// V1 只剩湖 / 宽表 / OOS+身份三项（事件引擎 + 风控两腿有真实证据，已喂进闸门）。
 	require.Equal(t, []string{
 		"strategy_identity",
 		"shadow_comparison",
@@ -319,8 +332,6 @@ func TestProductionStageSource_DoesNotFabricateEvidence(t *testing.T) {
 		"reproducibility.data_version",
 		"v1_elements.file_lake",
 		"v1_elements.wide_table",
-		"v1_elements.event_engine",
-		"v1_elements.risk_firewall",
 		"v1_elements.oos_and_identity",
 	}, decision.MissingEvidenceNames(), "缺证据必须逐类逐条点名")
 }
@@ -373,8 +384,6 @@ func TestProductionStageSource_RealEvidenceStopsAtIdentityV1(t *testing.T) {
 		"reproducibility.data_version",
 		"v1_elements.file_lake",
 		"v1_elements.wide_table",
-		"v1_elements.event_engine",
-		"v1_elements.risk_firewall",
 		"v1_elements.oos_and_identity",
 	}, decision.MissingEvidenceNames(), "影子 / OOS 已能喂闸门：缺失清单里不该再出现它们")
 

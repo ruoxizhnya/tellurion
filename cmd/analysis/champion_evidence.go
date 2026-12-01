@@ -197,34 +197,201 @@ type championEvidenceClass struct {
 	Ref    string          `json:"ref,omitempty"`
 	Hash   string          `json:"hash,omitempty"`
 	Reason string          `json:"reason,omitempty"`
+	// Elements 是**逐项**结论（目前只有 v1_elements 用：五要素必须各报各的，
+	// 折叠成一句「V1 未完成」等于让调用方自己去猜缺哪一项）。
+	Elements []championEvidenceElement `json:"elements,omitempty"`
+}
+
+// championEvidenceElement 是 V1 五要素**之一**的结论。
+//
+// 三态在这里仍是三态：`present` 必须带证据坐标（`refs`），`absent` 必须写清
+// 缺什么（`missing`）。没有第二种「差不多有」。
+type championEvidenceElement struct {
+	// Element 是要素名（与闸门缺失清单里的 `v1_elements.<name>` 同名）。
+	Element string `json:"element"`
+	// Label 是人读的要素说明。
+	Label string `json:"label"`
+	// Status 是这一项今天的真实状态。
+	Status evidence.Status `json:"status"`
+	// Refs 是证据坐标（文件 + 节）；`present` 时不得为空。
+	Refs []string `json:"refs,omitempty"`
+	// TestCommand 是该要素的机器判据（可执行的写明命令，不可执行的写明归属仓）。
+	TestCommand string `json:"test_command,omitempty"`
+	// Missing 是缺席时缺什么（`absent` 时不得为空）。
+	Missing string `json:"missing,omitempty"`
 }
 
 // identityClassOf 回答 `strategy_identity`：来源是因子登记面（`CatalogEntry`）。
 //
-// 登记面只登记「定义版本哈希 + 状态」；champion 七项里的 `run_spec_hash` /
-// `data_version` / `seed` / `comparison` 起止不在其中。七项不齐就不能报
-// `present`（半份身份被读成冻结身份，比没有身份更糟），也不拿零值补齐 ——
-// 因此如实报 `absent` 并把「登记面没有哪几项」写进 reason。
-func identityClassOf(entry mining.CatalogEntry) championEvidenceClass {
+// 登记面从 B5 起可以登记 run 身份（`run_spec_hash` / `dataset_snapshot_hash` /
+// `data_version` / `seed` / `comparison`）。这一段只做两件事：
+//
+//   - 登记了身份 ⇒ 把七项拼成 `champion.Identity`，**交给 `Identity.Validate()`
+//     判齐不齐**（唯一裁判，不在读面另写一份必填清单）；
+//   - 没登记 / 不齐 ⇒ 如实 `absent` 并点名缺什么，**不合成半份身份**。
+//
+// seed 为 nil 时直接缺席：`champion.Identity.Seed` 是 int64，把 nil 读成 0 就是
+// 替 run 断言一个它没用过的随机源（「缺了」与「就是 0」必须可区分）。
+func identityClassOf(entry mining.CatalogEntry) (championEvidenceClass, *champion.Identity) {
+	absent := func(reason string) (championEvidenceClass, *champion.Identity) {
+		return championEvidenceClass{
+			Class:  evidence.ClassStrategyIdentity,
+			Status: evidence.StatusAbsent,
+			Reason: reason,
+		}, nil
+	}
+
+	if entry.RunIdentity == nil {
+		return absent(fmt.Sprintf("因子登记面里 %s 这一版（%s）没有登记 run 身份：缺 run_spec_hash / dataset_snapshot_hash / data_version / seed / comparison（段别 + 起止）；champion 七项不齐，不合成身份",
+			entry.Name, entry.VersionHash))
+	}
+	if entry.RunIdentity.Seed == nil {
+		return absent(fmt.Sprintf("因子登记面里 %s 这一版登记了 run 身份但 seed 为空：seed=0 与「没给」是两件事，不拿 0 代替", entry.Name))
+	}
+
+	identity := champion.Identity{
+		StrategyRef:         string(entry.Name),
+		VersionHash:         entry.VersionHash,
+		RunSpecHash:         entry.RunIdentity.RunSpecHash,
+		DatasetSnapshotHash: entry.RunIdentity.DatasetSnapshotHash,
+		DataVersion:         entry.RunIdentity.DataVersion,
+		Seed:                *entry.RunIdentity.Seed,
+		Comparison: champion.Comparison{
+			CommissionRate: entry.RunIdentity.Comparison.CommissionRate,
+			SlippageRate:   entry.RunIdentity.Comparison.SlippageRate,
+			StartDate:      entry.RunIdentity.Comparison.StartDate,
+			EndDate:        entry.RunIdentity.Comparison.EndDate,
+		},
+	}
+	if err := identity.Validate(); err != nil {
+		return absent(fmt.Sprintf("因子登记面里 %s 这一版的 run 身份不齐全（%v）：不合成半份身份", entry.Name, err))
+	}
 	return championEvidenceClass{
 		Class:  evidence.ClassStrategyIdentity,
-		Status: evidence.StatusAbsent,
-		Reason: fmt.Sprintf("因子登记面只登记了 %s 的定义版本哈希（%s）与状态，缺 run_spec_hash / data_version / seed / comparison 起止；champion 七项不齐，不合成身份",
-			entry.Name, entry.VersionHash),
+		Status: evidence.StatusPresent,
+		Ref:    fmt.Sprintf("factor-registry:%s@%s", entry.Name, entry.VersionHash),
+		Hash:   identity.RunSpecHash,
+		Reason: fmt.Sprintf("%s 段的比较窗口 %s..%s，seed=%d，数据版本 %s",
+			entry.RunIdentity.Comparison.Segment, entry.RunIdentity.Comparison.StartDate,
+			entry.RunIdentity.Comparison.EndDate, identity.Seed, identity.DataVersion),
+	}, &identity
+}
+
+// V1 五要素的要素名（与闸门缺失清单 `v1_elements.<name>` 同名）。
+const (
+	v1ElementFileLake      = "file_lake"
+	v1ElementWideTable     = "wide_table"
+	v1ElementEventEngine   = "event_engine"
+	v1ElementRiskFirewall  = "risk_firewall"
+	v1ElementOOSAndID      = "oos_and_identity"
+	v1EvidenceFirewallFile = "reports/v2/E-V44-1/k3-authority-firewall.md"
+)
+
+// v1Elements 是 V1 五要素**今天**的证据盘点（只读、不生成）。
+//
+// 每项各自报状态：有的给坐标（报告文件 + 节 + 机器判据），没有的写清缺什么。
+// 这份清单不允许为了「让闸门变绿」去补一份看起来像验收的报告 —— E-V44-2/3
+// 不存在就是不存在，本表的 `absent` 就是事实本身。
+//
+// 判据 `TestV1ElementsReport` 会逐项核对：`present` 的坐标文件必须真的存在、
+// `absent` 的必须写明缺什么；谁把某一项改成 present 却没有证据，测试当场红。
+func v1Elements() []championEvidenceElement {
+	return []championEvidenceElement{
+		{
+			Element:     v1ElementFileLake,
+			Label:       "文件湖（Parquet 往返 + 身份，I-V44.P1）",
+			Status:      evidence.StatusAbsent,
+			TestCommand: "tellurion-data: go test ./internal/lake -v（不在本仓）",
+			Missing:     "core 仓没有文件湖证据：I-V44.P1 的落点是 tellurion-data 的 internal/lake，E-V44-1 的湖腿由 data 侧出报告；本仓 reports/v2/E-V44-1/ 只有 k3-authority-firewall.md（事件引擎 + 风控两腿）",
+		},
+		{
+			Element:     v1ElementWideTable,
+			Label:       "宽表（hypertable 扩展 + EXPLAIN，I-V44.P2）",
+			Status:      evidence.StatusAbsent,
+			TestCommand: "tellurion-data: go test ./internal/timescale -v（不在本仓）",
+			Missing:     "core 仓没有宽表证据：I-V44.P2 的落点是 tellurion-data 的 internal/timescale，E-V44-1 的宽表腿由 data 侧出报告；本仓无该报告，也无 pg_extension/hypertables/EXPLAIN 的实测记录",
+		},
+		{
+			Element:     v1ElementEventEngine,
+			Label:       "事件引擎（K1 两次 run 逐位一致，I-V44.P3）",
+			Status:      evidence.StatusPresent,
+			Refs:        []string{v1EvidenceFirewallFile + " §2"},
+			TestCommand: "go test ./e2e/v2 -run TestK3Authority -v",
+		},
+		{
+			Element:     v1ElementRiskFirewall,
+			Label:       "风控防火墙（四闸门可失败用例，I-V44.P4）",
+			Status:      evidence.StatusPresent,
+			Refs:        []string{v1EvidenceFirewallFile + " §3"},
+			TestCommand: "go test ./e2e/v2 -run TestFirewallChain -v",
+		},
+		{
+			Element:     v1ElementOOSAndID,
+			Label:       "OOS + 身份（报告 + 门禁 + 冻结，I-V44.P5/P6）",
+			Status:      evidence.StatusAbsent,
+			TestCommand: "reports/v2/E-V44-2/oos.md + go test ./internal/champion -run TestV1Freeze（尚不存在）",
+			Missing:     "E-V44-2（reports/v2/E-V44-2/oos.md，OOS 报告）与 E-V44-3（身份冻结与复现）都不存在：reports/v2/ 下无 E-V44-2 / E-V44-3 目录，internal/champion 也还没有 TestV1Freeze",
+		},
 	}
 }
 
-// v1ElementsClassOf 回答 `v1_elements`：来源是 E-V44 的验收报告。
+// v1ElementsGateInput 把逐项结论里**确实有证据**的项映射成闸门输入。
 //
-// 仓内现状（2026-12-01 实测）：`reports/v2/E-V44-1/` 只有
-// `k3-authority-firewall.md`（事件引擎 + 风控两道），`E-V44-2` / `E-V44-3`
-// 目录不存在，也没有机器可读的验收读面。五要素里还有三项没有报告，所以
-// 这一类是 `absent`（确实没有），不是 `unavailable`（读不到）。
+// 只映射 present 且带坐标的项；absent 的项保持空串，让闸门逐项点名缺失。
+// 这里不做任何「先填上再说」：闸门对 V1 的要求是「五项都有坐标」，空串就是
+// 没有，坐标就是那一份报告的具体章节。
+func v1ElementsGateInput(elements []championEvidenceElement) champion.V1Elements {
+	var out champion.V1Elements
+	for _, element := range elements {
+		if element.Status != evidence.StatusPresent || len(element.Refs) == 0 {
+			continue
+		}
+		ref := element.Refs[0]
+		switch element.Element {
+		case v1ElementFileLake:
+			out.FileLake = ref
+		case v1ElementWideTable:
+			out.WideTable = ref
+		case v1ElementEventEngine:
+			out.EventEngine = ref
+		case v1ElementRiskFirewall:
+			out.RiskFirewall = ref
+		case v1ElementOOSAndID:
+			out.OOSAndIdentity = ref
+		}
+	}
+	return out
+}
+
+// v1ElementsClassOf 回答 `v1_elements`：五要素逐项，一项一行。
+//
+// 聚合状态只在**五项全有证据**时才是 `present`；否则 `absent`，并在 reason 里
+// 逐项列出各自状态（`present` 的项在 `elements` 里各自带坐标）。这与闸门的
+// 「五要素逐项点名」同一口径：缺一项，V1 就不成立。
 func v1ElementsClassOf() championEvidenceClass {
+	elements := v1Elements()
+	absent := make([]string, 0, len(elements))
+	summary := make([]string, 0, len(elements))
+	for _, element := range elements {
+		if element.Status != evidence.StatusPresent {
+			absent = append(absent, element.Element)
+		}
+		summary = append(summary, fmt.Sprintf("%s=%s", element.Element, element.Status))
+	}
+	if len(absent) == 0 {
+		return championEvidenceClass{
+			Class:    evidence.ClassV1Elements,
+			Status:   evidence.StatusPresent,
+			Reason:   "V1 五要素逐项齐备：" + strings.Join(summary, "；"),
+			Elements: elements,
+		}
+	}
 	return championEvidenceClass{
 		Class:  evidence.ClassV1Elements,
 		Status: evidence.StatusAbsent,
-		Reason: "E-V44 验收只有 reports/v2/E-V44-1/k3-authority-firewall.md（事件引擎 + 风控防火墙两腿），E-V44-2 / E-V44-3 不存在，且没有机器可读的验收读面；文件湖 / 宽表 / OOS+身份 三项无报告",
+		Reason: fmt.Sprintf("V1 五要素缺 %d 项（%s），逐项状态：%s",
+			len(absent), strings.Join(absent, "、"), strings.Join(summary, "；")),
+		Elements: elements,
 	}
 }
 

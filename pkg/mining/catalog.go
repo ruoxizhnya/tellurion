@@ -34,6 +34,9 @@ type CatalogEntry struct {
 	InputFields []string `json:"input_fields,omitempty"`
 	// Discoverable 回答「消费方现在能不能引用它」。
 	Discoverable bool `json:"discoverable"`
+	// RunIdentity 是这一版绑定的 run 身份（B5）。nil = 没绑定 run —— 读面
+	// 据此如实报 `strategy_identity` 缺席，不补半截身份。
+	RunIdentity *domain.FactorRunIdentity `json:"run_identity,omitempty"`
 }
 
 // Catalog 返回全量目录（含退役项），按名字升序。
@@ -58,6 +61,16 @@ func (b *RegistrationBook) Catalog() []CatalogEntry {
 		if reg, ok := b.byNameHash[cdom.FactorType(st.Name)][st.VersionHash]; ok {
 			entry.EffectiveFrom = reg.Definition.EffectiveFrom
 			entry.InputFields = append([]string(nil), reg.Definition.InputFields...)
+			// 身份按值拷贝（含 seed 指针）：目录是只读投影，不把账本内部
+			// 指针递出去让调用方误改。
+			if reg.RunIdentity != nil {
+				identity := *reg.RunIdentity
+				if reg.RunIdentity.Seed != nil {
+					seed := *reg.RunIdentity.Seed
+					identity.Seed = &seed
+				}
+				entry.RunIdentity = &identity
+			}
 		}
 		out = append(out, entry)
 	}

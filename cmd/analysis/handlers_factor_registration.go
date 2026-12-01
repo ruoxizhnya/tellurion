@@ -26,6 +26,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -33,6 +34,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/rs/zerolog"
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
+	"github.com/ruoxizhnya/tellurion-contracts/engine"
 
 	"github.com/ruoxizhnya/tellurion-kit/httpserver"
 	"tellurion/pkg/auth"
@@ -70,12 +72,43 @@ func (h *FactorRegistrationHandler) RegisterRoutes(router *gin.Engine) {
 
 // registerFactorRequest 是请求体：
 //
-//	{"definition": {...domain.FactorDefinition...}, "registrar": "local-dev"}
+//	{"definition": {...domain.FactorDefinition...}, "registrar": "local-dev",
+//	 "run_identity": {"run_spec": {...}, "seed": 0, "dataset_snapshot_hash": "...",
+//	                  "data_version": "...", "comparison": {"segment": "test",
+//	                  "start_date": "...", "end_date": "..."}}}
 //
 // `registrar` 只在鉴权关闭时被采纳（见文件头）；鉴权开启时一律取 JWT 身份。
+//
+// `run_identity` 是可选块（B5）：给了就必须处处填满（缺项 400），不给 = 这一版
+// 没绑定 run —— 读面据此如实报 `strategy_identity` 缺席，不补半截身份。
 type registerFactorRequest struct {
-	Definition domain.FactorDefinition `json:"definition"`
-	Registrar  string                  `json:"registrar"`
+	Definition  domain.FactorDefinition   `json:"definition"`
+	Registrar   string                    `json:"registrar"`
+	RunIdentity *registerRunIdentityInput `json:"run_identity"`
+}
+
+// registerRunIdentityInput 是 run 身份的登记输入。
+//
+// 关键纪律：**不收 `run_spec_hash`**。hash 是 run spec 的函数，客户端自带的
+// hash 与 spec 对不上时证明的就不是这次 run；服务端一律从 `run_spec` 派生
+// （`domain.FactorRunIdentity.BindRunSpec`）。客户端显式传该字段直接 400，
+// 不静默忽略 —— 静默忽略会让「我传了 hash」变成一种错觉。
+type registerRunIdentityInput struct {
+	// RunSpecHash 只为**拒收**而存在：非空即 400。
+	RunSpecHash string `json:"run_spec_hash"`
+	// RunSpec 是这次 run 的决定性输入（与 provenance 同一份 RunSpecInput）。
+	RunSpec *contracts.RunSpecInput `json:"run_spec"`
+	// Seed 是显式随机源（指针：缺键 = 没给，≠ 0）。
+	Seed *int64 `json:"seed"`
+	// DatasetSnapshotHash / DataVersion 由数据服务签发，core 无法本地复算。
+	DatasetSnapshotHash string `json:"dataset_snapshot_hash"`
+	DataVersion         string `json:"data_version"`
+	// Comparison 是比较窗口：段别（train / test）+ 起止。
+	Comparison struct {
+		Segment   string `json:"segment"`
+		StartDate string `json:"start_date"`
+		EndDate   string `json:"end_date"`
+	} `json:"comparison"`
 }
 
 // registerFactorResponse 是成功应答（摘要，不回整份定义快照——快照在库里）。
@@ -91,6 +124,8 @@ type registerFactorResponse struct {
 	RegisteredAt time.Time                 `json:"registered_at"`
 	// Resolvable 明确回答「现在能不能被按名引用」：draft 恒为 false。
 	Resolvable bool `json:"resolvable"`
+	// RunIdentity 回显登记下来的 run 身份（未绑定 run 时省略键，不是空对象）。
+	RunIdentity *domain.FactorRunIdentity `json:"run_identity,omitempty"`
 	// NextAction 是下一步动作（走生命周期迁移到什么状态、谁能审批）。
 	NextAction string `json:"next_action"`
 	// RequiredEvidence 是 approved 迁移必须携带的证据种类（ADR-045 D5）。
@@ -129,11 +164,18 @@ func (h *FactorRegistrationHandler) register(c *gin.Context) {
 		return
 	}
 
+	runIdentity, err := runIdentityOf(req.RunIdentity)
+	if err != nil {
+		httpserver.Fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
 	reg := domain.FactorRegistration{
 		Definition:   req.Definition,
 		VersionHash:  req.Definition.VersionHash(),
 		Registrar:    registrar,
 		ProposedBy:   registrar,
+		RunIdentity:  runIdentity,
 		Status:       domain.RegistrationDraft,
 		RegisteredAt: time.Now().UTC(),
 	}
@@ -162,9 +204,39 @@ func (h *FactorRegistrationHandler) register(c *gin.Context) {
 		Status:           reg.Status,
 		RegisteredAt:     reg.RegisteredAt,
 		Resolvable:       reg.Status.Resolvable(),
+		RunIdentity:      reg.RunIdentity,
 		NextAction:       draftNextAction,
 		RequiredEvidence: approvalEvidence,
 	})
+}
+
+// runIdentityOf 把请求里的 run 身份块折成领域记录（nil = 这一版不绑定 run）。
+//
+// 缺项在**登记时**就拒收（400），不落成「已登记但字段空」：那种行在治理面上
+// 与「有身份」长得一样，读面要么误报 present，要么只能靠再猜一次。
+func runIdentityOf(in *registerRunIdentityInput) (*domain.FactorRunIdentity, error) {
+	if in == nil {
+		return nil, nil
+	}
+	if strings.TrimSpace(in.RunSpecHash) != "" {
+		return nil, fmt.Errorf("run_identity.run_spec_hash 不接受外部传入（%s）：它必须由 run 自己的 spec 派生", in.RunSpecHash)
+	}
+	if in.RunSpec == nil {
+		return nil, fmt.Errorf("run_identity.run_spec missing：run_spec_hash 由 spec 派生，没有 spec 就没有身份")
+	}
+	identity := &domain.FactorRunIdentity{
+		DatasetSnapshotHash: strings.TrimSpace(in.DatasetSnapshotHash),
+		DataVersion:         strings.TrimSpace(in.DataVersion),
+		Comparison: domain.RegistrationComparison{
+			Segment:   domain.RegistrationSegment(strings.TrimSpace(in.Comparison.Segment)),
+			StartDate: strings.TrimSpace(in.Comparison.StartDate),
+			EndDate:   strings.TrimSpace(in.Comparison.EndDate),
+		},
+	}
+	if err := identity.BindRunSpec(*in.RunSpec, in.Seed); err != nil {
+		return nil, err
+	}
+	return identity, nil
 }
 
 // registrarOf 解析登记人：鉴权开启时**只信 JWT**；关闭时才采纳请求体，

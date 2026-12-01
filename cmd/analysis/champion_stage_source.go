@@ -103,7 +103,14 @@ func (s *factorStageSource) mergeEvidence(ctx context.Context, entry mining.Cata
 	items, cause := s.readEvidencePack(ctx, runID)
 	classes := make([]championEvidenceClass, 0, 4)
 	request := champion.StageRequest{}
-	classes = append(classes, identityClassOf(entry))
+
+	// identity 的来源是登记面（不是证据包）：登记了 run 身份且七项齐备才填，
+	// 否则如实 absent —— 「有登记」不等于「有身份」。
+	identityClass, identity := identityClassOf(entry)
+	classes = append(classes, identityClass)
+	if identity != nil {
+		request.Identity = *identity
+	}
 
 	for _, class := range []evidence.Class{evidence.ClassShadowComparison, evidence.ClassOOSConclusion} {
 		merged, item := ledgerClassOf(class, items, cause, runID)
@@ -120,6 +127,9 @@ func (s *factorStageSource) mergeEvidence(ctx context.Context, entry mining.Cata
 	}
 
 	classes = append(classes, v1ElementsClassOf())
+	// V1 只有「确实有证据」的两腿会进闸门输入；absent 的项保持空串，
+	// 闸门据此逐项点名（`v1_elements.<name>`），不被折叠成一句「V1 未完成」。
+	request.V1 = v1ElementsGateInput(classes[len(classes)-1].Elements)
 	return classes, request
 }
 

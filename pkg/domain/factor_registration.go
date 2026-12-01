@@ -160,6 +160,14 @@ type FactorRegistration struct {
 	// 证明「这一版」，拿旧版的报告给新版背书在批准入口就被拒。
 	Evidence *FactorPromotionEvidence `json:"promotion_evidence,omitempty"`
 
+	// RunIdentity 是这一版绑定的 run 身份（run_spec_hash / dataset_snapshot_hash /
+	// data_version / seed / 比较窗口），见 factor_run_identity.go。
+	//
+	// nil = 这一版**没有**绑定 run（例如只在进程内做公式闸门的草稿）：读面据
+	// 此如实报 `strategy_identity` 缺席。非 nil 必须处处填满 —— 「登记了但字段
+	// 空」不是身份，是缺了长得像有。
+	RunIdentity *FactorRunIdentity `json:"run_identity,omitempty"`
+
 	Status       RegistrationStatus `json:"status"`
 	RegisteredAt time.Time          `json:"registered_at"`
 
@@ -218,6 +226,13 @@ func (r FactorRegistration) Validate() error {
 		if r.Evidence.DefinitionHash != r.VersionHash {
 			return fmt.Errorf("registration %q: promotion evidence was produced for definition %s, not this version %s",
 				r.Definition.Name, r.Evidence.DefinitionHash, r.VersionHash)
+		}
+	}
+
+	// run 身份（可选但全有全无）：给了就必须处处填满，缺项拒收。
+	if r.RunIdentity != nil {
+		if err := r.RunIdentity.Validate(); err != nil {
+			return fmt.Errorf("registration %q: %w", r.Definition.Name, err)
 		}
 	}
 

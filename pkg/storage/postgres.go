@@ -705,6 +705,10 @@ func allMigrationStatements() []string {
 	// 状态行 CHECK 强制触发/解除留痕，事件表触发器拒改，「无痕解除」在库层过不去。
 	// 见 pkg/storage/cooldown.go 与 pkg/risk/cooldown_persist.go。
 	migrations = append(migrations, CooldownSchemaDDL...)
+	// Migration 081（V2.0 W5 / I-V43.P1 B5）：登记面记「这一版绑定的是哪一次 run」。
+	// 只前滚：存量行整块为空（未绑定 run，如实报缺席）；新行由写入路径强制填满，
+	// 库层 CHECK 再兜一道「全有全无」——半截身份绕不过写入路径也进不来。
+	migrations = append(migrations, FactorRunIdentitySchemaDDL...)
 	return migrations
 }
 

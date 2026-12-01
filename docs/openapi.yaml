@@ -6489,6 +6489,52 @@ components:
             Only honoured when authentication is **disabled** (loopback-only dev
             mode). With JWT enabled the registrar is taken from the token and this
             field is ignored — anonymous registration is always rejected.
+        run_identity:
+          $ref: '#/components/schemas/FactorRunIdentityRequest'
+
+    FactorRunIdentityRequest:
+      type: object
+      description: |
+        这一版绑定的 run 身份（B5）。**可选块，但全有全无**：给了就必须处处
+        填满（缺项 400），不给 = 这一版没绑定 run —— 读面据此如实报
+        `strategy_identity` 缺席，不补半截身份。
+
+        `run_spec_hash` **不在请求里**：它由 `run_spec` 派生（与 provenance
+        同一份 `RunSpecInput`）。客户端显式传该字段直接 400，不静默忽略。
+      required: [run_spec, seed, dataset_snapshot_hash, data_version, comparison]
+      properties:
+        run_spec:
+          type: object
+          description: |
+            这次 run 的决定性输入（`contracts.RunSpecInput`：区间/本金/策略身份/
+            票池/频率/成交口径/内核/成本与交易规则/风控规则 hash/数据集 hash）。
+            容器里的 `seed` 字段与顶层 `seed` 必须一致（顶层为准并写进 spec 再算 hash）。
+        seed:
+          type: integer
+          format: int64
+          description: |
+            显式随机源。**缺键 = 没给（400）**，`0` 是合法取值 —— 缺省不得当 0。
+        dataset_snapshot_hash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: 数据集合身份（六分量），由数据服务签发、随 run 记录。
+        data_version:
+          type: string
+          description: '数据版本，形如 `1d:<水位>+n=<行数>#c=<指纹>`。空串不被接受（身份冻结不接受未登记的数据）。'
+        comparison:
+          type: object
+          required: [segment, start_date, end_date]
+          properties:
+            segment:
+              type: string
+              enum: [train, test]
+              description: 比较窗口的段别：训练段（样本内，不得作为晋级依据）/ 测试段（样本外）。
+            start_date:
+              type: string
+              description: YYYY-MM-DD（闭区间起）。
+            end_date:
+              type: string
+              description: YYYY-MM-DD（闭区间止）。
 
     FactorRegistrationResponse:
       type: object
@@ -6506,6 +6552,11 @@ components:
         registered_at:
           type: string
           format: date-time
+        run_identity:
+          $ref: '#/components/schemas/FactorRunIdentityRequest'
+          description: |
+            回显登记下来的 run 身份（未绑定 run 时省略该键，不是空对象）。
+            `run_spec_hash` 是**派生值**（服务器从 `run_spec` 算出）。
 
     StrategyInfo:
       type: object
