@@ -39,6 +39,24 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **破坏验证（临时 worktree，4 条红 → 逐字节还原绿）**：① `CaptureArrival` 的 nil 源返回 captured 0 ⇒ 缺来源用例红；② `EncodeArrivalPrice` 把 uncovered 编码成 0 ⇒ `TestEncodeArrivalPrice/uncovered` 红；③ `wireReq` 不带 `ArrivalPrice` ⇒ 写侧上 wire 用例红；④ `CapturePriceAt` 去掉来源必填 ⇒ 缺来源用例红。
   - **未覆盖（如实）**：真实实时 feed 未接线（core 无生产 quote feed），因此生产订单当前一律 uncovered + 原因；`GetOrder` 读回带只有值、没有来源/时戳（wire 契约如此），provenance 只保存在于本次下单结果与（将来的）账本写点。
 
+### CORE-E2E-STACK-PRECONDITIONS · e2e 两条环境红的判定与订正 [P2] ✅ 2026-12-01
+
+> 来源：2026-12-01 上级「要判定不要变绿：环境前置缺失就登记前置与判红条件；被环境掩盖的真缺陷就修并配判据」· 对象：`TestOHLCVAPI_DataRetrieval`、`TestExecutionService_OrderPersistence`（`e2e/tests/integration_test.go`）
+
+- **① 目标**：判定两条 e2e 红是环境前置缺失，还是被环境缺失掩盖的真缺陷。
+- **② 判定（结论）**：两条的**首因都是测试侧契约漂移**，不是环境，也不是服务端缺陷：
+  - OHLCV：查询参数实际是 `start_date` / `end_date`（[handlers_proxy.go:130](file:///c:/Users/ruoxi/Workspace/tellurion/cmd/analysis/handlers_proxy.go#L130)、openapi `/api/ohlcv/{symbol}`），用例写 `start` / `end` ⇒ 恒 400，后面断言根本走不到；响应形状是 `{"ohlcv":[...]}`（data-service `handleLegacyOHLCV`、openapi `type: object`），不是裸数组 —— 只改参数名会在解析处再红一次。
+  - execution：`handlers_execution.go:212` 明写「裁决拒绝（422 + code=risk_rejected，专用错误码而不是模糊 400）」，用例只认 `{201,400}` ⇒ 把「端点健康、被风控按纪律拒绝」误报成红。
+- **③ 订正**：参数名、响应形状、状态集三处按契约改正；**断言只增不减**（新增 422 必须带 `code=risk_rejected`），未 `t.Skip`、未改「必须连活栈」的前提、未把需要活栈的用例改成不连库也能过。
+- **④ 仍然与数据状态相关（不是缺陷）**：execution 的 422 原因是风控拿不到 `600000.SH` 的**参考价**（`latest price ... OHLCV not found`）—— 栈里只有 2024-01 的日线，而参考价按「当前」查。用陈旧价当参考价才是更糟的行为，所以这里保持 `NOT_FOUND` 而不回退。
+- **⑤ 复现命令与判红条件**：
+  - 无栈：`go test ./e2e/tests -run 'TestOHLCVAPI_DataRetrieval|TestExecutionService_OrderPersistence'` ⇒ `TestMain` 直接 skip（退出 0）。**任何没起本地栈的机器 / 无 Docker 的 CI** 都处于这一档。
+  - 有栈、无该区间数据：OHLCV 得 200 + `{"ohlcv":[]}` ⇒ 红（空数组会点名「同步没跑或区间无数据」）；execution 通常 422 `risk_rejected`（参考价缺失）。
+  - 有栈、已同步 2024-01 日线：OHLCV 200 + 10 根（2024-01-02..15）；execution 201（受理）或 422（风控按纪律拒绝）。
+  - 起栈：`tools/local-stack.sh start`；同步：data-service 的日线同步（归 `tellurion-data`）。
+- **⑥ 边界**：本单只动 e2e 断言；`pkg/backtest` / `pkg/router` 未碰；数据同步与栈形态归 `tellurion-data` 与 `tools/local-stack.sh`。
+- **施工记录（2026-12-01）**：订正后真跑 —— `✅ Retrieved 10 bars for 600000.SH from 20240101 to 20240115`；`ℹ️ 订单被风控裁决拒绝（422 risk_rejected，端点本身正常）`；两条均 PASS。
+
 ### CORE-V2-W5-V30-P6-PIT-AUDIT-PROD-WIRING · 沙箱越权审计的生产落地注入 [P1] ⏸ 2026-12-01
 
 > 来源：2026-12-01 上级裁决「先查清 `WASMSandbox` / `sandbox.Frame` 有没有生产构造点：有就在那注入 `PGAuditSink` 并用真库判据证明；没有就登记事实与重开条件，不造假入口」· 前置：`CORE-V2-W5-V30-P5P6`（沙箱 PIT 与审计落库已落）、`pkg/sandbox/wasm` 已接 `sandbox.Frame`

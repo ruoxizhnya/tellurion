@@ -261,7 +261,13 @@ func TestOHLCVAPI_DataRetrieval(t *testing.T) {
 	startDate := "20240101"
 	endDate := "20240115"
 
-	url := fmt.Sprintf("%s/api/ohlcv/%s?start=%s&end=%s", baseURL, symbol, startDate, endDate)
+	// 2026-12-01 订正（契约漂移，两处）：
+	//   ① 查询参数是 `start_date` / `end_date`（docs/openapi.yaml#/paths/~1api~1ohlcv~
+	//      1{symbol} 与 cmd/analysis/handlers_proxy.go:130），此前写 `start` / `end`
+	//      ⇒ 每次都 400，后面的断言根本走不到；
+	//   ② 响应形状是 `{"ohlcv":[...]}`（data-service handleLegacyOHLCV 与 openapi 的
+	//      `type: object`），不是裸数组 —— 只改参数名会立刻在解析处再红一次。
+	url := fmt.Sprintf("%s/api/ohlcv/%s?start_date=%s&end_date=%s", baseURL, symbol, startDate, endDate)
 	resp, err := http.Get(url)
 	require.NoError(t, err)
 	defer resp.Body.Close()
@@ -277,15 +283,17 @@ func TestOHLCVAPI_DataRetrieval(t *testing.T) {
 		"GET /api/ohlcv/%s 必须 200（e2e 栈前提：data-service 已同步该区间日线）；实测 %d，body=%s",
 		symbol, resp.StatusCode, respBody)
 
-	var ohlcv []map[string]interface{}
-	require.NoError(t, json.Unmarshal(respBody, &ohlcv), "响应不是 JSON 数组: %s", respBody)
-	require.NotEmpty(t, ohlcv, "应该取到 %s 在 %s..%s 的日线；空数组说明同步没跑或区间无数据", symbol, startDate, endDate)
+	var body struct {
+		OHLCV []map[string]interface{} `json:"ohlcv"`
+	}
+	require.NoError(t, json.Unmarshal(respBody, &body), "响应形状应为 {\"ohlcv\":[...]}: %s", respBody)
+	require.NotEmpty(t, body.OHLCV, "应该取到 %s 在 %s..%s 的日线；空数组说明同步没跑或区间无数据", symbol, startDate, endDate)
 
-	firstBar := ohlcv[0]
+	firstBar := body.OHLCV[0]
 	for _, k := range []string{"open", "high", "low", "close", "volume"} {
 		assert.Contains(t, firstBar, k, "日线缺字段 %s", k)
 	}
-	t.Logf("✅ Retrieved %d bars for %s from %s to %s", len(ohlcv), symbol, startDate, endDate)
+	t.Logf("✅ Retrieved %d bars for %s from %s to %s", len(body.OHLCV), symbol, startDate, endDate)
 }
 
 func TestFundamentalsAPI_DataRetrieval(t *testing.T) {
@@ -376,9 +384,14 @@ func TestExecutionService_OrderPersistence(t *testing.T) {
 	defer resp.Body.Close()
 
 	// 201 = 受理；400 = 领域层拒绝（休市 / 资金不足）—— 两者都证明请求抵达了
-	// handler 并走完了绑定。401/403 到不了这里：TestMain 已经把鉴权形态拦下了。
-	assert.Contains(t, []int{http.StatusCreated, http.StatusBadRequest}, resp.StatusCode,
-		"订单端点必须可达且不被角色中间件拒绝（实测 %d）", resp.StatusCode)
+	// 201 = 受理；400 = 绑定/参数拒绝；422 = 领域裁决拒绝。三者都证明请求抵达
+	// handler 并走完绑定；401/403 到不了这里：TestMain 已经把鉴权形态拦下了。
+	//
+	// 2026-12-01 订正：422 不是「新失败」，是 handlers_execution.go:212 明写的
+	// 契约 ——「裁决拒绝（422 + code=risk_rejected，专用错误码而不是模糊 400）」。
+	// 此前这里只认 {201,400}，于是「端点健康但被风控按纪律拒绝」被误报成红。
+	assert.Contains(t, []int{http.StatusCreated, http.StatusBadRequest, http.StatusUnprocessableEntity},
+		resp.StatusCode, "订单端点必须可达且不被角色中间件拒绝（实测 %d）", resp.StatusCode)
 
 	if resp.StatusCode == http.StatusCreated {
 		var orderResult map[string]interface{}
@@ -390,6 +403,14 @@ func TestExecutionService_OrderPersistence(t *testing.T) {
 		t.Logf("✅ Order persisted: id=%v status=%v", orderResult["order_id"], orderResult["status"])
 	} else {
 		respBody, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode == http.StatusUnprocessableEntity {
+			var rejection map[string]interface{}
+			require.NoError(t, json.Unmarshal(respBody, &rejection), "422 响应必须是 JSON: %s", respBody)
+			assert.Equal(t, "risk_rejected", rejection["code"],
+				"422 必须是裁决拒绝的专用机器码（handlers_execution.go:212）；body=%s", respBody)
+			t.Logf("ℹ️ 订单被风控裁决拒绝（422 risk_rejected，端点本身正常）: %s", respBody)
+			return
+		}
 		t.Logf("订单被领域层拒绝（400，端点本身正常）: %s", string(respBody))
 	}
 }
