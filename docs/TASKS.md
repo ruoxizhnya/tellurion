@@ -1101,6 +1101,18 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **③ 约束**：归属 agent 仓。
 - **重开条件**：agent 仓立单更新样例。
 
+### CORE-V2-V43-P1-STAGE-GATE · 晋级/回退阶段闸门（`I-V43.P1` core 腿） [P1] ✅ 2026-12-01（`dec0f0f`）
+
+> 档 3（W3 ⑭）· 来源：`tellurion-docs:docs/design/v2-0-implementation-design.md` §1 `I-V43.P1` + §3 `E-V43-1` · 归属：core
+
+- **① 目标**：给策略制品建**阶段闸门**：晋级只能逐级、回退只能逐级、证据缺失一律拒绝并点名缺什么；闸门只消费账本/登记面已有结论，不重算指标。
+- **② 上下文（实测）**：core 只有 `internal/champion/champion.go` 的身份七项与 `StatusUnfrozen`，无阶段/阶段表；strategy 仓 `internal/asset/promotions.go` 有 `PromotionEvent` 审计与 `ShadowComparison`（样本外口径/预注册指标 `Met`），但 V-43 整单因 core 无 `stage_gate.go` 挂起（其台账 `STRATEGY-V2-W5-V43-STAGE-GATE` 重开条件①）。
+- **③ 要求**：`draft → shadow → production` 三级的同一张阶段表；晋级须齐备 `strategy_identity` + `shadow_comparison`（进入 production 另需 `oos_conclusion` + `reproducibility`）；回退须带 `demotion_record`（人/原因/证据坐标）；身份、影子候选、OOS 结论三处 `version_hash` 必须一致；样本内口径、指标未达标、对照未做完、OOS 未通过均拒绝。
+- **④ 约束与非目标**：**不重算任何指标/阈值/显著性**（阈值归 analytics `I-V25.P3/P5`，OOS 结论归 `I-V24`/WFA）；不做证据账本（归 orchestration `I-V43.P5`）；不做状态落库与审计写入（`promotions.go` 侧改造属 strategy `I-V43.P4`）；不碰 `pkg/router/gate.go`（属 `I-V42.P1~P3`）；只新建文件，不动 `pkg/risk`/`pkg/backtest`/`cmd/analysis`（contracts v0.17.0 迁移在途）。
+- **⑤ 验收**：`go test ./internal/champion -run TestStageGate -v` 真跑，7 组子用例：逐级晋级放行、**跳级被拒**（证据齐全也拒）、**回退走中间态**（`production→draft` 必拒并点名 shadow）、**证据缺失被拒**（影子/OOS/回退记录/身份/`run_spec_hash` 逐项点名）、版本不符、对照未做完·样本内·指标未达标、同阶段与词表外阶段。
+- **⑥ 边界**：判定是纯函数（无 IO/无状态），证据坐标由调用方从账本/登记面读出后传入；`Allowed=false` 时 `Missing` 与 `Rejections` 同时给出，不早退。**破坏验证**：① 删掉晋级/回退跳级检查 ⇒ 「跳级被拒」「回退走中间态」红；② `missing()` 只记录不拒绝 ⇒ 「证据缺失被拒」红；两次均逐字节还原后绿（文件哈希不变）。
+- **给 strategy 仓（`STRATEGY-V2-W5-V43-STAGE-GATE`）**：core 已有 `internal/champion/stage_gate.go`，`I-V43.P1` 的 core 腿落地，重开条件①的 `stage_gate.go` 一半已满足。**但重开条件①仍缺 `pkg/router/gate.go`（属 `I-V42.P1~P3`），且②V2 参数包、③V1 五要素验收均未成立 —— 不要据此把 V-43 整单解挂**；`E-V43-1/E-V43-2` 在 strategy 侧仍不得声称通过。
+
 ## 维护本文件
 
 - 新增 task 必须按 [AGENTS.md §8.5](../AGENTS.md) 写全六字段；**六字段里必须显式引用冻结契约的路径与节号**（本代 wave-0 的冻结文本在 `docs/design/qt-decoupling/p0-round2-review.md` §8、`p0-remediation-design.md`、`adr-029-amendment-host-api-v2.md`）。
