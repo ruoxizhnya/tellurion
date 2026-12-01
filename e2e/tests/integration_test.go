@@ -383,6 +383,22 @@ const e2eOrderSymbol = "600000.SH"
 //
 // 这里按当前自然日在 market.ohlcv_daily_qfq 补一根（**只补不改**）。补不了就
 // 明确 skip 并打印「未验证」，绝不让这条用例看起来绿了却什么都没证明。
+//
+// ⚠️ 播种要落在**这套栈自己的库**上（2026-12-01 实测，别只信端口号）：
+// 本机 :8085（analysis）/ :8081（data-service）的活栈属于 compose 项目
+// **`tellurion-next`**，它的 PG 是 `tellurion-next-pg-1` → `127.0.0.1:15432`
+// （库 `tellurion`，schema `market`）。`tellurion-realauth`（PG `:55432`）与
+// 宿主原生 `:5432` 的库**都不是**它。证据：往 realauth 库里把 2024-01-15 的
+// close 改成 777.77 之后，`:8081` 的 `/api/ohlcv` 仍返回 6.51 —— 行写进了库里，
+// 行情面却看不见，很容易被误判成「缓存没刷」。
+//
+// 复现：
+//
+//	E2E_DATABASE_DSN='postgres://postgres:postgres@127.0.0.1:15432/tellurion?sslmode=disable' \
+//	  go test ./e2e/tests -run 'TestExecutionService_' -v
+//
+// 没有活栈时本套件不构成证据（TestMain 会打印「本套件未验证任何东西」）；
+// 要求「缺栈即失败」用 E2E_REQUIRE_STACK=1。
 func seedReferencePrice(t *testing.T, symbol string) {
 	t.Helper()
 	dsn := os.Getenv("E2E_DATABASE_DSN")

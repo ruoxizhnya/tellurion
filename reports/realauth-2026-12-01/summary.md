@@ -136,3 +136,52 @@ JWT_SECRET=<新生成> docker compose -p tellurion-realauth \
 ```
 
 注意：`JWT_SECRET` 与各服务 token 必须同一进程内生成并注入（本机策略禁止落盘），换一个 secret 就得重启整套容器。
+
+## 7. 第二批重验：按当前 HEAD 重建镜像后的「无人干预」（2026-12-01）
+
+§2.3 的三轮是在 2026-11-30T19:46 构建的镜像上跑的，而两仓之后都有 runtime 变更
+（agent `212ef12` 委员会交付前开会 / `b516f49` diag；core `5ae5858`、`7f04bc0`
+walkforward、`107d829` backtest）。所以这批先把镜像重建再跑，并把姿态写全。
+
+### 7.1 姿态（复跑按这张表）
+
+| 维度 | 本批取值 |
+| --- | --- |
+| compose | `-p tellurion-realauth -f docker-compose.yml -f deploy/compose/real-auth.override.yml` |
+| 容器 | `pg`（`127.0.0.1:55432`）/ `data-service` 9081 / `analysis-service` 9085 / `ai-service` 9086 / `strategy` 9090 / `broker` 9091 |
+| 库 | 本栈自带 `postgres:16-alpine` 的 `tellurion`（`market` 从 `tellurion-next` **只读** dump 恢复）；**不是** `tellurion-next` 的 `15432` |
+| `JWT_SECRET` | 进程内存随机 48 字，签完即弃（不打印、不落盘） |
+| 服务令牌 | `tools/issue_service_token.go`：`service:core`=`data:read`，`service:agent`=`run:execute,run:read` |
+| 其它 env | `CORE_DATA_SERVICE_TOKEN` / `DATA_SERVICE_TOKEN` / `CORE_SERVICE_TOKEN` / `STRATEGY_ASSET_TOKEN`、`AUTH_INSECURE=false` |
+| 镜像 | 2026-12-01T06:17Z 重新 `build analysis-service ai-service data-service`；构建后两仓又前进到 core `44882f4` / agent `80cded9`，其新增提交只碰 risk/execution 与 mcp 文档/用例，未触及 explore→backtest 请求形状 |
+| 启动日志 | 两服务均 `auth: JWT enabled`；core 另有 `listing_seed windows=5925 delisted=344`（`service:core` 读 data 生效） |
+
+### 7.2 鉴权面：成立
+
+| 探针 | 结果 |
+| --- | --- |
+| core `POST /api/backtest` 无 token / 错 token | **401**（`missing Authorization header` / `invalid or expired token`） |
+| ai `POST /api/explore/runs` 无 token / 错 token | **401**（同上，body 干净，未落任何 run） |
+| core `POST /api/backtest` `service:agent` | **400**（过策略层，倒在参数校验） |
+| core `POST /api/execution/orders` `service:agent` | **403**（Trader 档没被顺手放宽） |
+| ai `POST /api/explore/runs` `service:agent` + 空 body | **400**（binding 失败 = 已过鉴权，服务身份可触发） |
+| 全程鉴权失败计数 | data-service 32,506 次读 **0** 次 401/403；strategy 0；core 侧 401/403 **只有负向探针本身** |
+
+### 7.3 无人干预：两轮都启动成功，但都倒在同一点
+
+参数：`max_tries=1`、`2026-10-01..2026-11-13`、`stock_pool=["csi300"]`、`proposer=tpe`。
+
+| 轮 | 主体 | run_id | attempt | 库内终态 |
+| --- | --- | --- | --- | --- |
+| 1 | `service:agent`（无人工 JWT） | `81801813-…` | failed | `ai.experiments` status=failed |
+| 2 | admin JWT | `f32af4fa-…` | failed | 同上 |
+
+错误原文（两轮同因）：`用户输入错误（client.RunBacktest）：回测请求（HTTP 400，code=bad_request） —— core 以 4xx 拒绝：initial_capital 必填且必须为正有限值（未填与 0 都拒，不再默认 1e6），得到 0`。
+
+委员会读面两轮均为 `admission=rejected`（旧镜像下是 `null`，`212ef12` 之后才在交付前开会），与失败一致。
+
+### 7.4 结论
+
+- **开了鉴权之后，「无人干预」的鉴权段成立**：服务身份能读 data、能起 explore、能打 core 回测（落到参数校验层），负向一律 401 且拒得干净，Trader 档没有被放宽。
+- **但「无人干预跑完一次实验」在当前 HEAD 不成立**，卡点与鉴权无关：agent 的 `pkg/ai/client.BacktestRequest` 没有 `initial_capital` 字段，core AD-3 起必填 ⇒ 第一次回测即 400。已单独立台账 `CORE-AGENT-BACKTEST-INITIAL-CAPITAL-DRIFT`（修在 `tellurion-agent`），**没有**用驱动脚本手工补字段把证据糊过去。
+
