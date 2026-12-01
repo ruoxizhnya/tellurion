@@ -70,8 +70,8 @@
   破坏验证留痕；~~§3 矩阵的 contracts/risk 仓阈值腿依赖 I-V33.P2 `parameter_bounds`，
   依赖未成立，另行挂起~~ → **2026-12-01 已解除**：`parameter_bounds` 两侧已通，
   contracts 腿按设计 §3 原命令实测 `go test ./risk -run TestCircuitParams` →
-  `ok github.com/ruoxizhnya/tellurion-contracts/risk 0.055s`，复开实测详见本条对应证据目录的
-  `mutation.log`「复开实测」节）
+  `ok github.com/ruoxizhnya/tellurion-contracts/risk 0.055s`，复开实测详见
+  `reports/v2/E-V36-1/mutation.log` 的「复开实测」节）
 - `E-V36-3` — 熔断恢复演练：触发→接管→确认→恢复→可重复接管
   （`e2e/v2` 入口 `TestCircuitBreakerRecovery`，破坏验证留痕；§3 归类 X，
   动作级 `pkg/trading` 腿不在本批边界内）
