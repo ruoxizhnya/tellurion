@@ -342,7 +342,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **判定**：**鉴权这一段在真鉴权下成立**（凭证、档位、探针、读面全通；全程无鉴权失败：data-service 32,506 次读 0 次 401/403，core 侧 401/403 只有我自己打的负向探针）；**但「无人干预跑完一次实验」在当前 HEAD 不成立**，卡点与鉴权无关，是 `CORE-AGENT-BACKTEST-INITIAL-CAPITAL-DRIFT`（agent 的 `pkg/ai/client.BacktestRequest` 没有 `initial_capital`，core AD-3 起必填）。本单不修，已另立条目 —— 不用手工补参数把证据糊过去。
   - 附：旧镜像下状态响应 `admission` 为 `null`；重建后两轮都是 `rejected`（`212ef12` 之后委员会在交付前开会），与 AD-3 失败一致。
 
-### CORE-AGENT-BACKTEST-INITIAL-CAPITAL-DRIFT · agent 的 explore 回测请求缺 `initial_capital`，AD-3 之后必然 400 [P1] 🔴 2026-12-01
+### CORE-AGENT-BACKTEST-INITIAL-CAPITAL-DRIFT · agent 的 explore 回测请求缺 `initial_capital`，AD-3 之后必然 400 [P1] 🔶 ①②③ 已落（`tellurion-agent d7df2e3`），④ 被锁闸门挡住 2026-12-01
 
 > 来源：`CORE-S1-UNATTENDED-AUTH-PATH` 第二批重验（重建镜像后实测）· 跨仓：修在 `tellurion-agent`
 
@@ -351,6 +351,15 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **③ 要求（修复口径）**：① 本金来源必须**单一且可追** —— 取 agent 侧 `pkg/ai/yaml` 生成配置里已有的 `backtest.initial_capital`（现按意图默认 1e6），不另造常量、不在 explore handler 里替用户填；② 出网 body 必须带 `initial_capital`（`omitempty` 不得吃掉它）；③ 判据：单测钉住「出网 body 含 `initial_capital` 且 > 0」，破坏验证 = 去掉该字段 ⇒ 用例红；④ 真栈一轮 explore 的 attempt 到 `completed`（或研究级 `invalid`），且 `ai.experiments` 有终态。
 - **④ 约束与非目标**：不在 core 侧恢复 1e6 兜底（AD-3 的裁决就是删掉它）；不改 walk-forward 的必填口径；不用「驱动脚本手工补字段」代替修复。
 - **⑤ 边界**：修在 `tellurion-agent`（客户端与 runner）；core 只消费，本仓不动作。
+
+- **施工记录（2026-12-01，`tellurion-agent d7df2e3`）**：
+  - **口径实现**：`client.BacktestRequest` 增 `InitialCapital float64`（json tag `initial_capital`，**不带 `omitempty`**：缺键要看得见）。唯一来源 = 本次运行 YAML 的 `backtest.initial_capital`：pipeline 在 `runBacktest` 里唯一一次经 `client.WithInitialCapital` 下传（跨仓冻结的 `BacktestRunner` 签名装不下第四个参数，ctx 是本仓既有的运行期声明通道，同 `WithStockPool`/`WithDateRange`）；`cmd/ai` 与 `agents` / `strategy` 四处 DTO 构造点只搬运、不补默认值。YAML 没声明时下传 0，由闸门拒绝。
+  - **出网前闸门**：`RunBacktest` 对「≤0 / NaN / ±Inf」返回 `ErrInitialCapitalInvalid`（三要素：平台配置 / 点名 `initial_capital` / 指向 YAML 来源）且**一次请求都不发** —— 没有声明面的通路（`backtest.run` 工具直接调适配器、无 YAML）就是这样 fail-closed，不发明 1e6。
+  - **判据**：agent 仓 `go build ./... && go test ./...` 全绿；新用例 `pkg/ai/client/backtest_capital_test.go`（出网体必带且为正有限；0/负数/NaN/+Inf 必红且零请求；tag 不带 `omitempty`）、`cmd/ai/http_runner_test.go` 两条（250000 原样搬运 / 无声明 fail-closed）、`pkg/ai/pipeline/capital_declaration_test.go`（两次运行 250000 / 700000 各取各的；YAML 缺声明不得补 1e6）。
+  - **破坏验证（复红后逐字还原复绿）**：pipeline 来源改写死 `1_000_000` ⇒ 两条 pipeline 用例红；`http_runner` 改 `1_000_000.0` ⇒ 搬运用例红；去掉客户端闸门 + tag 加 `omitempty` ⇒ 负面腿与线上形状用例红。
+  - **真栈（`tellurion-realauth`，镜像按 `d7df2e3` 重建）**：`ai.experiments` 10 的「initial_capital 必填…得到 0」不再出现；出网体取证（客户端临时打印 marshal 后 body，抓完逐字还原并重建镜像）为 `…"end_date":"2026-11-13","initial_capital":1000000,"strategy_params":{…}`；同栈 core 探针「带锁（`next_open`/0.001/0.0003）不带本金 ⇒ 400 initial_capital」「同一锁 + `initial_capital=1000000` ⇒ 200 且跑到终态 `invalid`（现金 1e6 未动）」—— 确认 AD-3 未被放宽，且锁闸门先于本金闸门。
+  - **④ 未达成（不声称通过）**：三次 explore（run `94b605e1` / `b527e832` / `c70bec66`）attempt 全 `failed`、`stopped=exhausted`、admission `rejected`，错误已从 `initial_capital` 换成 `params_unlocked` —— 卡点是**下一道门**：探索链路没有任何 `locked_params` 声明面（core 闸门 `754cfd9` 之后，无人干预探索按设计一步都跑不下去）。已立 `tellurion-agent:AGENT-V2-V40-EXPLORE-LOCKED-PARAMS`（⏸ 待裁决锁的来源面 A/B/C，推荐 A：YAML 即产物声明面）。**未用驱动脚本手工补字段顶替修复**。
+  - **附带发现（本仓不改，另单）**：`docs/openapi.yaml` 的 `BacktestRequest.initial_capital` 仍写 `default: 1000000` 且不在 `required` 列表，与 AD-3「必填、删掉 1e6 兜底」的口径不一致 —— core 文档侧漂移。
 
 ### CORE-WALKFORWARD-REPORT-NONFINITE · walk-forward 报告含 NaN 时被吞成「200 + 空 body」 [P1] ✅ 2026-12-01
 
@@ -394,7 +403,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **③ 要求**：① 三个键全部必填（`fill_timing` / `slippage_rate` / `commission_rate`），半套锁定等于没锁；② 缺锁定 ⇒ `params_unlocked` + 400，**不执行、不落库、不提交编排**；③ 锁定值 ≠ 实际值 ⇒ `locked_params_drift` + 400，点名键、锁定值、实际值；④ 未知键 / 缺项 / 非已知成交口径 ⇒ `locked_params_invalid` + 400（fail-closed，不静默忽略）；⑤ 「实际值」单源取自引擎读口（`EffectiveCostCaliber` + `EffectiveFillTiming`），闸门不得自己另算一套。
 - **④ 约束与非目标**：只动 `cmd/analysis`、`pkg/backtest`（新增只读访问器）、`docs/openapi.yaml` 与对应测试、`e2e/tests` 的那条真栈用例；不动 `pkg/risk` / `pkg/ledger` / `internal/repoguard/**` / `pkg/backtest/walkforward`；**不改**冻结四契约（`locked_params` 是 API 层声明，不进 `BacktestRequest`、不进 `run_spec_hash`）；不改引擎算法与指标口径；不新增存储（provenance 列清单仍冻结在 QT-63）。
 - **⑤ 验收（可机械执行）**：`go test ./cmd/analysis/ -run TestLockedParams -v` 全绿（11 条：缺块拒跑 / 覆盖检出 / 配置旋钮≠实际口径 / 一致放行 / 未知键 / 缺项 / 空块 / 野成交口径 / 异步缺块不提交 / 异步改过不提交 / 异步一致提交）；两条腿都断言「零执行、零落库、零提交」。
-- **⑥ 边界 / 跨仓消费方（破坏性变更）**：core 的锁只保证「声明值 == 实际值」，**锁的来源可信性**（谁能签发锁定值）归 `tellurion-agent` 的 Skill 契约（`I-V40.P1`）。当前入口要求锁定块 ⇒ 任何还没带 `locked_params` 的消费方会 400。**待跟**：`tellurion-agent:AGENT-V2-V40-LOCKED-PARAMS`（`pkg/ai/tools/builtin` 的回测工具未带 `locked_params`，部署后会 400；同时是 Skill 契约的落点）、`tellurion-ui:UI-V2-V40-LOCKED-PARAMS`（`web/src/pages` 的回测提交未带 `locked_params`）。**挂起（本仓后续单）**：见 `CORE-V2-V40-LOCKED-PARAMS-RECORD`。
+- **⑥ 边界 / 跨仓消费方（破坏性变更）**：core 的锁只保证「声明值 == 实际值」，**锁的来源可信性**（谁能签发锁定值）归 `tellurion-agent` 的 Skill 契约（`I-V40.P1`）。当前入口要求锁定块 ⇒ 任何还没带 `locked_params` 的消费方会 400。**待跟**：`tellurion-agent:AGENT-V2-V40-LOCKED-PARAMS`（`pkg/ai/tools/builtin` 的回测工具未带 `locked_params`，部署后会 400；同时是 Skill 契约的落点）、`tellurion-ui:UI-V2-V40-LOCKED-PARAMS`（`web/src/pages` 的回测提交未带 `locked_params`）。**2026-12-01 真栈实测补一条**：无人干预探索链路（`pipeline.runBacktest` → `HTTPBacktestRunner`）同样没有锁声明面，本金补齐后每次回测仍 400 `params_unlocked`，见 `tellurion-agent:AGENT-V2-V40-EXPLORE-LOCKED-PARAMS`（⏸ 待裁决锁的来源面）。**挂起（本仓后续单）**：见 `CORE-V2-V40-LOCKED-PARAMS-RECORD`。
 
 - **施工记录（2026-12-01，`754cfd9`）**：
   - `cmd/analysis/backtest_locked_params.go`（新）：闸门本体。三个 wire code 分开（`params_unlocked` / `locked_params_invalid` / `locked_params_drift`），`DisallowUnknownFields` + 三键必填 + 成交口径枚举校验；费率比对容差 1e-12（只为吸收末位浮点差，远小于任何有经济含义的档位）。
