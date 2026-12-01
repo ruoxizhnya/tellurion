@@ -19,9 +19,9 @@ import (
 // This test guards the aliasing: if someone ever reverts a constant to an
 // independent literal, this test fails immediately.
 //
-// 例外：DefaultSlippageRate 别名的是 fees.FixedSlippageRate（撮合口径，0.1%），
-// 不是 fees.DefaultSlippageRate（0.01%，模拟盘建议值）。理由见下方断言处的
-// V-40 注释 —— 引擎的「默认值」必须等于它实际撮合用的值。
+// 滑点（DefaultSlippageRate）自 contracts v0.14.0 起也是 fees.Default* 家族的一员：
+// `fees.DefaultSlippageRate = FixedSlippageRate`（全系统单一默认 0.1%）。此处两条
+// 断言（core 别名 + contracts 单一默认）合起来守「回测与模拟盘不再有两套默认」。
 func TestBacktestFeeConstants_AliasedToFees(t *testing.T) {
 	assert.Equal(t, fees.DefaultCommissionRate, DefaultCommissionRate,
 		"backtest.DefaultCommissionRate must alias fees.DefaultCommissionRate")
@@ -31,13 +31,20 @@ func TestBacktestFeeConstants_AliasedToFees(t *testing.T) {
 		"backtest.DefaultTransferFeeRate must alias fees.DefaultTransferFeeRate")
 	assert.Equal(t, fees.DefaultMinCommission, DefaultMinCommission,
 		"backtest.DefaultMinCommission must alias fees.DefaultMinCommission")
-	// V-40 收口（2026-12-01）：滑点是**有意的例外**。引擎的生效默认必须与
-	// 撮合口径一致（fees.FixedSlippageRate，0.1%），而不是 paper/模拟盘的
-	// 建议值 fees.DefaultSlippageRate（0.01%）—— 后者留在 contracts 给模拟盘用。
-	// 这条从「别名默认值」改成「别名撮合口径」，正是因为两套默认并存会让同一个
-	// run 里进场与止损出场付两种滑点，而配置默认值又不等于生效值。
+	// V-40 收口（2026-12-01）+ contracts v0.14.0：滑点是**全系统单一默认**。
+	//
+	// 历史：core 引擎默认曾是 0.0001（别名 fees.DefaultSlippageRate），而撮合
+	// 实际用 fees.FixedSlippageRate（0.001）—— 同一个 run 里进场付 0.1%、止损
+	// 出场付 0.01%。core 先收成「引擎默认 = 撮合口径」（`4fab448`），contracts
+	// v0.14.0 再把 `fees.DefaultSlippageRate` 本身改成 `= FixedSlippageRate`。
+	//
+	// 现在两侧都必须指向同一个值，任一侧再分叉（例如有人把 contracts 的默认
+	// 改回 0.0001，或在这里换回别名）本条即红 —— 这就是「单一默认」的守卫。
 	assert.Equal(t, fees.FixedSlippageRate, DefaultSlippageRate,
 		"backtest.DefaultSlippageRate must alias fees.FixedSlippageRate (引擎生效默认 = 撮合口径)")
-	assert.NotEqual(t, fees.DefaultSlippageRate, DefaultSlippageRate,
-		"引擎默认不得再等于 fees.DefaultSlippageRate（0.01%）——那会退回「配置默认 ≠ 实际撮合」的两套默认")
+	assert.Equal(t, fees.FixedSlippageRate, fees.DefaultSlippageRate,
+		"contracts v0.14.0 起 fees.DefaultSlippageRate 必须是单一默认（= FixedSlippageRate）；"+
+			"它若被改回 0.0001，回测(0.1%)与模拟盘(0.01%)的对比会再次失真")
+	assert.Equal(t, DefaultSlippageRate, fees.DefaultSlippageRate,
+		"core 默认与 contracts 默认必须是同一个值（全系统单一默认，无分域）")
 }

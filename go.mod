@@ -11,7 +11,7 @@ require (
 	github.com/prometheus/client_golang v1.23.2
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/rs/zerolog v1.33.0
-	github.com/ruoxizhnya/tellurion-contracts v0.13.0
+	github.com/ruoxizhnya/tellurion-contracts v0.14.0
 	github.com/ruoxizhnya/tellurion-kit v0.6.0
 	github.com/spf13/viper v1.18.2
 	github.com/stretchr/testify v1.11.1
