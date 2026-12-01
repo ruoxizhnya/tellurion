@@ -310,9 +310,9 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
     - **破坏验证**：① 把 `DefaultSlippageRate` 改回 `fees.DefaultSlippageRate` ⇒ `TestSlippageCaliber_*` 与 constants 漂移守卫复红；② 删掉 `NewEngine` 里 `SlippageRate: config.SlippageRate` 那一行（回到「传 0 回落」）⇒ 两条 `TestSlippageCaliber_*` 复红。逐字节还原后复绿（在隔离 worktree `tw-v40-caliber` 做，共享树只留终态）。
   - **顺带发现的残留（已升级为缺陷 + 外发单，见下两条）**：`fees.DefaultSlippageRate`（0.01%）仍留在 contracts，且仍是 `fees.DefaultAShareFees` 的默认 —— 「回测 0.1%、模拟盘 0.01%」的对比失真，登记为 `CORE-V2-V40-SLIPPAGE-DEFAULT-SPLIT`，外发给 `CONTRACTS-V2-V40-SLIPPAGE-DEFAULT-SINGLE-TRUTH`。
 
-### CORE-V2-V40-SLIPPAGE-DEFAULT-SPLIT · 缺陷：回测按 0.1%、模拟盘按 0.01%（同一名字两种含义）[P2] 🐞 已登记，等 contracts 单收口
+### CORE-V2-V40-SLIPPAGE-DEFAULT-SPLIT · 缺陷：回测按 0.1%、模拟盘按 0.01%（同一名字两种含义）[P2] ✅ 已收口（contracts v0.14.0，2026-12-01）
 
-> 档 5（v2 门禁）· 来源：`CORE-V2-V40-LOCKED-PARAMS-ENTRY` 施工实测 · 归属：外发单 `CONTRACTS-V2-V40-SLIPPAGE-DEFAULT-SINGLE-TRUTH`（contracts 仓）· core 侧只剩「守卫与文档同步」这一步，无独立施工
+> 档 5（v2 门禁）· 来源：`CORE-V2-V40-LOCKED-PARAMS-ENTRY` 施工实测 · 收口依赖：`CONTRACTS-V2-V40-SLIPPAGE-DEFAULT-SINGLE-TRUTH`（已按 A 方案发 v0.14.0）
 
 - **① 现象（可复现）**：core 引擎（回测/撮合）的默认滑点 = `fees.FixedSlippageRate` = **0.1%**（V-40 收成单一口径，`4fab448`）；contracts 的 `fees.DefaultSlippageRate` = **0.01%**，且它是 `fees.DefaultAShareFees.SlippageRate` 的默认（`contracts/fees/ashare.go:201,226`），`contracts/docs/API.md:153` 还写着它是「回测真实性旋钮」。后果：①回测 → 模拟盘这一步的对比天然带 10 倍滑点差，报告里看不出来源；②两个常量都叫「default slippage」，一个 0.01% 一个 0.1%，配置与文档读者无法从名字判断域。
 - **② 判定口径（什么算修好；A/B 二选一，不许含糊，也不许只写「已登记」）**：
@@ -323,8 +323,29 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **④ 影响面**：paper/模拟盘成本估算（`fees.DefaultAShareFees`、回放替身）、回测 vs 模拟盘对比报告、`contracts/docs/API.md` 与 `api-surface.txt` 的 frozen 声明、core `docs/SPEC.md`「滑点口径」表。
 - **⑤ 验收**：contracts 单按其 A/B 判据落地；随后 core 侧把 `constants_drift_test.go` 的守卫目标与 `docs/SPEC.md` 表同步（本仓小改，不另立单）。
 - **⑥ 边界**：不改撮合算法；不引入第三套默认；core 不镜像 contracts 的常量值（只引用），也不在 core 里「抹平」两侧差异。
+- **收口记录（2026-12-01，A 方案）**：contracts 发 `v0.14.0` —— `fees.DefaultSlippageRate = FixedSlippageRate`（0.0001 → 0.001，破坏性），并在源码注释写明「全系统单一默认，无 `PaperSlippageRate`/`BacktestSlippageRate` 分域」。core 侧：`go.mod`/`go.sum` 升 `github.com/ruoxizhnya/tellurion-contracts v0.14.0`；`pkg/backtest/constants_drift_test.go` 把原来的 `NotEqual(fees.DefaultSlippageRate, DefaultSlippageRate)` **反转**为三条「单一默认」断言（core 别名 `== FixedSlippageRate`、contracts 默认 `== FixedSlippageRate`、两侧同值）—— 守卫没有删，方向反过来；`docs/SPEC.md`「滑点口径」表补「全系统单一默认」并把 paper 行改成与生产同值（示例里的 `slippage_rate` 也从 0.0001 改为 0.001 并注明「省略即 0.1%」）。
+  - **判据（实跑，隔离 worktree `tw-v40-pin` @ `09939d3`+本单改动，共享树当时被另一路会话改到半编译）**：`go test ./pkg/backtest/ -run 'TestBacktestFeeConstants|TestSlippageCaliber' -count=1` → `ok 0.079s`；**全量** `go test ./... -count=1` → 75 个包 `ok`，唯一红是 `tellurion/e2e/tests` 的两条需活栈用例（`TestOHLCVAPI_DataRetrieval` / `TestExecutionService_OrderPersistence`，与本次 pin 无关，换 pin 前同样红）；`go build ./...` 绿。
+  - **破坏验证**：① 把 `constants_drift_test.go` 里第二条断言改回 `NotEqual` 语义（= contracts 侧允许分叉）⇒ 该用例红；② 把 contracts 钉回 `v0.13.0` ⇒ 同一用例红（`Should not be: 0.001` 变 `0.0001`）。还原复绿。
+  - **「写死金额期望」逐条判定（升 pin 后全量跑的真正目的）**：把 `fees.DefaultSlippageRate` 当**配置输入**的用例共 11 处（6 个文件 + 2 个 env-gated），输入值本次从 0.01% → 0.1%。逐条判定后**没有一条需要改期望**，原因分类如下：
 
-### CONTRACTS-V2-V40-SLIPPAGE-DEFAULT-SINGLE-TRUTH · 外发需求单：滑点默认值单一化或分域命名 [P1] ⏸ 待派（contracts 仓）
+    | 用例（文件:行） | 用法 | 断言内容 | 判定 |
+    |---|---|---|---|
+    | `pkg/backtest/tracker/tracker_settlement_test.go:38,80,119` | `NewTracker(初始资金, 佣金, 滑点, …)` 的滑点入参 | 全部断言在 stamp tax 分段、佣金/过户费 primitive、IsFlat 阈值；**无滑点金额断言** | 输入惰性（不涉及） |
+    | `pkg/backtest/riskwarning_wiring_test.go:45` | 同上 | 北交所日买入上限（股数） | 输入惰性 |
+    | `pkg/backtest/qt66_risk_rules_test.go:62,120` | `provenanceViper(seed, commission, slippage, stampTax)` | 风险规则生效 + provenance 身份 | 输入惰性 |
+    | `pkg/backtest/engine_synthetic_bench_test.go:104` | viper 配置 | bench，只 `ReportMetric`，无断言 | 输入惰性 |
+    | `pkg/backtest/provenance_test.go:216,242` | run 输入 | provenance 记录/哈希/口径字段 | 输入惰性（身份类） |
+    | `pkg/backtest/engine_rev18_reproducibility_test.go:83` | viper 配置 | `assert.Exactly(resp1.TotalReturn, resp2.TotalReturn)` 两次 run 相等 | **数值跟随**（自洽，不依赖绝对值） |
+    | `pkg/backtest/scale_invariance_probe_test.go:272` | viper 配置 | 价格缩放不变性 / 敏感度上界（相对差） | **数值跟随**（相对量） |
+    | `cmd/analysis/p1a_replay_bitwise_test.go:294` | `Config{SlippageRate: …}` | 逐位复现（两次 run 的浮点串全等） | **数值跟随**（自洽） |
+    | `cmd/analysis/p1c_delisted_universe_test.go:223` | viper 配置 | `UniverseMaxSize` 等规模字段 | 输入惰性 |
+    | `cmd/analysis/signals_e2e_test.go:117` | viper 配置 | 信号→成交链路，无成本金额断言 | 输入惰性 |
+    | `e2e/backtest_live/signal_reconcile_test.go:121` | viper 配置 | env-gated 真栈对齐，无滑点金额断言 | 输入惰性 |
+
+    **唯一钉住滑点金额的断言**是 `pkg/backtest/execution/execution_test.go:185`：`assert.InDelta(10.01, trade.Price, 0.01) // 0.1% slippage` —— 它走的是 execution 包自己的 fixed 模型（显式 0.1%），**本来就不是 0.01%**，所以 pin 前后同值、没跟着动。结论：这批用例**没有一条在掩盖行为变化**，但也**没有一条在守滑点默认值** —— 守它的只有 `constants_drift_test.go`（本节收口的三条断言）与 `slippage_caliber_test.go`（装配口径）。
+  - **收口后仍存在的一处显式覆盖（待主任裁决，不在本单改）**：`config/analysis-service.yaml:282` 显式写着 `slippage_rate: 0.0001` —— 显式配置合法且按新口径两条路径都跟随 0.01%，但本仓随附的部署样例因此仍在跑 1bp，与「默认 0.1%」的意图相反。改它属于部署口径决策（会影响本地栈基线数字），未擅自改动。
+
+### CONTRACTS-V2-V40-SLIPPAGE-DEFAULT-SINGLE-TRUTH · 外发需求单：滑点默认值单一化或分域命名 [P1] ✅ 已发 v0.14.0（A 方案）
 
 > 落点：`tellurion-contracts:fees`（`ashare.go` 常量与 `DefaultAShareFees`、`docs/API.md`、`docs/api-surface.txt`）· 发起：`CORE-V2-V40-SLIPPAGE-DEFAULT-SPLIT` · **本仓不动 contracts**，派单后在 contracts 仓立正式条目
 

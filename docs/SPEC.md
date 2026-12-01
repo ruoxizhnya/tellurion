@@ -588,30 +588,29 @@ top-N 截断按 `(weight desc, symbol asc)` 裁决、缩放求和按 symbol 升�
 ——买入/卖空开仓两条腿的对拍（生产路径 vs `ExecuteTrade` 三项费用逐分相等）
 + 分段税率的跨路径一致。
 
-#### 滑点口径（V-40 单一口径，2026-12-01）
+#### 滑点口径（全系统单一默认 0.1%，2026-12-01）
 
 | 路径 | 生效滑点 | 来源 |
 |---|---|---|
 | 生产路径（`ExecutionService` → `ApplyTrade`） | 由 `backtest.slippage_rate` 决定；未配置 = **0.001（0.1%）** | 引擎把 config 的生效值显式交给执行服务（不再靠执行服务零值回落） |
 | tracker 内存路径（`ExecuteTrade`，止损/止盈出场与无执行服务时的撮合） | **与生产路径同值** | `backtest.DefaultSlippageRate` = `fees.FixedSlippageRate` |
-| paper（回放会话注入的替身） | 由该替身自己的配置决定；`fees.DefaultSlippageRate`（0.01%）是它的建议值 | contracts `fees`（不属本仓引擎默认） |
+| paper（回放会话注入的替身） | **与生产路径同值**（未显式配置时 0.1%） | contracts `fees.DefaultSlippageRate`（v0.14.0 起 `= FixedSlippageRate`） |
 
-> **已知差异（缺陷，已登记）**：paper 建议默认 0.01% 与引擎默认 0.1% 仍相差 10 倍 ⇒
-> 回测 → 模拟盘这一步的对比会带口径差，且从名字上看不出来。登记为
-> `CORE-V2-V40-SLIPPAGE-DEFAULT-SPLIT`，外发单 `CONTRACTS-V2-V40-SLIPPAGE-DEFAULT-SINGLE-TRUTH`
-> 要求「单一默认」或「分域命名（`PaperSlippageRate` / `BacktestSlippageRate`）」二选一，
-> 判据见 `docs/TASKS.md`。本仓不抹平、不镜像该差异。
+> **全系统单一默认**：滑点默认值只有一个定义 —— `fees.FixedSlippageRate`（0.1%），
+> `fees.DefaultSlippageRate`（contracts v0.14.0 起）与 `backtest.DefaultSlippageRate`
+> 都是它的同值派生，**不存在 paper / 回测分域的两套默认**。
+> 守卫：`pkg/backtest/constants_drift_test.go` 同时断言「core 别名 == FixedSlippageRate」、
+> 「contracts 默认 == FixedSlippageRate」与「两侧同值」——任一侧再分叉即红。
 
-**接线语义**：`backtest.slippage_rate` 显式配置 ⇒ 两条路径都跟随该值（含 0.0001，
-即「显式配 0.01%」真的生效）；未配置 ⇒ 两条路径都是 0.1%。默认值只有一个定义
-（`fees.FixedSlippageRate`，撮合口径），`backtest.DefaultSlippageRate` 是它在本仓的
-别名。
+**接线语义**：`backtest.slippage_rate` 显式配置 ⇒ 三条路径都跟随该值（含 0.0001，
+即「显式配 0.01%」真的生效，只是不再有人把 0.01% 当默认）；未配置 ⇒ 都是 0.1%。
 
 **为什么改（V-40 发现的缺陷）**：此前 `backtest.Config` 的默认是 0.0001 而执行服务
 默认 0.001，于是同一个 run 里进场付 0.1%、止损出场付 0.01%，且「显式配 0.0001」与
-「不配置」并不等价 —— 配置项在骗人。收口后的行为变更只有一处：不再经过执行服务的
-`ExecuteTrade` 兜底路径与止损/止盈出场，滑点从 0.01% 提到 0.1%（更保守）；生产
-进场/出场的 0.1% 不变。
+「不配置」并不等价 —— 配置项在骗人。行为变更两处：①止损/止盈出场与兜底路径
+0.01% → 0.1%（更保守，`4fab448`）；②contracts `v0.14.0` 把 `fees.DefaultSlippageRate`
+从 0.0001 改成 0.001（paper/模拟盘按 0.1% 估算成本，消除「回测 0.1% / 模拟盘 0.01%」
+的对比失真）。生产进场/出场 0.1% 不变。
 
 滑点**模型选择**（fixed / variable / impact / none）的取舍另立。
 
@@ -2901,7 +2900,7 @@ POST /backtest                    - Run backtest (sync or async)
        "stock_pool": ["000001.SZ", ...],
        "initial_capital": 1000000,
        "commission_rate": 0.0003,
-       "slippage_rate": 0.0001
+       "slippage_rate": 0.001        // 省略即 0.1%（全系统单一默认）
      }
 GET  /backtest/:id                - Get backtest job status/result (async)
 GET  /backtest/:id/report         - Get backtest report (checks DB if not in memory)
@@ -3913,7 +3912,7 @@ backtest:                 # → BacktestConfig
   end_date: "2024-01-01"
   initial_capital: 1000000
   commission_rate: 0.0003
-  slippage_rate: 0.0001
+  slippage_rate: 0.001       # 省略即 0.1%（全系统单一默认，contracts v0.14.0+）
   rebalance_frequency: "daily"
 
 data:                     # → DataConfig
