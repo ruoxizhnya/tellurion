@@ -283,6 +283,11 @@ paths:
         with 400 naming both sets — never silently routed to the async branch.
         An incomplete async body is rejected with 400 naming the missing field
         (`strategy_id` or `universe`).
+
+        **Both formats require `locked_params`** (V-40.P2 / E-V40-1). A run
+        without a parameter lock is refused with 400 `params_unlocked` before
+        anything executes or is persisted — a run that cannot be reproduced must
+        not produce an artifact that looks reproducible.
       operationId: runBacktest
       x-agent-coarse-action: submit_backtest
       requestBody:
@@ -318,7 +323,22 @@ paths:
                       true 表示作业已提交但尚无 worker 领取（status=pending）。默认栈与 full
                       都不含 worker，需另开 --profile orchestration-worker；此时 202 仍是成功提交。
         '400':
-          $ref: '#/components/responses/BadRequest'
+          description: |
+            Bad request. 除字段校验/路由/资产闸门之外，`POST /api/backtest`
+            还有一道**参数锁定闸门**（V-40.P2 / E-V40-1），三种独立的 `code`：
+
+              - `params_unlocked` —— 请求没有 `locked_params`。没有锁定参数的
+                运行不得被当作可复现结果，所以入口**拒跑**（不执行、不落库）。
+              - `locked_params_drift` —— 声明了锁定，但锁定值 ≠ 这次 run 实际
+                会用的值（「锁定但改过」），错误信息点名键、锁定值、实际值。
+              - `locked_params_invalid` —— 锁定块本身不合规（未知键 / 缺项 /
+                非已知成交口径），fail-closed，不静默忽略。
+
+            两条腿（同步/异步）同一道闸门；异步腿在**提交编排之前**拒绝。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '409':
           $ref: '#/components/responses/ConflictPrecondition'
         '500':
@@ -5393,6 +5413,8 @@ components:
           example:
             lookback_days: 40
             top_n: 5
+        locked_params:
+          $ref: '#/components/schemas/LockedParams'
 
     CreateJobRequest:
       type: object
@@ -5438,6 +5460,38 @@ components:
           description: >-
             Engine-specific parameters (K10). Unknown keys for the target kernel
             are rejected with 400, not ignored.
+        locked_params:
+          $ref: '#/components/schemas/LockedParams'
+
+    # V-40.P2（E-V40-1）：回测入口的参数锁定块。
+    LockedParams:
+      type: object
+      description: |
+        参数锁定块：声明这次 run 的**测量口径**，入口在**执行/提交之前**把它
+        与引擎实际生效值逐项比对（不是「跑完再标注」）。
+
+        三个键全部必填 —— 半套锁定等于没锁：
+          - `fill_timing`：生效成交口径（同步腿取请求值，空声明回落默认；
+            异步腿 run_spec 不带该字段，实际值恒为默认口径）。
+          - `slippage_rate`：**撮合实际用的**滑点。注意这不是配置里的
+            `slippage_rate` 旋钮：未显式配置时撮合走执行服务 fixed 模型的
+            0.001，而配置默认值是 0.0001 —— 闸门比的是前者（实际运行参数）。
+          - `commission_rate`：实际佣金（`WithDefaults` 之后的配置值）。
+
+        锁定来源可信性不在此层：谁能签发锁定值归 `tellurion-agent` 的 Skill
+        契约（I-V40.P1）；core 只保证「声明值 == 实际值」。
+      required: [fill_timing, slippage_rate, commission_rate]
+      additionalProperties: false
+      properties:
+        fill_timing:
+          type: string
+          enum: [next_open, same_close]
+        slippage_rate:
+          type: number
+          example: 0.001
+        commission_rate:
+          type: number
+          example: 0.0003
 
     BacktestResponse:
       type: object

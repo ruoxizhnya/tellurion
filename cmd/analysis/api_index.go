@@ -45,7 +45,7 @@ var apiIndexDescByRoute = map[string]string{
 	"GET /api/openapi.yaml":                             "OpenAPI 3.0 契约原文",
 	"GET /api/docs":                                     "Swagger UI",
 	"GET /api/backtest":                                 "列出回测运行（结果面 ∪ 编排任务面）",
-	"POST /api/backtest":                                "提交回测或异步任务（同步/异步按请求体判别）",
+	"POST /api/backtest":                                "提交回测或异步任务（同步/异步按请求体判别；要求 locked_params，见 V-40.P2）",
 	"GET /api/backtest/:id":                             "单次运行状态",
 	"GET /api/backtest/:id/report":                      "运行报告",
 	"GET /api/backtest/:id/trades":                      "成交流水",

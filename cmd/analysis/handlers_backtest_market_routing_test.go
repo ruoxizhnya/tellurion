@@ -111,7 +111,7 @@ func TestBacktestPost_MarketUSRoutesToNautilusSidecar(t *testing.T) {
 
 	w := postBacktestKernel(t, r,
 		`{"strategy":"native_sma_cross","stock_pool":["AAPL","MSFT"],`+
-			`"start_date":"2024-01-02","end_date":"2024-03-01","market":"US","fill_timing":"same_close"}`)
+			`"start_date":"2024-01-02","end_date":"2024-03-01","market":"US","fill_timing":"same_close",`+lockReadPathSameClose+`}`)
 	// fill_timing 显式钉 same_close：market=US 路由到 nautilus，而该内核只实现收盘成交；
 	// 请求留空在 QT-02 默认值翻转后等于要 next_open ⇒ 比对会先拒，路由这条腿就测不到了。
 
@@ -165,7 +165,7 @@ func TestBacktestPost_DeletedMarketConfigRefusesMarketButKeepsLegacyPath(t *test
 	// 存量链路不受影响：不带 market 的老请求仍走 go 内核。
 	w2 := postBacktestKernel(t, r,
 		`{"strategy":"buy_and_hold","stock_pool":["600000.SH"],`+
-			`"start_date":"2024-01-02","end_date":"2024-06-28"}`)
+			`"start_date":"2024-01-02","end_date":"2024-06-28",`+lockReadPath+`}`)
 	require.Equal(t, http.StatusOK, w2.Code, "删掉市场配置不得打掉存量链路, body=%s", w2.Body.String())
 	assert.Equal(t, 1, goKernel.callCount(), "不带 market 的请求必须照旧走 go")
 }
@@ -178,7 +178,7 @@ func TestBacktestPost_MarketCNRoutesToGoKernel(t *testing.T) {
 
 	w := postBacktestKernel(t, r,
 		`{"strategy":"buy_and_hold","stock_pool":["600000.SH"],`+
-			`"start_date":"2024-01-02","end_date":"2024-06-28","market":"CN"}`)
+			`"start_date":"2024-01-02","end_date":"2024-06-28","market":"CN",`+lockReadPath+`}`)
 
 	require.Equal(t, http.StatusOK, w.Code, "market=CN 必须走 go, body=%s", w.Body.String())
 	assert.Contains(t, w.Body.String(), "from-go")
@@ -218,7 +218,7 @@ func TestBacktestPost_ShellSchemaIsSharedAcrossKernels(t *testing.T) {
 	// QT-02 默认值翻转后等于要 next_open，比对会先拒（400），外壳一致性就测不到了。
 	foreign := postBacktestKernel(t, r,
 		`{"strategy":"native_sma_cross","stock_pool":["AAPL","MSFT"],`+
-			`"start_date":"2024-01-02","end_date":"2024-03-01","market":"US","fill_timing":"same_close"}`)
+			`"start_date":"2024-01-02","end_date":"2024-03-01","market":"US","fill_timing":"same_close",`+lockReadPathSameClose+`}`)
 	require.Equal(t, http.StatusOK, foreign.Code, "body=%s", foreign.Body.String())
 
 	var ntResp contracts.BacktestResponse
@@ -246,7 +246,7 @@ func TestBacktestPost_ShellSchemaIsSharedAcrossKernels(t *testing.T) {
 	// 不携带内核专属字段。
 	domestic := postBacktestKernel(t, r,
 		`{"strategy":"buy_and_hold","stock_pool":["600000.SH"],`+
-			`"start_date":"2024-01-02","end_date":"2024-06-28","market":"CN"}`)
+			`"start_date":"2024-01-02","end_date":"2024-06-28","market":"CN",`+lockReadPath+`}`)
 	require.Equal(t, http.StatusOK, domestic.Code, "body=%s", domestic.Body.String())
 
 	var goResp contracts.BacktestResponse
@@ -297,7 +297,7 @@ func TestBacktestPost_D7MarketEndToEnd(t *testing.T) {
 		map[string]string{"CN": contracts.DefaultKernel, "US": nautilus.KernelName})
 
 	body := `{"strategy":"native_sma_cross","stock_pool":` + string(pool) +
-		`,"start_date":"` + start + `","end_date":"` + end + `","market":"US"}`
+		`,"start_date":"` + start + `","end_date":"` + end + `","market":"US",` + lockReadPath + `}`
 	w := postBacktestKernel(t, r, body)
 	require.Equal(t, http.StatusOK, w.Code, "真实侧车必须跑通, body=%s", w.Body.String())
 	assert.Equal(t, 0, goKernel.callCount(), "market=US 时 go 内核不得被触碰")

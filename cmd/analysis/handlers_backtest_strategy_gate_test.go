@@ -115,7 +115,9 @@ func TestBacktestRoute_StrategyRefWithoutGateIsUnavailable(t *testing.T) {
 
 // 反证腿：空 strategy_ref 不碰闸门（nil 闸门也不 503）——内置策略路径不变。
 func TestBacktestRoute_EmptyStrategyRefBypassesGate(t *testing.T) {
-	const body = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31"}`
+	// V-40.P2：入口另要求 locked_params（零值引擎口径 0/0）。这条腿要证明的是
+	// 「资产闸门没被触发」——请求必须越过参数锁定闸门、走到引擎的日期解析分支。
+	const body = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31",` + lockZeroEngine + `}`
 	w := postBacktestWithGate(t, nil, body)
 	// 日期非法 ⇒ 引擎类别映射成 400；关键是**不是** 503/409，证明闸门没被触发。
 	if w.Code != http.StatusBadRequest {

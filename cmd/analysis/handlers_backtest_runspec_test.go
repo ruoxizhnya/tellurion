@@ -43,7 +43,9 @@ func postBacktestRunSpec(t *testing.T, body string) *httptest.ResponseRecorder {
 	return w
 }
 
-const validRunSpecBody = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-06-30"}`
+// V-40.P2：合法请求也必须带 locked_params（入口闸门），锁定值取
+// newReadPathEngine 的实际口径（见 backtest_locked_params_test.go）。
+const validRunSpecBody = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-06-30",` + lockReadPath + `}`
 
 // 核心腿：engine_params 未知名 → 400，且错误点名该键。
 func TestBacktestPost_RejectsUnknownEngineParams(t *testing.T) {

@@ -62,6 +62,14 @@ func extendWriteDeadline(w http.ResponseWriter, budget time.Duration) error {
 type backtestRequestEnvelope struct {
 	contracts.BacktestRequest
 	Market string `json:"market"`
+
+	// LockedParams 是 V-40.P2 的参数锁定块（E-V40-1 的入口闸门输入）。
+	//
+	// 为什么放在 API 层 DTO 而不是 RunSpec：与 market 同一条理由 ——
+	// `contracts.BacktestRequest` 是冻结的四契约之一，锁定块是**入口的
+	// 前置声明**（声明值必须等于这次 run 实际要用的口径），不是 run 的输入
+	// 维度；它不进 run_spec_hash，也不改变任何存量请求的序列化。
+	LockedParams json.RawMessage `json:"locked_params"`
 }
 
 // asyncBacktestRequest 是异步回测端点的 **API 层** DTO。
@@ -86,6 +94,11 @@ type asyncBacktestRequest struct {
 
 	// EngineParams 是引擎特有参数块（K10 透传，ValidateRunSpec 闸门）。
 	EngineParams map[string]any `json:"engine_params,omitempty"`
+
+	// LockedParams 是 V-40.P2 的参数锁定块（与同步信封同一道闸门）。
+	// 异步入口不接收 fill_timing（run_spec 没有这个字段），所以锁定声明的
+	// 成交时点只能是部署默认口径 —— 声明值与它对不上同样拒绝。
+	LockedParams json.RawMessage `json:"locked_params"`
 }
 
 // monitorReportSource 是监控读面对引擎的最小依赖（单测可注入假实现）。
@@ -230,6 +243,21 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 					httpserver.FailCause(c, http.StatusInternalServerError, "failed to build run spec", specErr)
 					return
 				}
+				// V-40.P2（E-V40-1）：异步腿在**提交之前**过同一道参数锁定闸门。
+				// 异步入口不接收 fill_timing（run_spec 没有该字段），执行侧拿到的
+				// 成交时点就是默认口径 —— 所以这里按默认口径比对；锁定值若写了
+				// 另一个口径，正是「锁定但改过」，必须拒绝而不是静默按默认跑。
+				lockCaliber := newBacktestRunCaliber(contracts.DefaultFillTiming, engine)
+				if lockErr := enforceLockedParams(jobReq.LockedParams, lockCaliber); lockErr != nil {
+					httpserver.FailCode(c, lockErr.Status, lockErr.Code, lockErr.Message)
+					return
+				}
+				logger.Info().
+					Str("fill_timing", lockCaliber.FillTiming).
+					Float64("slippage_rate", lockCaliber.SlippageRate).
+					Float64("commission_rate", lockCaliber.CommissionRate).
+					Msg("async backtest params lock verified")
+
 				submitted, submitErr := tasks.Submit(c.Request.Context(), uuid.New().String(), 0, spec)
 				if submitErr != nil {
 					logger.Error().Err(submitErr).Msg("Failed to submit run to orchestration")
@@ -307,6 +335,20 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 						Msg("strategy_ref passed the asset promote gate")
 					baseCtx = backtest.WithStrategyAssetIdentity(baseCtx, *identity)
 				}
+				// V-40.P2（E-V40-1）：参数锁定闸门。放在**执行之前**（也放在
+				// 写截止时间放宽之前）：没锁定 / 锁定但改过的请求连一次撮合都
+				// 不该发生 —— 先跑完再判定，等于先造出一份「看着能复现」的产物。
+				lockCaliber := newBacktestRunCaliber(req.EffectiveFillTiming(), engine)
+				if lockErr := enforceLockedParams(env.LockedParams, lockCaliber); lockErr != nil {
+					httpserver.FailCode(c, lockErr.Status, lockErr.Code, lockErr.Message)
+					return
+				}
+				logger.Info().
+					Str("fill_timing", lockCaliber.FillTiming).
+					Float64("slippage_rate", lockCaliber.SlippageRate).
+					Float64("commission_rate", lockCaliber.CommissionRate).
+					Msg("backtest params lock verified")
+
 				if err := extendWriteDeadline(c.Writer, syncBacktestRunBudget+syncBacktestWriteSlack); err != nil {
 					// 不拒绝请求：退回服务级 60s（现状），但把原因留在日志里。
 					logger.Warn().Err(err).Msg("failed to extend write deadline for sync backtest; falling back to server WriteTimeout")

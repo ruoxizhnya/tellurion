@@ -104,7 +104,10 @@ func stubSidecar(t *testing.T) *httptest.Server {
 // nautilusPostBody 显式写 fill_timing=same_close：QT-02 之后请求留空 = 生效口径
 // next_open，而本内核只实现收盘成交 ⇒ 成交前比对会先拒（400），本文件要测的
 // 路由/落库/响应装配就都到不了场。口径本身由 pkg/backtest/nautilus/runner_test.go 钉。
-const nautilusPostBody = `{"strategy":"buy_and_hold","stock_pool":["600000.SH","000001.SZ"],"start_date":"2024-01-02","end_date":"2024-06-28","kernel":"nautilus","fill_timing":"same_close"}`
+// V-40.P2：入口要求 locked_params；本夹具锁定 same_close，与请求声明的
+// 成交口径一致（锁定值 = 实际生效值，闸门放行）。
+const nautilusPostBody = `{"strategy":"buy_and_hold","stock_pool":["600000.SH","000001.SZ"],"start_date":"2024-01-02","end_date":"2024-06-28","kernel":"nautilus","fill_timing":"same_close",` +
+	`"locked_params":{"fill_timing":"same_close","slippage_rate":0.001,"commission_rate":0.0003}}`
 
 // 腿 1（正证据 · 同步）：kernel=nautilus → 走侧车，200 带侧车产物且落库。
 func TestBacktestPost_NautilusKernelRunsAndPersists(t *testing.T) {
@@ -157,7 +160,7 @@ func TestBacktestPost_NautilusRegistrationKeepsGoDefault(t *testing.T) {
 	r, _, goKernel := newNautilusRouter(t, srv.URL)
 
 	w := postBacktestKernel(t, r,
-		`{"strategy":"buy_and_hold","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-06-28"}`)
+		`{"strategy":"buy_and_hold","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-06-28",`+lockReadPath+`}`)
 
 	require.Equal(t, http.StatusOK, w.Code, "不带 kernel 必须走 go, body=%s", w.Body.String())
 	assert.Contains(t, w.Body.String(), "from-go")
@@ -237,6 +240,12 @@ func TestBacktestPost_NautilusKernelEndToEnd(t *testing.T) {
 		// 请求会在执行前被拒（400 → 503），这条 E2E 腿永远跑不到落库断言。
 		// 与同包其余 nautilus 请求同口径显式钉 same_close。
 		"fill_timing": string(contracts.FillTimingSameClose),
+		// V-40.P2：锁定值与实际生效口径一致（入口闸门的输入）。
+		"locked_params": map[string]any{
+			"fill_timing":     string(contracts.FillTimingSameClose),
+			"slippage_rate":   0.001,
+			"commission_rate": 0.0003,
+		},
 	}
 	raw, err := json.Marshal(body)
 	require.NoError(t, err)

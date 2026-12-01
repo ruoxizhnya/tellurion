@@ -184,6 +184,14 @@ func TestBacktestAPI_EndToEnd(t *testing.T) {
 		"start_date":      "2024-01-01",
 		"end_date":        "2024-03-31",
 		"initial_capital": 1000000,
+		// V-40.P2（E-V40-1）：回测入口要求参数锁定块。这三个值是真栈的**实际
+		// 测量口径**（compose 未覆盖 slippage/commission ⇒ 撮合滑点走执行服务
+		// fixed 模型的 0.001、佣金 0.0003；成交口径默认 next_open）。
+		"locked_params": map[string]interface{}{
+			"fill_timing":     "next_open",
+			"slippage_rate":   0.001,
+			"commission_rate": 0.0003,
+		},
 	}
 
 	body, _ := json.Marshal(payload)

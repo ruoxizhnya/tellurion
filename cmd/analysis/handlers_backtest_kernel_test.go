@@ -190,7 +190,7 @@ func postBacktestKernel(t *testing.T, r *gin.Engine, body string) *httptest.Resp
 func TestBacktestPost_FakeKernelRunsAndPersists(t *testing.T) {
 	r, store, fake := newBacktestKernelRouter(t)
 
-	w := postBacktestKernel(t, r, `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","kernel":"fake"}`)
+	w := postBacktestKernel(t, r, `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","kernel":"fake",`+lockReadPath+`}`)
 
 	require.Equal(t, http.StatusOK, w.Code, "fake 内核的同步请求必须 200, body=%s", w.Body.String())
 	assert.Contains(t, w.Body.String(), "from-fake", "响应必须是 fake 的产物")
@@ -228,7 +228,7 @@ func TestBacktestPost_UnknownKernelFailClosed(t *testing.T) {
 func TestBacktestPost_NoKernelStillReachesGoEngine(t *testing.T) {
 	r, store, _ := newBacktestKernelRouter(t)
 
-	w := postBacktestKernel(t, r, `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02"}`)
+	w := postBacktestKernel(t, r, `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02",`+lockReadPath+`}`)
 
 	// 409 = 引擎的「日历未同步」分类错误 —— 请求确实穿过了路由闸门
 	// 进入了 go 引擎（而不是被路由层以 400 拦死）。

@@ -92,9 +92,10 @@ func TestBacktestPost_LegacyEnvelopeUnchanged(t *testing.T) {
 	t.Parallel()
 
 	// 用不可解析日期把请求停在引擎入口之前的 400 分支：不需要真库，
-	// 但已经足够证明「走的是同步信封」。
-	const legacy = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31"}`
-	const explicitSync = `{"mode":"sync","strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31"}`
+	// 但已经足够证明「走的是同步信封」。（V-40.P2：入口另要求 locked_params，
+	// 两条请求带同一份锁定块，响应体仍必须逐字节一致。）
+	const legacy = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31",` + lockZeroEngine + `}`
+	const explicitSync = `{"mode":"sync","strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31",` + lockZeroEngine + `}`
 
 	implicitResp := postBacktest(t, legacy)
 	explicitResp := postBacktest(t, explicitSync)

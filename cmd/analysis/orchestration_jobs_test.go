@@ -23,7 +23,6 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
 	"tellurion/internal/orchestrationworker"
-	"tellurion/pkg/backtest"
 	"tellurion/pkg/storage"
 )
 
@@ -262,13 +261,15 @@ func TestAsyncEntrySubmitsToOrchestration(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	eng := &backtest.Engine{}
+	// V-40.P2：入口要求 locked_params；这里用真装配的引擎（newReadPathEngine）
+	// 让锁定值对应实际口径（0.001 / 0.0003），而不是零值引擎的 0/0。
+	eng := newReadPathEngine(t)
 	reg := contracts.NewEngineRegistry()
 	reg.Register(contracts.DefaultKernel, eng)
 	r := gin.New()
 	registerBacktestRoutes(r, eng, reg, nil, nil, orchestrationworker.NewClient(srv.URL, srv.Client()), nil, zerolog.Nop(), nil)
 
-	body := `{"strategy_id":"momentum","universe":"600000.SH","start_date":"2026-01-01","end_date":"2026-03-01","initial_capital":500000}`
+	body := `{"strategy_id":"momentum","universe":"600000.SH","start_date":"2026-01-01","end_date":"2026-03-01","initial_capital":500000,` + lockReadPath + `}`
 	req := httptest.NewRequest(http.MethodPost, "/api/backtest", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -322,13 +323,13 @@ func TestAsyncEntryQueuedFlagTracksClaim(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			eng := &backtest.Engine{}
+			eng := newReadPathEngine(t)
 			reg := contracts.NewEngineRegistry()
 			reg.Register(contracts.DefaultKernel, eng)
 			r := gin.New()
 			registerBacktestRoutes(r, eng, reg, nil, nil, orchestrationworker.NewClient(srv.URL, srv.Client()), nil, zerolog.Nop(), nil)
 
-			body := `{"strategy_id":"momentum","universe":"600000.SH","start_date":"2026-01-01","end_date":"2026-03-01","initial_capital":500000}`
+			body := `{"strategy_id":"momentum","universe":"600000.SH","start_date":"2026-01-01","end_date":"2026-03-01","initial_capital":500000,` + lockReadPath + `}`
 			req := httptest.NewRequest(http.MethodPost, "/api/backtest", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
