@@ -420,28 +420,33 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **⑤ 交付物**：contracts 侧代码 + 一条判据测试 + CHANGELOG 行 + `docs/API.md` 口径表；core 侧由发起方在本仓跟一步「守卫 + SPEC 表」同步（不另立单）。
 - **⑥ 边界**：只在 contracts 仓落地；core 引擎默认（0.1%）已由主任批准，不在本单可改范围内。
 
-### CORE-V2-V40-LOCKED-PARAMS-RECORD · 锁定值的持久化与执行侧复验 [P2] ⏸ 前置：需先定 provenance 记账落点
+### CORE-V2-V40-LOCKED-PARAMS-RECORD · 锁定值的持久化与执行侧复验 [P2] 🔶 (b) 已交付：异步车道显式标 `unverifiable`；(a) 待冻结重开
 
-> 档 5（v2 门禁）· 来源：`CORE-V2-V40-LOCKED-PARAMS-ENTRY` 施工中实测的两处缺口 · 跨仓：`tellurion-agent`（`I-V40.P6` 审计）· 依赖：无硬前置，但与「provenance 列冻结」裁决（QT-63 / ADR-043）冲突，需先定落点
+> 档 5（v2 门禁）· 来源：`CORE-V2-V40-LOCKED-PARAMS-ENTRY` 施工中实测的两处缺口 · 跨仓：`tellurion-agent`（`I-V40.P6` 审计）· 依赖：(b) 已按 2026-12-01 裁决落地（异步车道显式 `unverifiable`）；(a)「锁定块进 run 身份面」转登记为 ADR-043 §7 下的冻结重开条件（需 core/contracts/orchestration 三仓同批）
 
 - **① 目标**：一次 run 的锁定值能被**事后审计**（不是只留在入口日志里），且异步腿在**执行期**（worker 领取后）再验一次口径，防止「创建期口径一致、执行期部署配置被改」。
 - **② 上下文**：本条（`754cfd9`）只在入口比对一次并打结构化日志；`run.quant.run_provenance` 的列清单冻结（14 列，QT-63），加列要 core/data/orchestration 三仓同批，故未落库。异步腿的真实执行在 worker 进程（`internal/orchestrationworker/executor.go`），入口无法替它复验。
 - **③ 要求**：① 锁定值（或它的摘要）+ 校验结论进入 run 的机器可读身份面；② worker 执行前按同一读口复验，不一致即让作业失败并点名键，不得「照跑」；③ 读面若新增字段，须同时更新 openapi 与跨仓消费口径。
 - **④ 约束与非目标**：不为此解冻 provenance 列；不在入口重复实现执行期校验；不改变 `run_spec_hash` 口径。
-- **⑤ 验收**：执行期改配置的用例（创建后改 `slippage_rate` ⇒ 作业 failed + 点名键）与「锁定值可读出」的读面用例各一条，且都有破坏验证（去掉复验 ⇒ 复红）。
-- **⑥ 边界**：审计读面归 `tellurion-agent`（`I-V40.P6`）；本仓只出执行期复验与身份写入。
-- **重开条件（可判定，三条同时成立才开工；任一条不成立则本条保持挂起，不得只落一半）**：
-  1. **落点定了**：`tellurion-orchestration` 的 run_spec 能携带锁定块（或编排侧等价物）且 `run_spec_hash` 口径不变 —— 判据：orch 一条用例 pin「同一份 spec 带/不带锁定块时 hash 不变」，core 的 provenance hash 用例不红。
-  2. **审计读面有承接方**：`tellurion-agent:AGENT-V2-V40-LOCKED-PARAMS` 的 Skill 契约明确了「锁定值从哪个读面取」，且该读面在 core 有对应写入点（provenance 冻结列之外的新表，或 run_spec 回读）。
-  3. **失败语义先写死，不留给施工者临场决定**：执行期复验不一致 ⇒ 作业终态 `failed`、`error.code = locked_params_drift`、消息点名键/锁定值/实际值；**不得**降级成 completed + 警告，**不得**自动重试（重试只会把漂移掩盖成偶发）；入口闸门与执行期闸门必须共用同一个 `enforceLockedParams` 实现，两处 code 与文案逐字相同 —— 判据：同一份不一致输入分别打同步入口与 worker 执行，断言 code/键名/文案一致。
-  - **谁做**：core（本仓）出执行期复验与身份写入 + 上述第 3 条的两路一致性用例；`tellurion-agent` 出审计读面（第 2 条）；`tellurion-orchestration` 出 run_spec 携带与 hash 不变量（第 1 条）。
+- **⑤ 验收（2026-12-01 裁决改写）**：异步回测车道的 run 从 **202 回执 / 任务面读 / 结果面读** 三处都读得到 `locked_params_verification = unverifiable`；同步（含技能宿主）车道读 `verified`；存量行读 `unrecorded`。破坏验证：去掉标注、或让两路都报 `verified`，判据必红。(a) 落地时再补「锁定值从身份面读得出 + 执行期漂移 ⇒ failed」两条。
+- **⑥ 边界**：审计读面归 `tellurion-agent`（`I-V40.P6`）；core 只记**校验结论**，不复制锁定值原字节（原字节归 `run.skill_jobs` / `run.run_evidence` 承载）。
+- **重开条件（2026-12-01 主任裁决改写；原「三条同时成立才开工」的口径作废）**：
+  1. **（保留为 (a) 的重开条件）锁定值进 run 的身份面**：`quant.run_provenance` 加列，或 run_spec 携带锁定块且 `run_spec_hash` 口径不变 —— 二者都要 core/contracts/orchestration 三仓同批。**冻结面出现合法重开窗口时一次性落，不得分期**；在此之前不动那 14 列、不在别的仓的表上补键。
+  2. **（已满足）技能车道已承载**：`tellurion-orchestration` 的 `run.skill_jobs`（`locked_params_raw` 原字节 + `locked_params_hash`）与 `run.run_evidence`（+ `core_run_id`）是锁定值的机器可读身份面；core 同步入口每次执行都复验，`internal/coreskill` 把 `locked_params_drift` 等三码按不可重试落 failed。
+  3. **（本条交付）异步车道显式标注不可复验**：异步回测车道**不得静默地**没有执行期复验 —— 它必须在读面显式说自己是 `unverifiable`，同步/技能车道说 `verified`，存量行说 `unrecorded`；三处读面（202 回执 / 任务面 / 结果面）口径一致，且任何一处都不得回落成 `verified`。
+- **本轮交付（2026-12-01，按 (b) 收口）**：
+  - 结果面：`run.backtest_results.locked_params_verification`（Migration 076，`verified` / `unverifiable` / `unrecorded` 三值 CHECK，列默认 `unrecorded` 只服务存量行与旁路 SQL）；`storage.SaveBacktestResult` **写入期强制表态**，空值 / `unrecorded` 直接拒（错误点名字段与两条车道的正确取值）。
+  - 写入口径：同步与技能车道（走 core 同步入口）由 `job.SaveSyncResult` 写 `verified`；worker 异步车道由 `ResultStoreSink` 与 `Executor.recordFailure` 写 `unverifiable`。签名加参数，编译期强制每个写入点想一次「我是哪条车道」。
+  - 读面：`GET /api/backtest/{id}` 的 `locked_params_verification`、异步 202 回执的同名字段、任务面 `jobMapFromTaskState` / `jobMapFromTaskView` 的同名字段；`openapi.yaml` 已同步。存量行（无该键）由 `job.mapToJobRecord` 显式回落 `unrecorded`。
+  - 判据：`go test ./cmd/analysis -run TestLockedParams -v`（13 条，其中 4 条 `TestLockedParamsVerification_*`）、`go test ./internal/orchestrationworker -count=1`、`go test ./pkg/backtest/job -count=1`、`go test ./pkg/storage -run "TestBacktestResultLockVerificationDDL|TestSaveBacktestResultRequiresLockVerification" -v`；破坏验证见 `reports/v2/E-V40-1/mutation.log`（三种改坏：摘掉异步标注 / 两路都报 verified / 空值回落 verified）。
+  - (a) 的登记：ADR-043 §7「未来消费者要求一条 API 拿到状态必须回到本条评审」之下，追加「锁定块进 run 身份面」的**重开条件**（tellurion-docs 同批提交）。
 
-- **重开条件复核（2026-12-01，逐条实测；三条不齐 ⇒ 本条保持 ⏸，本仓无代码改动）**：
+- **重开条件复核（2026-12-01 裁决前记录；结论已被上面的裁决与交付覆盖，保留作证据）**：
   1. **落点（不成立）**：`run.backtest_jobs.request_json` 必须是 `contracts.BacktestRequest`（`tellurion-orchestration:internal/queue/skilljob.go:8`、`internal/queue/ddl.go:337`），而 core 的异步 run_spec 是固定键拼装、**不转发锁定块**（`cmd/analysis/orchestration_jobs.go:291-312`）—— 往里补键＝在别的仓的表与契约上自造列。编排侧确有「等价物」，但不在本车道：技能走独立车道 `run.skill_jobs`（`locked_params_raw` 原字节 + `locked_params_hash`，`internal/queue/ddl.go:344-358`），审计落 `run.run_evidence`（同名两字段 + `core_run_id`），执行时由 `internal/coreskill` 把原字节拼进 core 的 `POST /api/backtest`（`internal/coreskill/client.go:245-269`）。那是 `I-V40.P3` 的宿主腿，不是 run_spec 携带；orch 也没有「同一 spec 带/不带锁定块 ⇒ hash 不变」的用例。
   2. **审计读面（不成立）**：agent 的技能契约仍自述「内部契约、跨仓 wire 挂起」（`tellurion-agent:pkg/ai/skill/spec.go:8-14`），未声明「锁定值从哪个读面取」；`ai.skill_runs` 是 agent 自持的调用流水（`pkg/aistore/schema.go:332-360`），不是 core run 的身份面 ⇒ core 侧仍无对应写入点。
   3. **失败语义（core 单实现已具备；两路一致性用例写不出）**：`enforceLockedParams` 唯一实现、三码唯一（`cmd/analysis/backtest_locked_params.go`）；技能车道的每次执行都打 core 的同步信封（含 `strategy`），经**同一道**闸门复验（`cmd/analysis/handlers_backtest.go:431`），400 三码在 `internal/coreskill` 是「不可重试 ⇒ 立即 failed + 原码」（`internal/coreskill/client.go:166-176`）—— 执行期复验在技能车道上事实上已生效。但异步**回测**车道只在创建期比一次（`handlers_backtest.go:282-286`），执行期 `Executor.Execute` 直接进内核（`internal/orchestrationworker/executor.go:111`），没有锁定块可复验 ⇒ 第 3 条要求的两路断言只能覆盖一半。
   - **记账落点（原始卡点，未变）**：`quant.run_provenance` 仍是 QT-63 ⑦ 的 14 列（`pkg/persistence/types.go:17-32`）；ADR-043 D1 冻结读面 15 键 / 14 列，§4.1 明确**不采纳**可扩展 envelope，§7 要求「不得自行往 `ProvenanceView` 加键」；`params_json` / `strategy_ref_input` 各有既定语义，混装锁定块即污染 `params_hash` / 策略引用；「事后从结果反推」被本条验收明确排除。
-  - **解锁方式（须先跨仓裁决，core 不得单方面落）**：二选一 —— (a) 给 `run_spec`（或 `BacktestRequest`）一个受控锁定块字段，并同批钉住 `run_spec_hash` 不变 + provenance 加列（core/contracts/orchestration 三仓同批）；(b) 承认「锁定值只由技能车道的 `run.skill_jobs` / `run.run_evidence` 承载」，据此改写本条 ①③（core 只保留技能车道的执行期复验）。二者都要先改本条再施工；在此之前不建 `TestLockedParamsRecord` 之类的半套判据。
+  - **解锁方式（已于 2026-12-01 裁决为 (b)，见上方「本轮交付」；(a) 转登记为冻结重开条件）**：原二选一 —— (a) 给 `run_spec`（或 `BacktestRequest`）一个受控锁定块字段，并同批钉住 `run_spec_hash` 不变 + provenance 加列（core/contracts/orchestration 三仓同批）；(b) 承认「锁定值只由技能车道的 `run.skill_jobs` / `run.run_evidence` 承载」，据此改写本条 ①③（core 只保留技能车道的执行期复验）。
 
 
 
@@ -1177,6 +1182,16 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **② 要求**：把「gap=0 是否合法」收敛到**一处**判定（建议下沉到 `LockTestWindows` 的失败语义：`RunWalkForward` 侧零值即拒绝并点名 `purge_days`/`embargo_days`），HTTP 层不再各自兜一遍；同时保留「零值 = 未配置」在**配置层**的表达，只在「进入样本外证据链」时拒绝。
 - **③ 约束**：本单**只登记不改**（v0.17.0 迁移单已收口，避免与在途的 `walkforward.ShadowCaliber.TurnoverCap` 改造撞同一包）；改动必须与「两条 HTTP 入口的既有 400 判据」同一 commit 交付，不得只改引擎一侧。
 - **重开条件**：① 新增任何一个进程内 `WalkForwardRequest` 调用点；或 ② `walkforward.ShadowCaliber.TurnoverCap` 三态改造合入 main 后，本包重新开工；或 ③ 有人在 issue/复核里要求「直调路径也必须 fail-closed」。三条任一成立即重开。
+- **现状更新（2026-12-01，`7f04bc0`）**：锁层那一半已收口 —— `LockTestWindows` 改为无条件 `gap.Validate()`，`OOSLock.Verify` 先对锁内 gap 过 `Validate`（0 与负数都点名「隔离带」，且不再靠改参比对顺带挡住），判据 `TestLockedOOS_GapRequired` 含「自洽 gap=0 锁」与「锁内负隔离带」两条伪造子用例。**运行路径 gap=0 仍按裁决保留**（能跑 ≠ 能锁；两条 HTTP 入口仍强制显式 gap）。本项余下只有「直调 `WalkForwardRequest` 允许 gap=0」这一半，属**已裁决的设计行为**，不再是待修缺陷；重开条件③成立时才翻案。
+
+### CORE-V2-V25-P2-SHADOW-CALIBER-WIRING · 影子对照口径：库层契约已立、生产接线未做 [P2] ⏸
+
+> 档 4（2026-12-01 对 `5ae5858`/`7f04bc0` 的独立复核）· 来源：V-25.P2 / E-V25-1 core 腿 · 归属：core
+
+- **① 现象（读码取证）**：`pkg/backtest/walkforward/shadow_spec.go` 已提供 `ShadowCaliber` / `LockShadowCaliber` / `ShadowSpec.Verify`，三态口径齐备（nil = 未配置 ⇒ 拒跑；`0` / 负数 / NaN / Inf = 非法；锁档存值副本；指纹 `turnover:%g` 与三态化前逐字节一致，已用 `7dedeca` 对比复现同一 Hash）。但**全仓除自身测试外没有任何调用点**（`grep -r "LockShadowCaliber\|ShadowCaliber" --include=*.go` 只命中 `shadow_spec.go` 与其 `_test.go`）：任何真实的影子评估都不会经过它，所以这套三态现在**拦不住任何线上 run**，V-25.P2 的「锁时间窗/标的池/成本/撮合/换手」在 core 侧只有库、没有执行点。
+- **② 要求（接线，含前置）**：把 `ShadowSpec` 接到影子对照的真实执行点（strategy/analysis 侧的 shadow run），并在同单交付「换手上限从哪来、0/nil 怎么被拒」的调用链证据。**接线前置（G3）**：`ShadowSpec` 的 JSON 线形状必须先被钉住再接落盘 / 跨进程 —— 有值 `"turnover_cap":0.3`、缺键 ⇒ 未配置（nil）、**显式 `0` ⇒ 非 nil 的 0 且随后被三态判非法**（不是「不限」，也不是「未配置」）。判据已就位：`TestShadowSpec_JSONTurnoverCapTriState`（含 `omitempty` 缺失即红）与 `TestTurnoverCapRenderingAndEquality`（`未配置` 渲染成 `0` 即红）；接线单不得削弱这两条。
+- **③ 约束与非目标**：本项**只登记不接线**（避免与在途的 `walkforward.go` / `batch.go` 改造撞包）；不改 `shadow_spec.go` 现有三态语义与锁档指纹；不做影子对照的指标计算（归 analytics `I-V25.P3/P5`）；不把换手上限并入 contracts `risk.ParameterBounds.DailyTurnoverCap`（口径合并另立单，须走契约变更评审）。
+- **重开条件**：① 任一仓开始消费 `ShadowSpec`（接线 / 落盘 / 跨进程传递）；或 ② `E-V25-1` 的证据要求从「库层判据」升级为「run 级证据」；或 ③ 有人提出把换手上限并入契约 `DailyTurnoverCap`（口径合并）。三条任一成立即重开。
 
 ## 维护本文件
 

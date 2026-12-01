@@ -129,12 +129,15 @@ func (l *OOSLock) Verify(days []time.Time, params domain.WalkForwardParams, gap 
 	if len(l.Folds) == 0 {
 		return fmt.Errorf("walk-forward: 测试窗锁定对象没有任何折 —— 无法校验（拒绝把它当成「已锁定」）")
 	}
-	// 锁里的隔离带为 0 ⇒ 拒绝：这把锁不可能是在「带隔离带」的前提下签发的，
-	// 只可能是旧口径签出的、或被就地改写的。它不构成样本外凭证，即使 Digest
-	// 自洽（Digest 是无密钥自算指纹，改完重算照样自洽）。
-	if l.Gap.Gap() == 0 {
-		return fmt.Errorf("walk-forward: 测试窗锁定里的隔离带为 0（purge_days=%d embargo_days=%d）—— 没有隔离带的计划不是样本外证据，该锁不得作为 OOS 凭证（V-27.P2）；请按 purge/embargo 合计 ≥1 重新锁定",
-			l.Gap.PurgeDays, l.Gap.EmbargoDays)
+	// 锁里的隔离带先过 Validate：0 与负数都不是「样本外证据」，且两者都必须由
+	// 这条检查自己点名，不能靠后面的改参比对顺带挡住 —— 否则负隔离带会报成
+	// 「测试期改参」（理由错位），把「锁本身就是非法隔离带」这条信息吞掉。
+	// 这把锁不可能是在「带隔离带」的前提下签发的，只可能是旧口径签出的、或被就
+	// 地改写的；它不构成样本外凭证，即使 Digest 自洽（Digest 是无密钥自算指纹，
+	// 改完重算照样自洽）。
+	if err := l.Gap.Validate(); err != nil {
+		return fmt.Errorf("walk-forward: 测试窗锁定里的隔离带非法（purge_days=%d embargo_days=%d）—— 没有隔离带的计划不是样本外证据，该锁不得作为 OOS 凭证（V-27.P2）；请按 purge/embargo 合计 ≥1 重新锁定：%w",
+			l.Gap.PurgeDays, l.Gap.EmbargoDays, err)
 	}
 	if want := l.computeDigest(); l.Digest == "" || l.Digest != want {
 		return fmt.Errorf("walk-forward: 测试窗锁定内容在锁档后被改写（Digest 不符：记录 %q，实际 %q）—— 本次运行拒绝",

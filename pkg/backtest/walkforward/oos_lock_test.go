@@ -160,6 +160,65 @@ func TestLockedOOS_GapRequired(t *testing.T) {
 		assert.Contains(t, err.Error(), "OOS 凭证")
 	})
 
+	// 上一条伪造锁的折还是 gap=8 口径的（折 16 个、Gap 被清 0），折与 Gap 自
+	// 相矛盾：删掉守卫后它会先被「折数 16 → 17」的改参比对挡住，红是红了，但
+	// 红在别的检查上 —— 「守卫是唯一拦住自洽 gap=0 锁的东西」这句话并没有被它
+	// 断言。这一条把伪造锁做**全自洽**：Gap 为 0、折按 gap=0 重算、Digest 重
+	// 算，请求侧也不带隔离带。此时若没有守卫，Verify 会返回 nil（把一份没有隔
+	// 离带的计划当成 OOS 凭证接受），所以它红得起。
+	t.Run("自洽 gap=0 锁（折与 Digest 都按 gap=0 重算）同样不得当 OOS 凭证", func(t *testing.T) {
+		lock, err := LockTestWindows(days, params, PurgeEmbargoSpec{PurgeDays: 5, EmbargoDays: 3})
+		require.NoError(t, err)
+
+		resolved, err := ResolveWindowParams(params)
+		require.NoError(t, err)
+		wf := &WalkForwardEngine{}
+		wins, err := wf.buildWindowsWithGap(days, resolved, PurgeEmbargoSpec{})
+		require.NoError(t, err)
+
+		forged := *lock
+		forged.Gap = PurgeEmbargoSpec{}
+		forged.Folds = make([]LockedFold, 0, len(wins))
+		for i, w := range wins {
+			forged.Folds = append(forged.Folds, LockedFold{
+				Fold:       i + 1,
+				TrainStart: w.trainStart.Format("2006-01-02"),
+				TrainEnd:   w.trainEnd.Format("2006-01-02"),
+				TestStart:  w.testStart.Format("2006-01-02"),
+				TestEnd:    w.testEnd.Format("2006-01-02"),
+			})
+		}
+		forged.Digest = forged.computeDigest()
+
+		// fixture 自洽性前提：Gap / 折 / Digest 三者互洽，且与请求侧完全一致 ——
+		// 除了「没有隔离带」，它和一把真锁没有任何差别。
+		require.Equal(t, forged.Digest, forged.computeDigest())
+		require.Len(t, forged.Folds, len(wins))
+		require.NotEqual(t, lock.Digest, forged.Digest, "伪造锁必须是真的重算过，不是原样复用")
+
+		err = forged.Verify(days, params, PurgeEmbargoSpec{})
+		require.Error(t, err, "自洽不等于可作为样本外凭证")
+		assert.Contains(t, err.Error(), "隔离带")
+		assert.Contains(t, err.Error(), "OOS 凭证")
+		assert.NotContains(t, err.Error(), "折数", "拒绝理由必须是「没有隔离带」，而不是碰巧折数不符")
+	})
+
+	// 锁内负隔离带同样要在隔离带这条检查上被点名，而不是落到改参比对（理由错位）。
+	t.Run("锁内负隔离带按「隔离带非法」拒绝，不走改参比对", func(t *testing.T) {
+		lock, err := LockTestWindows(days, params, PurgeEmbargoSpec{PurgeDays: 5, EmbargoDays: 3})
+		require.NoError(t, err)
+
+		forged := *lock
+		forged.Gap = PurgeEmbargoSpec{PurgeDays: -1, EmbargoDays: 3}
+		forged.Digest = forged.computeDigest()
+
+		err = forged.Verify(days, params, PurgeEmbargoSpec{PurgeDays: 5, EmbargoDays: 3})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "隔离带")
+		assert.Contains(t, err.Error(), "不能为负")
+		assert.NotContains(t, err.Error(), "改参", "负隔离带必须由隔离带校验点名，不能靠改参比对顺带挡住")
+	})
+
 	t.Run("运行路径仍允许未配置隔离带（能跑 ≠ 能锁）", func(t *testing.T) {
 		wf := NewWalkForwardEngine(func() (contracts.EngineRunner, error) {
 			return &lockFakeRunner{}, nil

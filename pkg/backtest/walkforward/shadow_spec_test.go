@@ -13,6 +13,7 @@ package walkforward
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"testing"
@@ -300,4 +301,67 @@ func TestShadowSpec_TurnoverCapThreeState(t *testing.T) {
 		sum := sha256.Sum256([]byte(legacy))
 		assert.Equal(t, hex.EncodeToString(sum[:]), lock.Hash)
 	})
+}
+
+// TestTurnoverCapRenderingAndEquality 直接钉住两个内部渲染/比较函数的三态分支。
+//
+// 为什么单列：nil 只可能出现在「被改写 / 伪造的锁」上（正常锁定路径不会产出
+// nil），所以三态主体用例覆盖不到这两条分支 —— 把 `未配置` 渲染成 `0`、或让
+// nil 与 nil 判不等，整包都会绿的。而这两句话正是「0 ≠ 未配置」的最后一道文字
+// 防线，必须有判据。
+func TestTurnoverCapRenderingAndEquality(t *testing.T) {
+	assert.Equal(t, "未配置", formatTurnoverCap(nil), "nil 必须渲染成「未配置」")
+	assert.NotEqual(t, "0", formatTurnoverCap(nil), "把未配置渲染成 0 正是这次要消灭的口子")
+	assert.Equal(t, "0.3", formatTurnoverCap(ptrF64(0.3)), "生效值沿用 %g")
+
+	assert.True(t, equalTurnoverCap(nil, nil), "nil 只与 nil 相等")
+	assert.False(t, equalTurnoverCap(nil, ptrF64(0)), "nil 与显式 0 不是同一回事")
+	assert.False(t, equalTurnoverCap(ptrF64(0), nil))
+	assert.True(t, equalTurnoverCap(ptrF64(0.3), ptrF64(0.3)))
+	assert.False(t, equalTurnoverCap(ptrF64(0.3), ptrF64(0.6)))
+}
+
+// TestShadowSpec_JSONTurnoverCapTriState 钉住锁档的**线形状**。
+//
+// 三态化把字段从 `float64` 改成 `*float64` + `omitempty`，于是线上一共有三种
+// 形状，必须各自落到正确的语义上：
+//   - 有值        ⇒ `"turnover_cap":0.3`，往返后仍是同口径；
+//   - 键缺失      ⇒ 未配置（nil），**不是 0**；
+//   - 显式 0      ⇒ 有值且为 0（非 nil），随后被三态判非法 —— 不是「不限」，
+//     也不是「未配置」。
+//
+// 当前仓内还没有 ShadowSpec 的序列化点（见台账 CORE-V2-V25-P2-SHADOW-CALIBER-WIRING），
+// 这条用例是接线前置：先把线形状钉住，再接落盘/跨进程。
+func TestShadowSpec_JSONTurnoverCapTriState(t *testing.T) {
+	lock, err := LockShadowCaliber(shadowTestCaliber())
+	require.NoError(t, err)
+
+	raw, err := json.Marshal(lock)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"turnover_cap":0.3`, "有值时字段必须在线上")
+
+	var restored ShadowSpec
+	require.NoError(t, json.Unmarshal(raw, &restored))
+	require.NotNil(t, restored.TurnoverCap)
+	assert.Equal(t, 0.30, *restored.TurnoverCap)
+	require.NoError(t, restored.Verify(shadowTestCaliber()), "JSON 往返后仍判同口径")
+
+	var absent ShadowSpec
+	require.NoError(t, json.Unmarshal([]byte(`{"hash":"x"}`), &absent))
+	assert.Nil(t, absent.TurnoverCap, "键缺失 ⇒ 未配置，不得读成 0")
+
+	rawNil, err := json.Marshal(ShadowSpec{TimeWindow: "2021-01-04~2023-12-29"})
+	require.NoError(t, err)
+	assert.NotContains(t, string(rawNil), "turnover_cap", "未配置在线上是缺键，不是 0")
+
+	var zero ShadowSpec
+	require.NoError(t, json.Unmarshal([]byte(`{"turnover_cap":0}`), &zero))
+	require.NotNil(t, zero.TurnoverCap, "显式 0 必须读成「有值且为 0」，不能折成未配置")
+	assert.Equal(t, 0.0, *zero.TurnoverCap)
+
+	c := shadowTestCaliber()
+	c.TurnoverCap = zero.TurnoverCap
+	_, err = LockShadowCaliber(c)
+	require.Error(t, err, "线上读回的显式 0 必须被三态判非法")
+	assert.Contains(t, err.Error(), "换手上限")
 }
