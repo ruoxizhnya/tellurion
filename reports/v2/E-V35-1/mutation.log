@@ -164,3 +164,95 @@ ok  	tellurion/pkg/risk	0.685s
 - 复绿退出码：0。
 - 边界：`pkg/risk/order_chain.go` 未改；`pkg/trading` 与 `pkg/backtest` 的止损触发点仍是裸
   `Trigger(key)`（接线留单独一单）。
+
+## 第三轮：两处止损点接线到判据（I-V35.P1 接线）
+
+把上一轮留下的边界收掉：两处止损终点从裸 `Trigger(key)` 换成经
+`risk.CooldownController.ObserveStopLoss`（窗口内累计已实现亏损越线才冷却）。
+
+- 回测：`pkg/backtest/run_context.go` `triggerCooldown`（日循环在 `processStopLosses` 之后调用）
+- 实盘：`pkg/trading/engine.go` `handleStopLossCooldown`（原 `_ = cs.Trigger(key)` 处；
+  错误不再吞，经 `onError` 上报）
+
+验证环境：独立 worktree `%TEMP%\wt-v35-wire`（HEAD b261487 + 本单改动副本）。
+
+### 四要素留痕
+
+```
+run_context.go   baseline sha256: 48A023C1B8A6F4DE8B000DD105F7DEDB7BE239DFE59C245392F114D1D44C6A07
+trading/engine.go baseline sha256: 53332884351909D96760AFADE9F1D20606639FB1BB0F674500B8D2DD01900994
+```
+
+变异 M5（回测侧「只调用不判断」：忽略 `cooldownCtl`，退回无条件触发）实测：
+
+```
+$ # run_context.go: `if rc.cooldownCtl == nil {` → `if true {`
+run_context.go mutated sha256: 2180902C976C32CFB4565ABFC35211F8AAC6615CAA0988B25B2A4BE5E5934125
+$ go test ./pkg/backtest -run TestTriggerCooldownWiring -count=1
+--- FAIL: TestTriggerCooldownWiring (0.00s)
+    --- FAIL: TestTriggerCooldownWiring/小亏不冷却，越线才冷却 (0.00s)
+        cooldown_trigger_wiring_test.go:52: 0.5% 的止损不该触发冷却（旧口径会触发）: risk: 600000.SH 处于冷静期（当前 tick 0，解冻于 3）…
+    --- FAIL: TestTriggerCooldownWiring/缺权益：判据不执行、不冷却、状态机不被污染 (0.00s)
+        cooldown_trigger_wiring_test.go:66: 判据未执行不应产生冷却: risk: 600000.SH 处于冷静期…
+FAIL
+FAIL	tellurion/pkg/backtest	0.072s
+exit 1
+```
+
+变异 M6（实盘侧 `_ =` 的同类：判据错误不上报、直接 return）实测：
+
+```
+$ # trading/engine.go: ObserveStopLoss 错误分支 `e.emitError(...)` → `return`
+trading/engine.go mutated sha256: 2623C858ECB504555A8AE5E2159D96B8160B0F22748F4C2B32888763989A68D3
+$ go test ./pkg/trading -run TestHandleStopLossCooldown -count=1
+--- FAIL: TestHandleStopLossCooldown (0.00s)
+    --- FAIL: TestHandleStopLossCooldown/判据不可执行（缺权益）⇒ onError 收到，冷却未生效 (0.00s)
+        cooldown_wiring_test.go:83: 判据未执行必须上报一次，得到 0 条
+FAIL
+FAIL	tellurion/pkg/trading	0.057s
+exit 1
+```
+
+还原后：
+
+```
+run_context.go   restored sha256: 48A023C1B8A6F4DE8B000DD105F7DEDB7BE239DFE59C245392F114D1D44C6A07
+trading/engine.go restored sha256: 53332884351909D96760AFADE9F1D20606639FB1BB0F674500B8D2DD01900994
+$ go test ./pkg/backtest -run TestTriggerCooldownWiring -count=1
+ok  	tellurion/pkg/backtest	0.075s
+$ go test ./pkg/trading -run TestHandleStopLossCooldown -count=1
+ok  	tellurion/pkg/trading	0.058s
+===== restored / green : exit 0 =====
+```
+
+- 还原前后 SHA256：两文件改坏前/还原后摘要完全一致（`Copy-Item` 覆盖式还原），逐字节一致。
+- 复绿退出码：两处均为 0。
+- 边界：`pkg/risk/order_chain.go` 仍未改。`LiveEngine` 的生产构造点**尚未**注入
+  controller（未注入即走「只接状态机」路径：仍按旧口径冷却，并经 `onError` 只报一次「未经判据」）；
+  回测侧判据参数仍是内置默认值，未进 run spec / provenance（V-35.P6）。
+
+### 无库环境：SKIP 不再冒充通过
+
+`pkg/storage/cooldown_test.go` 的真库语义用例（`TestCooldownPersistenceSemantics`）缺
+`TEST_DATABASE_DSN` 时**默认红**；只有显式 `SKIP_DB_TESTS=1` 才跳过，且跳之前必打印横幅。
+
+```
+$ # 无 DSN、未显式放行
+$ go test ./pkg/storage -run TestCooldown -count=1
+--- FAIL: TestCooldownPersistenceSemantics (0.00s)
+    cooldown_test.go:77: [testdb] 本套件未验证任何数据库语义：TEST_DATABASE_DSN 未设置。…
+FAIL
+FAIL	tellurion/pkg/storage	0.057s
+exit 1
+
+$ $env:SKIP_DB_TESTS="1"; go test ./pkg/storage -run TestCooldown -count=1 -v
+[testdb] 本套件未验证任何数据库语义：TestCooldownPersistenceSemantics 因 SKIP_DB_TESTS=1 被跳过（TEST_DATABASE_DSN 未设置）—— 这是「没跑」，不是「通过」。
+--- SKIP: TestCooldownPersistenceSemantics (0.00s)
+--- PASS: TestCooldownDDL (0.00s)
+ok  	tellurion/pkg/storage	0.057s
+exit 0
+```
+
+- 无 DSN 时的「绿」只有一个来源：显式 `SKIP_DB_TESTS=1`，且 stderr 上必有一行
+  「本套件未验证任何数据库语义」。`ok tellurion/pkg/storage` 不再能单独冒充「库层语义验过了」。
+- 库不可用（DSN 在但连不上 / 迁移 080 未跑）同样是 `t.Fatalf`，不降级成跳过。

@@ -967,11 +967,17 @@ func (e *Engine) updateTargetPositionAfterTrade(
 	}
 }
 
-// processStopLosses 执行当日止损/止盈。
+// stopLossFill 是一笔止损成交的「已实现亏损」事实（I-V35.P1 的判据输入）。
+type stopLossFill struct {
+	Symbol      string
+	RealizedPnL float64
+}
+
+// processStopLosses 执行当日止损/止盈成交，返回**止损**成交的已实现盈亏。
 //
-// 返回**本次真正成交的止损标的**（不含止盈、不含失败/停牌顺延的），供日循环
-// 给冷静期状态机喂触发（V-35.P5 / E-V35-3）。顺序与事件顺序一致、可重复
-// 标的会出现多次 —— 调用方按标的折叠即可。
+// 返回**本次真正成交的止损标的及其已实现盈亏**（不含止盈、不含失败/停牌顺延的），
+// 供日循环喂给冷静期判据（I-V35.P1）或旧口径触发（V-35.P5 / E-V35-3）。
+// 顺序与事件顺序一致、同标的会出现多次 —— 调用方逐条喂，判据自己做窗口累加。
 func (e *Engine) processStopLosses(
 	ctx context.Context,
 	state *BacktestState,
@@ -982,8 +988,8 @@ func (e *Engine) processStopLosses(
 	regime *cdom.MarketRegime,
 	date time.Time,
 	logger zerolog.Logger,
-) []string {
-	var stopLossed []string
+) []stopLossFill {
+	var stopLossed []stopLossFill
 
 	e.mu.RLock()
 	rm := e.riskManager
@@ -1030,6 +1036,13 @@ func (e *Engine) processStopLosses(
 				Msg("Stop-loss/take-profit deferred: symbol suspended (stale price, no trading today)")
 			continue
 		}
+		// I-V35.P1：判据要「这一笔的已实现盈亏」。必须在 ExecuteTrade **之前**取
+		// 持仓均价——成交之后均价已并入本次成交，再算会得到 0，冷却就永远不会触发。
+		// 口径：不含费用（与 `tracker` 的已实现盈亏同源，费用另在成本模型里）。
+		avgCost := 0.0
+		if pos, ok := state.Tracker.GetPosition(event.Symbol); ok && pos != nil {
+			avgCost = pos.AvgCost
+		}
 		_, err := state.Tracker.ExecuteTrade(
 			event.Symbol,
 			cdom.DirectionClose,
@@ -1064,7 +1077,10 @@ func (e *Engine) processStopLosses(
 		// V-35.P5：只有**止损**是冷静期的触发源。止盈不是「出过事」，把它也
 		// 算成触发等于给赚过钱的标的加一段无来由的禁买期。
 		if event.Type == "stop_loss" {
-			stopLossed = append(stopLossed, event.Symbol)
+			stopLossed = append(stopLossed, stopLossFill{
+				Symbol:      event.Symbol,
+				RealizedPnL: (event.Price - avgCost) * event.Quantity,
+			})
 		}
 	}
 	return stopLossed

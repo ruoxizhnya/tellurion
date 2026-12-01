@@ -41,6 +41,15 @@ type LiveEngine struct {
 	// 所以「路径已接线」不等于「生产已生效」。
 	cooldown *risk.CooldownState
 
+	// cooldownCtl 是止损成交的**判据接线**（I-V35.P1）。nil = 未接判据：
+	// 止损仍走旧口径（任何一笔都触发），并通过 onError 报一次「未经判据」。
+	cooldownCtl *risk.CooldownController
+	// cooldownEquity 提供触发日权益（元）。判据按 bps 阈值，没有权益就不可执行。
+	// nil 且已接控制器 ⇒ 每次止损都通过 onError 上报「判据未执行」，不静默。
+	cooldownEquity func() float64
+	// cooldownLegacyOnce 让「未接判据」只报一次，避免每个止损一条重复错误掩盖别的告警。
+	cooldownLegacyOnce sync.Once
+
 	onOrderUpdate func(order domain.Order)
 	onTrade       func(trade cdom.Trade)
 	onError       func(err error)
@@ -213,6 +222,36 @@ func (e *LiveEngine) CooldownState() *risk.CooldownState {
 	return e.cooldown
 }
 
+// SetCooldownController 接线止损成交的**触发判据**（I-V35.P1）。
+//
+// `equity` 必须是触发日的真实权益（现金 + 持仓市值）：判据阈值是 bps，没有权益
+// 就折不出金额，`ObserveStopLoss` 会返回错误——这里直接拒绝装配，避免上线后
+// 每次止损都报「判据不可执行」却没人改。
+//
+// 未接线（nil）时止损仍是「任何一笔都触发」的旧口径，且每次都会经 `onError`
+// 报一次「未经判据」：不再有 `_ =` 这种把失败吞掉的写法。
+func (e *LiveEngine) SetCooldownController(ctl *risk.CooldownController, equity func() float64) error {
+	if ctl == nil {
+		return fmt.Errorf("trading: SetCooldownController 传入 nil —— 撤判据请用 SetCooldownState(nil)，不要用 nil 控制器冒充「已接线」")
+	}
+	if equity == nil {
+		return fmt.Errorf("trading: 冷静期判据缺少权益来源 —— bps 阈值无法折成金额")
+	}
+	e.mu.Lock()
+	e.cooldownCtl = ctl
+	e.cooldown = ctl.State()
+	e.cooldownEquity = equity
+	e.mu.Unlock()
+	return nil
+}
+
+// CooldownController 返回已接线的判据控制器；nil = 未接判据。
+func (e *LiveEngine) CooldownController() *risk.CooldownController {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.cooldownCtl
+}
+
 // AdvanceCooldown 推进冷静期逻辑时钟（tick = 交易日）。
 //
 // 实盘没有日循环，时钟源只能是调用方（交易会话）：**每个交易日开头**调一次，
@@ -352,21 +391,31 @@ func (e *LiveEngine) tryFillOrder(order *domain.Order, quote Quote) {
 		Timestamp:  quote.Timestamp,
 	}
 
-	e.orderManager.UpdateOrderStatus(order.ID, "filled")
-	e.positionManager.UpdateFromTrade(trade)
-
 	// V-35.P5（E-V35-3）：**保护性止损成交 ⇒ 该标的进入冷静期**。
 	//
 	// 只看 Stop / Trailing 且方向为卖出侧：这两类是「风控把人从仓位里请出去」
 	// 的动作；普通限价/市价卖单是策略主动减仓，不构成「刚出过事」。
-	if order.OrderType == domain.OrderTypeStop || order.OrderType == domain.OrderTypeTrailing {
-		if order.Direction == cdom.DirectionShort || order.Direction == cdom.DirectionClose {
-			if cs := e.CooldownState(); cs != nil {
-				if key, err := cs.Key(order.Symbol, ""); err == nil {
-					_ = cs.Trigger(key)
-				}
-			}
+	stopLoss := (order.OrderType == domain.OrderTypeStop || order.OrderType == domain.OrderTypeTrailing) &&
+		(order.Direction == cdom.DirectionShort || order.Direction == cdom.DirectionClose)
+	// I-V35.P1：判据要「这一笔的已实现盈亏」，必须用**成交前**的持仓均价算；
+	// UpdateFromTrade 之后均价已并入本次成交，再算就是 0。
+	avgCost := 0.0
+	hasPosition := false
+	if stopLoss {
+		if pos, ok := e.positionManager.GetPosition(order.Symbol); ok {
+			avgCost, hasPosition = pos.AvgCost, true
 		}
+	}
+
+	e.orderManager.UpdateOrderStatus(order.ID, "filled")
+	e.positionManager.UpdateFromTrade(trade)
+
+	if stopLoss {
+		realized := 0.0
+		if hasPosition {
+			realized = (fillPrice - avgCost) * order.Quantity
+		}
+		e.handleStopLossCooldown(order.Symbol, realized, quote.Timestamp)
 	}
 
 	if e.onOrderUpdate != nil {
@@ -378,6 +427,62 @@ func (e *LiveEngine) tryFillOrder(order *domain.Order, quote Quote) {
 	}
 	if e.onTrade != nil {
 		e.onTrade(trade)
+	}
+}
+
+// handleStopLossCooldown 把一次保护性止损成交喂给触发判据（I-V35.P1）。
+//
+// 三条路径全部留痕，不再有 `_ =` 那种「失败也没人知道」的写法：
+//   - 已接判据：`ObserveStopLoss`；没越线是**正常结论**（不冷却，不是失败），
+//     判据不可执行（缺权益）或落库失败走 `onError`（Error 级，冷却没生效）；
+//   - 只接了状态机：旧口径无条件触发，并经 `onError` 报一次「未经判据」；
+//   - 都没接：什么也不做（与接线前一致）。
+//
+// `realizedPnL` 必须由调用方用**成交前**均价算好（见 fill 路径的 `avgCost` 快照）。
+func (e *LiveEngine) handleStopLossCooldown(symbol string, realizedPnL float64, at time.Time) {
+	cs := e.CooldownState()
+	ctl := e.CooldownController()
+	if cs == nil && ctl == nil {
+		return
+	}
+	key, err := cs.Key(symbol, "")
+	if err != nil {
+		e.emitError(fmt.Errorf("trading: 冷静期键无法派生（symbol=%s）: %w", symbol, err))
+		return
+	}
+
+	if ctl == nil {
+		e.cooldownLegacyOnce.Do(func() {
+			e.emitError(fmt.Errorf("trading: 止损冷却未经判据（V-35.P1 未接线）—— 当前口径是「任何一笔止损都冷却」，本次运行结果不能当作判据生效过"))
+		})
+		if err := cs.Trigger(key); err != nil {
+			e.emitError(fmt.Errorf("trading: 冷静期触发失败（symbol=%s key=%s）: %w", symbol, key, err))
+		}
+		return
+	}
+
+	equity := 0.0
+	e.mu.RLock()
+	equityFn := e.cooldownEquity
+	e.mu.RUnlock()
+	if equityFn != nil {
+		equity = equityFn()
+	}
+	if _, err := ctl.ObserveStopLoss(context.Background(), risk.StopLossObservation{
+		Key:         key,
+		Day:         at,
+		RealizedPnL: realizedPnL,
+		Equity:      equity,
+	}); err != nil {
+		// 判据不可执行 = 冷却没生效：必须可见（这正是原来 `_ =` 吞掉的那类事实）。
+		e.emitError(fmt.Errorf("trading: 冷静期判据未执行，冷却未生效（symbol=%s key=%s）: %w", symbol, key, err))
+	}
+}
+
+// emitError 走引擎的错误通道（nil 时忽略：构造方没接错误回调）。
+func (e *LiveEngine) emitError(err error) {
+	if e.onError != nil {
+		e.onError(err)
 	}
 }
 

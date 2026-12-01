@@ -136,6 +136,12 @@ type Engine struct {
 	// pkg/bootstrap.BuildBacktestEngine。
 	cooldownCfg *risk.CooldownConfig
 
+	// cooldownPolicy 是止损成交的触发判据（I-V35.P1）。nil = 未接线：本 run 的
+	// 止损仍按旧口径无条件触发，并逐次 Warn（不再静默「看起来有判据」）。
+	//
+	// 与 cooldownCfg 分开存：窗口是状态机的事，阈值是判据的事，两者版本化节奏不同。
+	cooldownPolicy *risk.CooldownTriggerPolicy
+
 	// cooldownObserver 是冷静期观察点（V-35.P6 审计 / E-V35-3 对拍）。
 	// nil = 不观察。每个 run 造出的状态机都会装上它，于是「这条路径到底有没有
 	// 调到 pkg/risk」可以被计数证明，而不是靠读代码。
@@ -1500,11 +1506,13 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 
 		// K18：止损/止盈走 processStopLosses 的成交分支内联取消（见该函数）；
 		// 拆股改仓在这里按其返回的受影响 symbol 取消活跃父单。
-		// V-35.P5（E-V35-3）：止损成交 ⇒ 该标的进入冷静期。触发点放在日循环
-		// 而不是 processStopLosses 内部：那里只负责平仓，冷却属于「这一次
-		// run 的择时约束」，由 run 级状态机承担（rc.cooldown）。
-		for _, sym := range e.processStopLosses(ctx, state, algoDispatch, pricesCache, marketDataCache, suspended, regime, date, logger) {
-			rc.triggerCooldown(sym, date, logger)
+		// V-35.P5 / I-V35.P1（E-V35-3）：止损成交 ⇒ 喂判据（越线才冷却）。
+		// 触发点放在日循环而不是 processStopLosses 内部：那里只负责平仓，冷却属于
+		// 「这一次 run 的择时约束」，由 run 级状态机 + 判据接线承担（rc.cooldownCtl）。
+		// 权益取当日 mark-to-market 总价值（与 RecordDailyValue 同一口径）。
+		equity := state.Tracker.GetTotalValue(pricesCache)
+		for _, fill := range e.processStopLosses(ctx, state, algoDispatch, pricesCache, marketDataCache, suspended, regime, date, logger) {
+			rc.triggerCooldown(ctx, fill.Symbol, date, fill.RealizedPnL, equity, logger)
 		}
 
 		for _, sym := range e.processCorporateActions(state, ca, date, logger) {
@@ -2566,6 +2574,35 @@ func (e *Engine) SetCooldownConfig(cfg risk.CooldownConfig) error {
 	e.cooldownCfg = &cfg
 	e.mu.Unlock()
 	return nil
+}
+
+// SetCooldownTriggerPolicy 接线止损成交的**触发判据**（I-V35.P1）。
+//
+// 未接线时每个止损成交仍会触发冷却，但那不是判据，是「任何一笔都触发」的旧口径：
+// run 内会逐次 Warn，说明本次结果不能当作「冷静期判据生效过」。
+// 判据不可用即返回错误（缺版本 / 阈值非正 / 窗口与 SetCooldownConfig 不一致）。
+func (e *Engine) SetCooldownTriggerPolicy(policy risk.CooldownTriggerPolicy) error {
+	if err := policy.Validate(); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cooldownCfg != nil && e.cooldownCfg.Window != policy.WindowDays {
+		return fmt.Errorf("backtest: 冷静期窗口不一致：SetCooldownConfig 窗口 %d，判据窗口 %d —— 两者必须同源",
+			e.cooldownCfg.Window, policy.WindowDays)
+	}
+	e.cooldownPolicy = &policy
+	return nil
+}
+
+// CooldownTriggerPolicy 返回已接线的触发判据；第二个返回值 false = 未接线。
+func (e *Engine) CooldownTriggerPolicy() (risk.CooldownTriggerPolicy, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.cooldownPolicy == nil {
+		return risk.CooldownTriggerPolicy{}, false
+	}
+	return *e.cooldownPolicy, true
 }
 
 // CooldownConfig 返回已接线的冷静期配置；第二个返回值 false = 未接线。

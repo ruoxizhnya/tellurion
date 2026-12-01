@@ -116,6 +116,10 @@ type runContext struct {
 	// 状态挂引擎上会让 A run 的止损把 B run 的开仓挡掉。nil = 本 run 未接线
 	// （引擎没设 cooldownCfg），行为与接线前逐字节一致。
 	cooldown *risk.CooldownState
+
+	// cooldownCtl 是止损成交的**判据接线**（I-V35.P1）。nil = 未接判据：
+	// 止损仍走旧口径（任何一笔都触发），并在日志里逐次标出「未经判据」。
+	cooldownCtl *risk.CooldownController
 }
 
 // advanceCooldown 推进本 run 的冷静期逻辑时钟一格（= 一个交易日）。
@@ -134,7 +138,11 @@ func (rc *runContext) advanceCooldown() {
 //
 // 键按 symbol 折叠（`Key(symbol, "")`）：回测侧没有「策略名」这一层输入。
 // 配置成 strategy 范围时 Key 会报错 —— 如实记日志，不静默降级成「不冷却」。
-func (rc *runContext) triggerCooldown(symbol string, date time.Time, logger zerolog.Logger) {
+//
+// 判据接线（I-V35.P1）：`cooldownCtl != nil` 时走 `ObserveStopLoss`（窗口内已实现
+// 亏损越线才冷却），判据失败**必须**记 Error 且不偷偷退回无条件触发；`nil` 时才是
+// 旧口径，且逐次 Warn 标出「未经判据」。
+func (rc *runContext) triggerCooldown(ctx context.Context, symbol string, date time.Time, realizedPnL, equity float64, logger zerolog.Logger) {
 	if rc == nil || rc.cooldown == nil || symbol == "" {
 		return
 	}
@@ -144,14 +152,40 @@ func (rc *runContext) triggerCooldown(symbol string, date time.Time, logger zero
 			Msg("Cooldown trigger skipped: key not derivable for configured scope")
 		return
 	}
-	if err := rc.cooldown.Trigger(key); err != nil {
-		logger.Warn().Str("symbol", symbol).Time("date", date).Err(err).
-			Msg("Cooldown trigger failed")
+	if rc.cooldownCtl == nil {
+		if err := rc.cooldown.Trigger(key); err != nil {
+			logger.Warn().Str("symbol", symbol).Time("date", date).Err(err).
+				Msg("Cooldown trigger failed")
+			return
+		}
+		logger.Warn().Str("symbol", symbol).Str("key", key).Time("date", date).
+			Msg("Stop-loss triggered cooldown WITHOUT trigger criteria (legacy unconditional path) — set SetCooldownTriggerPolicy to use V-35.P1 criteria")
+		return
+	}
+	decision, err := rc.cooldownCtl.ObserveStopLoss(ctx, risk.StopLossObservation{
+		Key:         key,
+		Day:         date,
+		RealizedPnL: realizedPnL,
+		Equity:      equity,
+	})
+	if err != nil {
+		// 判据不可执行（缺权益 / 落库失败 / 判据未登记）：冷却没生效，必须可见。
+		logger.Error().Str("symbol", symbol).Str("key", key).Time("date", date).Err(err).
+			Msg("Cooldown trigger criteria failed — cooldown NOT applied (not swallowed)")
+		return
+	}
+	if !decision.Trigger {
+		logger.Info().Str("symbol", symbol).Str("key", key).Time("date", date).
+			Float64("loss_bps", decision.LossBps).Float64("threshold_bps", decision.ThresholdBps).
+			Int("samples", decision.Samples).
+			Msg("Stop-loss did not breach cooldown criteria — no cooldown (V-35.P1)")
 		return
 	}
 	logger.Info().Str("symbol", symbol).Str("key", key).Time("date", date).
-		Int("tick", rc.cooldown.Tick()).
-		Msg("Stop-loss executed — symbol entered risk cooldown (V-35.P5)")
+		Int("tick", rc.cooldown.Tick()).Float64("loss_bps", decision.LossBps).
+		Float64("threshold_bps", decision.ThresholdBps).Int("samples", decision.Samples).
+		Str("policy", decision.PolicyVersion).
+		Msg("Stop-loss breached cooldown criteria — symbol entered risk cooldown (V-35.P1)")
 }
 
 // recordSizing 记一次风险层的 sizing 结果（CORE-RISK-TREND-MULTIPLIER-CAP-ORDER）。
@@ -195,6 +229,7 @@ func newRunContext(e *Engine, params domain.BacktestParams) *runContext {
 	seedWorkers := e.parallelWorkers
 	seedCooldown := e.cooldownCfg
 	seedCooldownObserver := e.cooldownObserver
+	seedCooldownPolicy := e.cooldownPolicy
 	e.mu.RUnlock()
 
 	workers := seedWorkers
@@ -234,6 +269,17 @@ func newRunContext(e *Engine, params domain.BacktestParams) *runContext {
 		if cd, err := risk.NewCooldownState(*seedCooldown); err == nil {
 			cd.SetObserver(seedCooldownObserver)
 			rc.cooldown = cd
+			// 判据接线（I-V35.P1）：有判据才有「越线才冷却」；没有就是旧口径，
+			// 由 triggerCooldown 逐次 Warn（而不是让报告看起来用了判据）。
+			if seedCooldownPolicy != nil {
+				ctl, ctlErr := risk.NewCooldownController(cd, *seedCooldownPolicy)
+				if ctlErr != nil {
+					e.logger.Error().Err(ctlErr).
+						Msg("Cooldown trigger policy not wired for this run — stop-loss falls back to legacy unconditional trigger")
+				} else {
+					rc.cooldownCtl = ctl
+				}
+			}
 		} else {
 			e.logger.Warn().Err(err).Msg("Cooldown state not constructed for this run (config invalid at run start)")
 		}
