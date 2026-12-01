@@ -15,6 +15,8 @@ import (
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/persistence"
 )
 
 type mockJobStore struct {
@@ -60,14 +62,15 @@ func jobRow(id string) map[string]any {
 }
 
 type fakeResultFace struct {
-	id      string
-	status  string
-	payload []byte
-	err     error
+	id           string
+	status       string
+	payload      []byte
+	verification string
+	err          error
 }
 
-func (f *fakeResultFace) SaveBacktestResult(_ context.Context, runID, resultStatus string, result []byte) error {
-	f.id, f.status, f.payload = runID, resultStatus, result
+func (f *fakeResultFace) SaveBacktestResult(_ context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string) error {
+	f.id, f.status, f.payload, f.verification = runID, resultStatus, result, lockedParamsVerification
 	return f.err
 }
 
@@ -141,6 +144,9 @@ func TestJobService_SaveSyncResult_WritesResultFace(t *testing.T) {
 	require.NoError(t, svc.SaveSyncResult(context.Background(), resp))
 	assert.Equal(t, "sync-1", face.id)
 	assert.Equal(t, "completed", face.status)
+	// 同步车道：入口闸门与执行在同一个请求里，写入必须是 verified。
+	assert.Equal(t, persistence.LockedParamsVerified, face.verification,
+		"同步结论的锁定校验结论只能是 verified；改成 unverifiable/空值都会让「同一请求内比过」这件事消失")
 	var stored contracts.BacktestResponse
 	require.NoError(t, json.Unmarshal(face.payload, &stored))
 	assert.Equal(t, "sync-1", stored.ID)

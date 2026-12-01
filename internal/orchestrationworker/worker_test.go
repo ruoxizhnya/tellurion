@@ -15,6 +15,8 @@ import (
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
 	"github.com/ruoxizhnya/tellurion-contracts/run"
 
+	"tellurion/pkg/persistence"
+
 	"tellurion/pkg/backtest"
 )
 
@@ -322,6 +324,12 @@ func TestExecutor_WritesFailedRowOnBusinessFailure(t *testing.T) {
 	if len(face.bodies[0]) != 0 {
 		t.Fatalf("failed row must carry no payload, got %q", face.bodies[0])
 	}
+	// worker 是异步车道的执行进程：锁定块到不了这里，失败行同样只能标
+	// unverifiable（V-40 · LOCKED-PARAMS-RECORD）。写成 verified 就是把
+	// 「没验过」说成「验过」。
+	if face.verifications[0] != persistence.LockedParamsUnverifiable {
+		t.Fatalf("failed row verified as %q, want %q", face.verifications[0], persistence.LockedParamsUnverifiable)
+	}
 }
 
 func TestExecutor_AbortDoesNotWriteFailedRow(t *testing.T) {
@@ -356,19 +364,21 @@ func TestExecutor_InvalidIsNotFailed(t *testing.T) {
 // ---------- 结果面 sink（SVC-ORCH-G3） ----------
 
 type fakeResultFace struct {
-	ids    []string
-	status []string
-	bodies [][]byte
-	failOn string
+	ids           []string
+	status        []string
+	bodies        [][]byte
+	verifications []string
+	failOn        string
 }
 
-func (f *fakeResultFace) SaveBacktestResult(_ context.Context, runID, status string, result []byte) error {
+func (f *fakeResultFace) SaveBacktestResult(_ context.Context, runID, status string, result []byte, lockedParamsVerification string) error {
 	if f.failOn != "" && f.failOn == runID {
 		return errors.New("result face unavailable")
 	}
 	f.ids = append(f.ids, runID)
 	f.status = append(f.status, status)
 	f.bodies = append(f.bodies, result)
+	f.verifications = append(f.verifications, lockedParamsVerification)
 	return nil
 }
 
@@ -382,6 +392,10 @@ func TestResultStoreSink_WritesCompletedAndInvalid(t *testing.T) {
 	}
 	if len(face.ids) != 1 || face.ids[0] != "run-9" || face.status[0] != "completed" {
 		t.Fatalf("ids=%v status=%v", face.ids, face.status)
+	}
+	// 异步车道的成功行也必须标 unverifiable：成功不等于「锁定值验过」。
+	if face.verifications[0] != persistence.LockedParamsUnverifiable {
+		t.Fatalf("completed row verified as %q, want %q", face.verifications[0], persistence.LockedParamsUnverifiable)
 	}
 	var decoded map[string]any
 	if err := json.Unmarshal(face.bodies[0], &decoded); err != nil {
@@ -398,6 +412,9 @@ func TestResultStoreSink_WritesCompletedAndInvalid(t *testing.T) {
 	}
 	if face.status[1] != "invalid" {
 		t.Fatalf("second status = %q", face.status[1])
+	}
+	if face.verifications[1] != persistence.LockedParamsUnverifiable {
+		t.Fatalf("invalid row verified as %q", face.verifications[1])
 	}
 }
 

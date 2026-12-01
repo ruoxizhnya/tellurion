@@ -8,6 +8,8 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
+
+	"tellurion/pkg/persistence"
 )
 
 // JobService 是 core 侧作业的**只读面 + 同步结果写面**。
@@ -52,6 +54,9 @@ type JobRecord struct {
 	CompletedAt  *time.Time
 	// DetailPurgedAt 非空表示明细已按保留期策略清理（CORE-RESULT-RETENTION）。
 	DetailPurgedAt *time.Time
+	// LockedParamsVerification 见 Job 的同名字段（空 = 结果面还没这一列，
+	// 由读面回落成 unrecorded）。
+	LockedParamsVerification string
 }
 
 // mapToJobRecord converts a map back to JobRecord.
@@ -88,6 +93,13 @@ func mapToJobRecord(m map[string]any) *JobRecord {
 	if v, ok := m["detail_purged_at"].(time.Time); ok {
 		j.DetailPurgedAt = &v
 	}
+	// 存量行 / 老读面没有这个键：回落成 unrecorded（「没记」），绝不回落成
+	// verified —— 那会给一条从没被标注过的 run 编造结论。
+	if v, ok := m["locked_params_verification"].(string); ok && v != "" {
+		j.LockedParamsVerification = v
+	} else {
+		j.LockedParamsVerification = persistence.LockedParamsUnrecorded
+	}
 	return j
 }
 
@@ -117,7 +129,14 @@ type JobServiceOption func(*JobService)
 // ResultFaceWriter 是 core 结果面（run.backtest_results）的最小写口
 // （SVC-ORCH-G3）。接口用原始类型表达，job 包不依赖 storage 的数据结构。
 type ResultFaceWriter interface {
-	SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte) error
+	// SaveBacktestResult 写一条结果行。
+	//
+	// lockedParamsVerification 是**必填表态**（V-40 · LOCKED-PARAMS-RECORD）：
+	// 同步回测传 persistence.LockedParamsVerified —— 因为入口闸门与执行在同一个
+	// 请求里，锁定值比的就是马上要跑的口径。异步车道的写入在 worker 侧，那条
+	// 路径传 persistence.LockedParamsUnverifiable。签名里带这个参数，是为了让
+	// 「哪条车道写进来」在编译期就必须被想一次。
+	SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string) error
 }
 
 // WithResultFace 注入 core 结果面写口（同步回测结论的唯一归属）。
@@ -144,6 +163,11 @@ type Job struct {
 	CompletedAt  *time.Time      `json:"completed_at,omitempty"`
 	// DetailPurgedAt 只在明细被保留期清理后出现；从未有过明细的 run 无此字段。
 	DetailPurgedAt *time.Time `json:"detail_purged_at,omitempty"`
+	// LockedParamsVerification 是这条 run 的锁定参数校验结论（V-40）。
+	//
+	// 永远出现（含存量行）：verified / unverifiable / unrecorded。刻意不加
+	// omitempty —— 「没这个键」与「不可验证」在消费侧会被读成同一件事。
+	LockedParamsVerification string `json:"locked_params_verification"`
 }
 
 // GetJob retrieves the current state of a job.
@@ -193,7 +217,8 @@ func (s *JobService) SaveSyncResult(ctx context.Context, resp *contracts.Backtes
 	if err != nil {
 		return fmt.Errorf("failed to marshal result: %w", err)
 	}
-	if err := s.resultFace.SaveBacktestResult(ctx, resp.ID, resultStatusOf(resp.Status), resultJSON); err != nil {
+	if err := s.resultFace.SaveBacktestResult(ctx, resp.ID, resultStatusOf(resp.Status), resultJSON,
+		persistence.LockedParamsVerified); err != nil {
 		return fmt.Errorf("failed to persist result face: %w", err)
 	}
 	return nil
@@ -216,6 +241,8 @@ func recordToJob(r *JobRecord) *Job {
 		StartedAt:      r.StartedAt,
 		CompletedAt:    r.CompletedAt,
 		DetailPurgedAt: r.DetailPurgedAt,
+
+		LockedParamsVerification: r.LockedParamsVerification,
 	}
 }
 

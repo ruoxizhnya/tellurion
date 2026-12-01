@@ -23,6 +23,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
 	"tellurion/internal/orchestrationworker"
+	"tellurion/pkg/persistence"
 	"tellurion/pkg/storage"
 )
 
@@ -122,10 +123,11 @@ func TestBuildAsyncRunSpecMarketRouting(t *testing.T) {
 func TestOrchestrationJobStoreGetFallsBackToResultFace(t *testing.T) {
 	rec := &storage.BacktestResultRecord{
 		RunID: "run-9", ResultStatus: "invalid",
-		Result:       json.RawMessage(`{"strategy":"size","start_date":"2026-02-01","end_date":"2026-03-01","stock_pool":["600000.SH"]}`),
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
-		ErrorMessage: "",
+		Result:                   json.RawMessage(`{"strategy":"size","start_date":"2026-02-01","end_date":"2026-03-01","stock_pool":["600000.SH"]}`),
+		CreatedAt:                time.Now(),
+		UpdatedAt:                time.Now(),
+		ErrorMessage:             "",
+		LockedParamsVerification: persistence.LockedParamsUnverifiable,
 	}
 	store := newOrchestrationJobStore(
 		&fakeResultReader{rec: rec},
@@ -140,6 +142,10 @@ func TestOrchestrationJobStoreGetFallsBackToResultFace(t *testing.T) {
 	}
 	if got["strategy_id"] != "size" || got["universe"] != "600000.SH" {
 		t.Fatalf("payload fields not projected: %v", got)
+	}
+	// 结果面里的锁定校验结论必须原样穿过读面（不得在投影里丢成空）。
+	if got["locked_params_verification"] != persistence.LockedParamsUnverifiable {
+		t.Fatalf("locked_params_verification = %v, want %q", got["locked_params_verification"], persistence.LockedParamsUnverifiable)
 	}
 }
 

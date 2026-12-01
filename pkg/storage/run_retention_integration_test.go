@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/persistence"
 )
 
 // CORE-RESULT-RETENTION 边界与语义用例（有库）。
@@ -258,9 +260,10 @@ func TestRunRetention_SaveSetsFinishedAt(t *testing.T) {
 	raw, err := json.Marshal(detailPayload(1, 1))
 	require.NoError(t, err)
 	saved, err := store.SaveBacktestResult(ctx, &BacktestResultRecord{
-		RunID:        retentionFixturePrefix + "save",
-		ResultStatus: "completed",
-		Result:       raw,
+		RunID:                    retentionFixturePrefix + "save",
+		ResultStatus:             "completed",
+		Result:                   raw,
+		LockedParamsVerification: persistence.LockedParamsVerified,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, saved.FinishedAt, "SaveBacktestResult 必须写 finished_at")

@@ -683,6 +683,10 @@ func allMigrationStatements() []string {
 	migrations = append(migrations, ChampionFreezeLogSchemaDDL...)
 	// Migration 075（V2.0 W3 / I-V30.P6）：沙箱 PIT 越权审计（只追加 + 四要素 CHECK）。
 	migrations = append(migrations, SandboxPITAuditLogSchemaDDL...)
+	// Migration 076（V2.0 W5 / I-V40.P2）：结果面记「锁定参数是怎么验的」。
+	// 只前滚：063 的 CREATE TABLE 文本不动（账本指纹），存量行由列默认值
+	// unrecorded 显式承接；新写入由 SaveBacktestResult 强制表态。
+	migrations = append(migrations, BacktestResultLockVerificationSchemaDDL...)
 	return migrations
 }
 

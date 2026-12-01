@@ -14,6 +14,7 @@ import (
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
 
 	"tellurion/pkg/backtest"
+	"tellurion/pkg/persistence"
 )
 
 // RunnerResolver 按内核名解析执行器（生产实现 = contracts.EngineRegistry.Resolve）。
@@ -169,7 +170,8 @@ func (e *Executor) recordFailure(ctx context.Context, runID, msg string) {
 	if e.Face == nil || strings.TrimSpace(runID) == "" {
 		return
 	}
-	if err := e.Face.SaveBacktestResult(ctx, runID, string(contracts.StatusFailed), nil); err != nil {
+	if err := e.Face.SaveBacktestResult(ctx, runID, string(contracts.StatusFailed), nil,
+		persistence.LockedParamsUnverifiable); err != nil {
 		e.Log.Warn().Str("run_id", runID).Err(err).
 			Msg("failed result row not written; this run's provenance will read as not-ready")
 	}
@@ -187,7 +189,10 @@ func ResultURI(backtestID string) string {
 // 结果面归 core、单一写者是 worker。接口用原始类型表达，不把 storage 的
 // 数据结构带进执行器契约。
 type ResultFaceStore interface {
-	SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte) error
+	// SaveBacktestResult 写结果面。lockedParamsVerification 是必填表态，见
+	// job.ResultFaceWriter 的同名参数 —— worker 只可能是异步车道，所以这里
+	// 恒传 persistence.LockedParamsUnverifiable。
+	SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string) error
 }
 
 // ResultStoreSink 把 completed / invalid 的载荷写进 core 的结果面。
@@ -218,7 +223,8 @@ func (s *ResultStoreSink) Save(ctx context.Context, resp *contracts.BacktestResp
 	if err != nil {
 		return fmt.Errorf("marshal result: %w", err)
 	}
-	if err := s.Store.SaveBacktestResult(ctx, resp.ID, resp.Status, raw); err != nil {
+	if err := s.Store.SaveBacktestResult(ctx, resp.ID, resp.Status, raw,
+		persistence.LockedParamsUnverifiable); err != nil {
 		return fmt.Errorf("write result face: %w", err)
 	}
 	return nil

@@ -31,6 +31,26 @@ type RunProvenanceRecord struct {
 	CreatedAt           time.Time `json:"created_at"`
 }
 
+// 锁定参数的校验结论（V-40 · `CORE-V2-V40-LOCKED-PARAMS-RECORD`）。
+//
+// 为什么是三态而不是布尔：一次 run 的锁定值只在**两个不同的时刻**被比对过
+// —— 要么在入口请求内（同一进程、比对完紧接着执行），要么只在创建期比过一次、
+// 真正执行发生在另一个进程（异步回测车道：core 提交编排 → worker 领取执行）。
+// 把后者记成 verified，就是这一轮反复在杀的那个失败模式：缺了却长得像有。
+const (
+	// LockedParamsVerified：锁定值与实际参数在同一请求内逐键比对过，且执行
+	// 紧随其后（同步回测；技能宿主也走 core 的同一条同步入口）。
+	LockedParamsVerified = "verified"
+	// LockedParamsUnverifiable：锁定值只在**创建期**比对过，执行在另一个进程，
+	// 那里没有锁定块可复验（异步回测车道）。内部状态名即
+	// `locked_params_unverifiable`。
+	LockedParamsUnverifiable = "unverifiable"
+	// LockedParamsUnrecorded：本字段引入之前落库的存量行。它既不是「已验证」
+	// 也不是「不可验证」，而是「没记」——读面必须原样给出它，不得回落成
+	// verified（回落就是替存量行编造一个结论）。
+	LockedParamsUnrecorded = "unrecorded"
+)
+
 // AdjustmentAnchor 是一个 symbol 在某段回测区间起点的复权基准。
 //
 // 身份是 (symbol, start_date)：同一区间重跑必须得到同一组锚点，否则价格刻度

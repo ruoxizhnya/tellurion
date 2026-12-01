@@ -141,7 +141,7 @@ func (m *memJobStore) count() int {
 // 让「同步回测经 SaveSyncResult 落库」这条断言在内存里仍可观测。
 type memResultFace struct{ store *memJobStore }
 
-func (f memResultFace) SaveBacktestResult(_ context.Context, runID, resultStatus string, result []byte) error {
+func (f memResultFace) SaveBacktestResult(_ context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string) error {
 	status := "completed"
 	if resultStatus == "failed" {
 		status = "failed"
@@ -156,6 +156,8 @@ func (f memResultFace) SaveBacktestResult(_ context.Context, runID, resultStatus
 		"status":        status,
 		"result_status": resultStatus,
 		"result":        result,
+		// 与真实现同一条纪律：写入口径原样落进读面（同步车道 = verified）。
+		"locked_params_verification": lockedParamsVerification,
 	})
 	return nil
 }

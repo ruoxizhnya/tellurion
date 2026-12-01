@@ -377,6 +377,14 @@ paths:
                       true = 这个 job_id 是上次同键提交的结论，不是这次新起的 run。
                       false（或缺失）= 新提交。没有它，调用方无法区分「新跑了一次」
                       与「拿到了上次的结果」。
+                  locked_params_verification:
+                    type: string
+                    enum: [unverifiable]
+                    description: >-
+                      异步车道的锁定参数结论，恒为 `unverifiable`（V-40 ·
+                      LOCKED-PARAMS-RECORD）：锁定值在提交时比过一次，但执行在
+                      worker 进程，到不了那里。回执里就写明，调用方不必等跑完
+                      才发现这条 run 无法声称「执行期口径 == 锁定值」。
         '400':
           description: |
             Bad request. 除字段校验/路由/资产闸门之外，`POST /api/backtest`
@@ -5868,6 +5876,17 @@ components:
           format: date-time
         result:
           type: object
+        locked_params_verification:
+          type: string
+          enum: [verified, unverifiable, unrecorded]
+          description: >-
+            这条 run 的锁定参数（`locked_params`）是怎么验的（V-40 ·
+            LOCKED-PARAMS-RECORD）。`verified` = 锁定值与实际参数在同一请求内
+            逐键比过、执行紧随其后（同步回测 / 技能宿主走 core 的同步入口）；
+            `unverifiable` = 只在**创建期**比过一次，执行在 worker 进程，那里没有
+            锁定块可复验（异步回测车道 —— 内部状态名 `locked_params_unverifiable`）；
+            `unrecorded` = 本字段引入之前落库的存量行，**不等于已验证**。
+            该字段永远出现：缺键与「不可验证」在消费侧会被读成同一件事。
 
     PortfolioValue:
       type: object

@@ -20,6 +20,7 @@ import (
 	"tellurion/internal/orchestrationworker"
 	"tellurion/pkg/backtest"
 	"tellurion/pkg/backtest/reporting"
+	"tellurion/pkg/persistence"
 )
 
 // maxBacktestJobBodyBytes 与 data 服务的 ingest 双门同值（32 MiB，
@@ -111,6 +112,10 @@ type asyncSubmitAccepted struct {
 	Status           string `json:"status"`
 	Queued           bool   `json:"queued"`
 	IdempotentReplay bool   `json:"idempotent_replay"`
+	// LockedParamsVerification 是这条 run 的锁定参数结论，恒为 unverifiable
+	// （V-40 · LOCKED-PARAMS-RECORD）：异步车道的执行在 worker 进程，创建期
+	// 比对过的锁定值到不了那里。回执里就写明，调用方不必等跑完才知道。
+	LockedParamsVerification string `json:"locked_params_verification"`
 }
 
 // monitorReportSource 是监控读面对引擎的最小依赖（单测可注入假实现）。
@@ -328,10 +333,11 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 					// idempotent_replay 是「这次不是新跑、是上次的结论」的唯一标记：
 					// 内存重放与编排侧重放都置 true，两个读面（body + 响应头）同源。
 					accepted := asyncSubmitAccepted{
-						JobID:            submitted.JobID,
-						Status:           submitted.Status,
-						Queued:           submitted.Status == "pending",
-						IdempotentReplay: submitted.IdempotentReplay,
+						JobID:                    submitted.JobID,
+						Status:                   submitted.Status,
+						Queued:                   submitted.Status == "pending",
+						IdempotentReplay:         submitted.IdempotentReplay,
+						LockedParamsVerification: persistence.LockedParamsUnverifiable,
 					}
 					body, marshalErr := json.Marshal(accepted)
 					if marshalErr != nil {

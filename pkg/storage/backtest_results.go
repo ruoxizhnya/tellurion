@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"tellurion/pkg/persistence"
 )
 
 // ErrBacktestResultNotFound 表示该 run 尚无结果行（消费侧应 fail-closed）。
@@ -38,6 +40,12 @@ type BacktestResultRecord struct {
 	// DetailPurgedAt 非空表示明细（portfolio_values / trades）已按保留期
 	// 策略清理；为空且 result 里无这两个键表示「从未有过明细」，两者不同。
 	DetailPurgedAt *time.Time `json:"detail_purged_at,omitempty"`
+	// LockedParamsVerification 是「这条 run 的锁定参数是怎么验的」的结论，
+	// 取值见 pkg/persistence 的三态常量（V-40 · LOCKED-PARAMS-RECORD）。
+	//
+	// 写入口径：同步 / 技能车道 = verified（入口闸门与执行同一请求）；worker
+	// 异步车道 = unverifiable（锁定块到不了执行进程）。存量行 = unrecorded。
+	LockedParamsVerification string `json:"locked_params_verification"`
 }
 
 // BacktestResultsSchemaDDL 建表 DDL —— migrate() 的 Migration 063 执行的就是这组语句。
@@ -61,6 +69,45 @@ var BacktestResultsSchemaDDL = []string{
 func validBacktestResultStatus(status string) bool {
 	switch status {
 	case "completed", "invalid", "failed":
+		return true
+	default:
+		return false
+	}
+}
+
+// BacktestResultLockVerificationSchemaDDL 是 Migration 076：结果面上记「这条
+// run 的锁定参数是怎么验的」（V-40 · `CORE-V2-V40-LOCKED-PARAMS-RECORD`）。
+//
+// 为什么只前滚、不改 063 的 CREATE TABLE：Migration 063 已记账，改它的文本会
+// 让账本指纹不符（CORE-MIGRATION-REPLAY-GUARD 拒绝启动）；存量库靠
+// ADD COLUMN IF NOT EXISTS 补齐。
+//
+// 默认值 `unrecorded` 只服务**存量行与旁路 SQL**：新写入由
+// SaveBacktestResult 强制表态（空值直接拒绝），所以默认值不可能把「没记」
+// 伪装成「已验证」——它只能把「没记」显式写成「没记」。
+var BacktestResultLockVerificationSchemaDDL = []string{
+	`ALTER TABLE run.backtest_results
+		ADD COLUMN IF NOT EXISTS locked_params_verification VARCHAR(16) NOT NULL DEFAULT 'unrecorded'`,
+	`DO $$
+	BEGIN
+		IF NOT EXISTS (
+			SELECT 1 FROM pg_constraint
+			WHERE conname = 'backtest_results_locked_params_verification_check'
+		) THEN
+			ALTER TABLE run.backtest_results
+				ADD CONSTRAINT backtest_results_locked_params_verification_check
+				CHECK (locked_params_verification IN ('verified','unverifiable','unrecorded'));
+		END IF;
+	END $$`,
+}
+
+// validLockedParamsVerification 判定写入值是否合法。
+//
+// 只接受 verified / unverifiable：写入是**表态**，不是「留个默认」。存量才
+// 允许 unrecorded（它只由迁移默认值产生，任何代码路径都不得主动写它）。
+func validLockedParamsVerification(v string) bool {
+	switch v {
+	case persistence.LockedParamsVerified, persistence.LockedParamsUnverifiable:
 		return true
 	default:
 		return false
@@ -98,6 +145,15 @@ func (s *PostgresStore) SaveBacktestResult(ctx context.Context, rec *BacktestRes
 	if !validBacktestResultStatus(rec.ResultStatus) {
 		return nil, fmt.Errorf("SaveBacktestResult: invalid result_status %q", rec.ResultStatus)
 	}
+	// 写入必须表态：哪条车道写进来的，就写那条车道的真实结论。空值不是
+	// 「未知」，是「这条代码路径没想过」——那正是本列要消灭的东西。
+	if !validLockedParamsVerification(rec.LockedParamsVerification) {
+		return nil, fmt.Errorf(
+			"SaveBacktestResult: locked_params_verification = %q is not an assertion "+
+				"(sync/skill lanes write %q, the async worker lane writes %q; only the migration default may say %q)",
+			rec.LockedParamsVerification, persistence.LockedParamsVerified,
+			persistence.LockedParamsUnverifiable, persistence.LockedParamsUnrecorded)
+	}
 	var payload any
 	if len(rec.Result) > 0 {
 		if !json.Valid(rec.Result) {
@@ -109,23 +165,26 @@ func (s *PostgresStore) SaveBacktestResult(ctx context.Context, rec *BacktestRes
 	}
 
 	const q = `
-		INSERT INTO run.backtest_results (run_id, result_status, result, error_message, finished_at)
-		VALUES ($1,$2,$3::jsonb,$4,now())
+		INSERT INTO run.backtest_results (run_id, result_status, result, error_message, locked_params_verification, finished_at)
+		VALUES ($1,$2,$3::jsonb,$4,$5,now())
 		ON CONFLICT (run_id) DO UPDATE SET
 			result_status = EXCLUDED.result_status,
 			result        = EXCLUDED.result,
 			error_message = EXCLUDED.error_message,
+			locked_params_verification = EXCLUDED.locked_params_verification,
 			finished_at   = now(),
-			detail_purged_at = CASE WHEN $5 THEN NULL
+			detail_purged_at = CASE WHEN $6 THEN NULL
 			                        ELSE run.backtest_results.detail_purged_at END,
 			updated_at    = now()
 		RETURNING run_id, result_status, result, COALESCE(error_message,''),
-		          created_at, updated_at, finished_at, detail_purged_at
+		          created_at, updated_at, finished_at, detail_purged_at, locked_params_verification
 	`
 	var out BacktestResultRecord
-	err := s.pool.QueryRow(ctx, q, rec.RunID, rec.ResultStatus, payload, rec.ErrorMessage, resultHasDetail(rec.Result)).Scan(
+	err := s.pool.QueryRow(ctx, q, rec.RunID, rec.ResultStatus, payload, rec.ErrorMessage,
+		rec.LockedParamsVerification, resultHasDetail(rec.Result)).Scan(
 		&out.RunID, &out.ResultStatus, &out.Result, &out.ErrorMessage,
 		&out.CreatedAt, &out.UpdatedAt, &out.FinishedAt, &out.DetailPurgedAt,
+		&out.LockedParamsVerification,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("save backtest result for %s: %w", rec.RunID, err)
@@ -137,13 +196,14 @@ func (s *PostgresStore) SaveBacktestResult(ctx context.Context, rec *BacktestRes
 func (s *PostgresStore) GetBacktestResult(ctx context.Context, runID string) (*BacktestResultRecord, error) {
 	const q = `
 		SELECT run_id, result_status, result, COALESCE(error_message,''),
-		       created_at, updated_at, finished_at, detail_purged_at
+		       created_at, updated_at, finished_at, detail_purged_at, locked_params_verification
 		FROM run.backtest_results WHERE run_id = $1
 	`
 	var out BacktestResultRecord
 	err := s.pool.QueryRow(ctx, q, runID).Scan(
 		&out.RunID, &out.ResultStatus, &out.Result, &out.ErrorMessage,
 		&out.CreatedAt, &out.UpdatedAt, &out.FinishedAt, &out.DetailPurgedAt,
+		&out.LockedParamsVerification,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -164,7 +224,7 @@ func (s *PostgresStore) ListBacktestResults(ctx context.Context, limit int) ([]*
 	}
 	const q = `
 		SELECT run_id, result_status, result, COALESCE(error_message,''),
-		       created_at, updated_at, finished_at, detail_purged_at
+		       created_at, updated_at, finished_at, detail_purged_at, locked_params_verification
 		FROM run.backtest_results ORDER BY created_at DESC LIMIT $1
 	`
 	rows, err := s.pool.Query(ctx, q, limit)
@@ -177,7 +237,8 @@ func (s *PostgresStore) ListBacktestResults(ctx context.Context, limit int) ([]*
 	for rows.Next() {
 		var rec BacktestResultRecord
 		if err := rows.Scan(&rec.RunID, &rec.ResultStatus, &rec.Result, &rec.ErrorMessage,
-			&rec.CreatedAt, &rec.UpdatedAt, &rec.FinishedAt, &rec.DetailPurgedAt); err != nil {
+			&rec.CreatedAt, &rec.UpdatedAt, &rec.FinishedAt, &rec.DetailPurgedAt,
+			&rec.LockedParamsVerification); err != nil {
 			return nil, fmt.Errorf("scan backtest result: %w", err)
 		}
 		out = append(out, &rec)

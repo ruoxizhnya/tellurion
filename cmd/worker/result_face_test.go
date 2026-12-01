@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"tellurion/pkg/persistence"
 	"tellurion/pkg/storage"
 	"tellurion/pkg/testenv"
 )
@@ -38,7 +39,7 @@ func TestResultFaceStoreWritesRunBacktestResults(t *testing.T) {
 
 	face := resultFaceStore{store: store}
 	payload := []byte(`{"id":"` + runID + `","status":"completed","strategy":"momentum"}`)
-	if err := face.SaveBacktestResult(ctx, runID, "completed", payload); err != nil {
+	if err := face.SaveBacktestResult(ctx, runID, "completed", payload, persistence.LockedParamsUnverifiable); err != nil {
 		t.Fatalf("SaveBacktestResult: %v", err)
 	}
 
@@ -48,6 +49,11 @@ func TestResultFaceStoreWritesRunBacktestResults(t *testing.T) {
 	}
 	if rec.ResultStatus != "completed" {
 		t.Fatalf("result_status = %q, want completed", rec.ResultStatus)
+	}
+	// 异步车道的写入口径：worker 执行期没有锁定块，只能记 unverifiable。
+	if rec.LockedParamsVerification != persistence.LockedParamsUnverifiable {
+		t.Fatalf("locked_params_verification = %q, want %q",
+			rec.LockedParamsVerification, persistence.LockedParamsUnverifiable)
 	}
 	if !json.Valid(rec.Result) {
 		t.Fatalf("stored payload is not valid JSON: %s", rec.Result)

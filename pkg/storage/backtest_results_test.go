@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"tellurion/pkg/persistence"
 	"tellurion/pkg/testenv"
 )
 
@@ -58,6 +59,54 @@ func TestBacktestResultsDDLHasThreeValueCheck(t *testing.T) {
 	}
 }
 
+// TestBacktestResultLockVerificationDDL 钉住 Migration 076 的形状（V-40 ·
+// LOCKED-PARAMS-RECORD）：结果面必须有这一列、三值 CHECK，且 migrate() 真的
+// 执行了它。破坏腿：删掉列 / 删掉 CHECK / 只改包级变量不改 allMigrationStatements
+// ⇒ 本用例红。
+func TestBacktestResultLockVerificationDDL(t *testing.T) {
+	t.Parallel()
+
+	joined := strings.Join(allMigrationStatements(), "\n")
+	for _, want := range []string{
+		"ADD COLUMN IF NOT EXISTS locked_params_verification",
+		"backtest_results_locked_params_verification_check",
+		"'verified','unverifiable','unrecorded'",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("迁移序列缺 %q（Migration 076 没接进 allMigrationStatements？）", want)
+		}
+	}
+	// 默认值只能是 unrecorded：默认成 verified 会把「没记」伪装成「已验证」。
+	if !strings.Contains(joined, "DEFAULT 'unrecorded'") {
+		t.Error("locked_params_verification 的列默认值必须是 'unrecorded'")
+	}
+}
+
+// TestSaveBacktestResultRequiresLockVerification 是写入期的「必须表态」守卫
+// （无库也能跑：校验发生在任何 SQL 之前）。
+//
+// 破坏腿：把校验换成「空 ⇒ unrecorded」或「空 ⇒ verified」⇒ 本用例红。那两种
+// 改法都会让一条没想过自己车道是谁的写入安静落库，正是本列要消灭的失败模式。
+func TestSaveBacktestResultRequiresLockVerification(t *testing.T) {
+	t.Parallel()
+
+	store := &PostgresStore{}
+	for _, v := range []string{"", "unrecorded", "VERIFIED"} {
+		_, err := store.SaveBacktestResult(context.Background(), &BacktestResultRecord{
+			RunID:                    "test-br-guard",
+			ResultStatus:             "completed",
+			Result:                   json.RawMessage(`{}`),
+			LockedParamsVerification: v,
+		})
+		if err == nil {
+			t.Fatalf("locked_params_verification = %q 必须被拒（写入是表态，不是留默认）", v)
+		}
+		if !strings.Contains(err.Error(), "locked_params_verification") {
+			t.Fatalf("错误必须点名 locked_params_verification，got: %v", err)
+		}
+	}
+}
+
 // run.backtest_results（SVC-ORCH-G3 结果面）的库侧测试：真 PG 直连、数据自清理、
 // 无库（TEST_DATABASE_DSN 未设置）则显式 Skip。
 
@@ -96,9 +145,10 @@ func TestBacktestResultRoundTripAndUpsert(t *testing.T) {
 	})
 
 	first := &BacktestResultRecord{
-		RunID:        runID,
-		ResultStatus: "completed",
-		Result:       json.RawMessage(`{"metrics":{"total_return":0.12,"sharpe":1.4},"trades":[]}`),
+		RunID:                    runID,
+		ResultStatus:             "completed",
+		Result:                   json.RawMessage(`{"metrics":{"total_return":0.12,"sharpe":1.4},"trades":[]}`),
+		LockedParamsVerification: persistence.LockedParamsVerified,
 	}
 	saved, err := store.SaveBacktestResult(ctx, first)
 	if err != nil {
@@ -126,9 +176,10 @@ func TestBacktestResultRoundTripAndUpsert(t *testing.T) {
 
 	// 同 run 重写：结论与载荷覆盖，created_at 保留首次写入。
 	second := &BacktestResultRecord{
-		RunID:        runID,
-		ResultStatus: "invalid",
-		Result:       json.RawMessage(`{"reason":"price limit gap"}`),
+		RunID:                    runID,
+		ResultStatus:             "invalid",
+		Result:                   json.RawMessage(`{"reason":"price limit gap"}`),
+		LockedParamsVerification: persistence.LockedParamsUnverifiable,
 	}
 	updated, err := store.SaveBacktestResult(ctx, second)
 	if err != nil {
@@ -158,9 +209,10 @@ func TestBacktestResultFailedWithoutPayload(t *testing.T) {
 	})
 
 	saved, err := store.SaveBacktestResult(ctx, &BacktestResultRecord{
-		RunID:        runID,
-		ResultStatus: "failed",
-		ErrorMessage: "engine panic: out of memory",
+		RunID:                    runID,
+		ResultStatus:             "failed",
+		ErrorMessage:             "engine panic: out of memory",
+		LockedParamsVerification: persistence.LockedParamsUnverifiable,
 	})
 	if err != nil {
 		t.Fatalf("SaveBacktestResult(failed): %v", err)

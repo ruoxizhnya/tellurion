@@ -18,6 +18,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/persistence"
 )
 
 func qt63Record(runID string) *RunProvenanceRecord {
@@ -48,9 +50,10 @@ func TestIntegration_RunProvenance_RoundTripAndJoin(t *testing.T) {
 	})
 
 	_, err := store.SaveBacktestResult(ctx, &BacktestResultRecord{
-		RunID:        runID,
-		ResultStatus: "completed",
-		Result:       []byte(`{"strategy":"momentum","start_date":"2024-01-02","end_date":"2024-06-28"}`),
+		RunID:                    runID,
+		ResultStatus:             "completed",
+		Result:                   []byte(`{"strategy":"momentum","start_date":"2024-01-02","end_date":"2024-06-28"}`),
+		LockedParamsVerification: persistence.LockedParamsVerified,
 	})
 	require.NoError(t, err)
 
@@ -109,9 +112,10 @@ func TestIntegration_RunProvenance_RiskRulesHashRoundTrip(t *testing.T) {
 
 	for _, id := range []string{runID, emptyRunID} {
 		_, err := store.SaveBacktestResult(ctx, &BacktestResultRecord{
-			RunID:        id,
-			ResultStatus: "completed",
-			Result:       []byte(`{"strategy":"momentum"}`),
+			RunID:                    id,
+			ResultStatus:             "completed",
+			Result:                   []byte(`{"strategy":"momentum"}`),
+			LockedParamsVerification: persistence.LockedParamsVerified,
 		})
 		require.NoError(t, err)
 	}
@@ -158,9 +162,10 @@ func TestIntegration_BacktestJobProvenance_Join(t *testing.T) {
 
 	// 跑完但结论无效：结果面 result_status 是 invalid。
 	_, err := store.SaveBacktestResult(ctx, &BacktestResultRecord{
-		RunID:        runID,
-		ResultStatus: "invalid",
-		Result:       []byte(`{"status":"invalid"}`),
+		RunID:                    runID,
+		ResultStatus:             "invalid",
+		Result:                   []byte(`{"status":"invalid"}`),
+		LockedParamsVerification: persistence.LockedParamsVerified,
 	})
 	require.NoError(t, err)
 	require.NoError(t, store.SaveRunProvenance(ctx, qt63Record(runID)))
@@ -189,9 +194,10 @@ func TestIntegration_BacktestJobProvenance_AbsentRow(t *testing.T) {
 	})
 
 	_, err := store.SaveBacktestResult(ctx, &BacktestResultRecord{
-		RunID:        runID,
-		ResultStatus: "completed",
-		Result:       []byte(`{"strategy":"momentum"}`),
+		RunID:                    runID,
+		ResultStatus:             "completed",
+		Result:                   []byte(`{"strategy":"momentum"}`),
+		LockedParamsVerification: persistence.LockedParamsVerified,
 	})
 	require.NoError(t, err)
 

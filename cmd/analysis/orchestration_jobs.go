@@ -28,6 +28,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
 	"tellurion/internal/orchestrationworker"
+	"tellurion/pkg/persistence"
 	"tellurion/pkg/storage"
 )
 
@@ -64,8 +65,12 @@ type analysisResultFace struct {
 	store *storage.PostgresStore
 }
 
-func (a analysisResultFace) SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte) error {
-	rec := &storage.BacktestResultRecord{RunID: runID, ResultStatus: resultStatus}
+func (a analysisResultFace) SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string) error {
+	rec := &storage.BacktestResultRecord{
+		RunID:                    runID,
+		ResultStatus:             resultStatus,
+		LockedParamsVerification: lockedParamsVerification,
+	}
 	if len(result) > 0 {
 		rec.Result = json.RawMessage(result)
 	}
@@ -190,6 +195,9 @@ func jobMapFromResult(rec *storage.BacktestResultRecord) map[string]any {
 		"error_msg":     rec.ErrorMessage,
 		"created_at":    rec.CreatedAt,
 		"completed_at":  rec.UpdatedAt,
+		// 结果面自带这一列的结论（同步/技能 = verified，worker = unverifiable）；
+		// 空值只可能来自本列引入前的存量行 ⇒ unrecorded，由 job 读面回落。
+		"locked_params_verification": rec.LockedParamsVerification,
 	}
 	// 明细按保留期清理后才有该字段；从未有过明细的 run 不出现，读路径据此
 	// 区分「没有明细」与「明细被清理」。
@@ -229,6 +237,10 @@ func jobMapFromTaskState(state orchestrationworker.JobState) map[string]any {
 		"id":        state.JobID,
 		"status":    state.Status,
 		"error_msg": state.Error,
+		// 任务面上的 run 只存在于**异步**车道：锁定值在提交时比过一次，执行在
+		// worker 进程。没有结果行时无从验证「执行时口径 == 锁定值」，所以这里
+		// 只能标 unverifiable —— 留空会被读成「没这回事」。
+		"locked_params_verification": persistence.LockedParamsUnverifiable,
 	}
 	if state.ResultStatus != nil {
 		m["result_status"] = *state.ResultStatus
@@ -243,6 +255,8 @@ func jobMapFromTaskView(view orchestrationworker.JobView) map[string]any {
 		"id":        view.JobID,
 		"status":    view.Status,
 		"error_msg": view.Error,
+		// 同 jobMapFromTaskState：任务面只装异步车道的 run。
+		"locked_params_verification": persistence.LockedParamsUnverifiable,
 	}
 	if view.ResultStatus != nil {
 		m["result_status"] = *view.ResultStatus
