@@ -9,9 +9,11 @@ package main
 //     （删门要在 ADR 里留台账，不能靠改数组）。
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -19,6 +21,85 @@ import (
 
 	"tellurion/pkg/risk"
 )
+
+// zeroAsOfQuoteReader 模拟生产今天的取数口：持仓行给得出价格，给不出时戳。
+type zeroAsOfQuoteReader struct{}
+
+func (zeroAsOfQuoteReader) ReferenceQuote(context.Context, string, time.Time) (risk.ReferenceQuote, error) {
+	return risk.ReferenceQuote{Price: 10, Source: risk.SourceBrokerPosition}, nil
+}
+
+// todayCalendar 是交易日历替身：只回答「今天交易」（用例只验「不可判」腿，
+// 该腿在查日历之前就返回，替身只为满足装配校验）。
+type todayCalendar struct{}
+
+func (todayCalendar) GetTradingDays(context.Context, time.Time, time.Time) ([]time.Time, error) {
+	now := time.Now().In(risk.MarketLocation())
+	return []time.Time{now}, nil
+}
+
+// TestExecution_FreshnessGateUndecidableIsNotPass：接上取数口但取不到 as-of 时，
+// HTTP 响应里的新鲜度门必须是 not_evaluated，且 evaluated 计数不含它 ——
+// 「不可判」不得被渲染成 pass，也不得被算成「判过」。
+func TestExecution_FreshnessGateUndecidableIsNotPass(t *testing.T) {
+	t.Parallel()
+
+	bounds, err := risk.ManualOrderBounds(risk.BuiltinPolicy())
+	require.NoError(t, err)
+	freshness := &risk.SessionFreshnessConfig{
+		MaxTradingAge: 30 * time.Minute,
+		MaxWallAge:    8 * time.Hour,
+		Calendar:      todayCalendar{},
+		Sessions:      risk.DefaultSessions(),
+		Location:      risk.MarketLocation(),
+	}
+	preset, err := risk.ManualOrderPresetWith(risk.GateFreshness)
+	require.NoError(t, err)
+	chain, err := risk.NewOrderChain(risk.OrderChainConfig{
+		Bounds:           bounds,
+		SessionFreshness: freshness,
+		Presets:          []risk.GatePreset{preset},
+	})
+	require.NoError(t, err)
+
+	trader := &countingTrader{}
+	h := NewExecutionHandler(trader, zerolog.Nop(), "",
+		WithExecutionRiskGate(newTestRiskGate(t)),
+		WithExecutionReferenceQuote(zeroAsOfQuoteReader{}),
+		WithExecutionOrderChain(chain))
+
+	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	var resp struct {
+		RiskChain struct {
+			Evaluated    int `json:"evaluated"`
+			NotEvaluated int `json:"not_evaluated"`
+			Gates        []struct {
+				Gate   string `json:"gate"`
+				Status string `json:"status"`
+				Reason string `json:"reason"`
+			} `json:"gates"`
+		} `json:"risk_chain"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+
+	var freshnessGate *struct {
+		Gate   string `json:"gate"`
+		Status string `json:"status"`
+		Reason string `json:"reason"`
+	}
+	for i := range resp.RiskChain.Gates {
+		if resp.RiskChain.Gates[i].Gate == string(risk.GateFreshness) {
+			freshnessGate = &resp.RiskChain.Gates[i]
+		}
+	}
+	require.NotNil(t, freshnessGate, "新鲜度门必须出现在逐门明细里（接上了就不许消失）")
+	assert.Equal(t, string(risk.GateStatusNotEvaluated), freshnessGate.Status,
+		"取不到 as-of 记 pass = 把「不知道」洗成「没问题」")
+	assert.Contains(t, freshnessGate.Reason, "持仓无时戳")
+	assert.Equal(t, 1, resp.RiskChain.Evaluated, "不可判的新鲜度不得被算进 evaluated")
+}
 
 // TestCountGateAssessments 钉死「未评估不得被算成已评估」。
 //
@@ -62,7 +143,7 @@ type stubOrderChain struct {
 	err      error
 }
 
-func (s stubOrderChain) Evaluate(risk.OrderChainRequest) (risk.OrderChainDecision, error) {
+func (s stubOrderChain) EvaluateContext(context.Context, risk.OrderChainRequest) (risk.OrderChainDecision, error) {
 	return s.decision, s.err
 }
 

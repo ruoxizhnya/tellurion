@@ -69,6 +69,12 @@ type ExecutionHandler struct {
 	// 而真实链不会产出词表外状态（它自己就守着），所以留一个可在测试里注入的缝。
 	orderChain OrderChainEvaluator
 
+	// quoteReader 是「带 as-of 的参考价」取数口（V-42.P4 输入新鲜度，E-V42-7）。
+	//
+	// nil = 未接线：新鲜度门在装配层就不会被声明成适用（见 main.go 的装配判据），
+	// 而不是在请求期悄悄跳过。接线后取数失败/零 as-of 一律交给门判 not_evaluated。
+	quoteReader risk.ReferenceQuoteReader
+
 	mu     sync.RWMutex
 	orders map[string]*trading.OrderResult
 	// orderQueue 维护 orders 的插入顺序（REV-23(2)）：封顶驱逐时按它
@@ -110,7 +116,9 @@ func WithExecutionRiskGate(gate risk.RiskEngine) ExecutionHandlerOption {
 // 抽成接口只为一件事：让「入口把未知闸门状态映射成 503」这条路径可以从 HTTP 入口
 // 验到（真实链不会产出词表外状态，它自己就守着）。
 type OrderChainEvaluator interface {
-	Evaluate(risk.OrderChainRequest) (risk.OrderChainDecision, error)
+	// EvaluateContext 是链的唯一执行入口：ctx 供需要外部取数的门（交易时钟新鲜度）
+	// 使用，取不到就判「不可判」，不因超时/取消记 pass。
+	EvaluateContext(context.Context, risk.OrderChainRequest) (risk.OrderChainDecision, error)
 }
 
 // WithExecutionOrderChain 注入 V-42.P4 闸门链（顺序单点在 `pkg/risk`）。
@@ -122,6 +130,14 @@ type OrderChainEvaluator interface {
 // nil = 未接线：行为与接线前一致，但启动日志必须点名（不静默）。
 func WithExecutionOrderChain(chain OrderChainEvaluator) ExecutionHandlerOption {
 	return func(h *ExecutionHandler) { h.orderChain = chain }
+}
+
+// WithExecutionReferenceQuote 注入带 as-of 的参考价取数口（V-42.P4 输入新鲜度）。
+//
+// 它只服务新鲜度门，不替换 `CheckOrder` 的 `PortfolioReader`：权重折算仍走
+// `ReferencePrice`，这里只补「这个价对应哪一刻」。
+func WithExecutionReferenceQuote(reader risk.ReferenceQuoteReader) ExecutionHandlerOption {
+	return func(h *ExecutionHandler) { h.quoteReader = reader }
 }
 
 // riskChainReport 是闸门链在本次订单上的结论：**总体结论 + 逐门明细**。
@@ -192,7 +208,24 @@ func (h *ExecutionHandler) evaluateOrderChain(ctx context.Context, req createOrd
 	chainReq.TargetWeight = weight
 	chainReq.Price = refPrice
 	chainReq.Equity = equity
-	decision, err := h.orderChain.Evaluate(chainReq)
+
+	// 决策时刻只在这里取一次（链内不读钟，ADR-044 D3）：它既是新鲜度的右端点，
+	// 也是「as-of 不得在未来」的上界。
+	decisionTime := time.Now()
+	chainReq.Freshness = risk.FreshnessObservation{DecisionTime: decisionTime}
+	if h.quoteReader != nil {
+		quote, quoteErr := h.quoteReader.ReferenceQuote(ctx, req.Symbol, decisionTime)
+		if quoteErr != nil {
+			// 取不到带 as-of 的价不是「新鲜」也不是「过期」：留零值交给门判不可判，
+			// 并把取数失败如实记进日志（响应里的 reason 只点名「取数口没有给出」）。
+			h.logger.Warn().Err(quoteErr).Str("symbol", req.Symbol).
+				Msg("reference quote with as-of unavailable — freshness gate will report not_evaluated, never pass")
+		} else {
+			chainReq.Quote = quote
+		}
+	}
+
+	decision, err := h.orderChain.EvaluateContext(ctx, chainReq)
 	if err != nil {
 		return nil, "", err
 	}

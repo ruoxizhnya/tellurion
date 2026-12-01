@@ -18,6 +18,7 @@ package risk
 //   - 裁剪类只收紧：每一步只会把权重/手数往下调（`TestPostprocessOrder` 逐门对拍）。
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -28,8 +29,17 @@ import (
 // 没有一条输入腿，它确实不需要任何一个配置），但 `Evaluate` 会拒绝执行「声明适用
 // 却没配置」的组合 —— 缺省不等于跳过。
 type OrderChainConfig struct {
-	Bounds                Bounds
-	Freshness             FreshnessConfig
+	Bounds Bounds
+	// Freshness 是**按墙钟**计龄的新鲜度阈值（旧实现，策略 run 路径在用）。
+	Freshness FreshnessConfig
+	// SessionFreshness 是**按交易时钟**计龄的新鲜度判据（E-V42-7，手工单路径）。
+	//
+	// 两套语义互斥：同时配置即装配错误 —— 同一份价不能既按墙钟、又按交易时钟判
+	// （同一份输入会得出两个「新鲜」定义）。装上它之后，新鲜度门的三种结局是
+	// pass（两条上界都满足）/ reject（真的陈旧或未来时戳）/ not_evaluated
+	// （缺 as-of、缺决策时刻、日历读不到/不认识当天/与行情源矛盾）——
+	// **不可判绝不记 pass**。
+	SessionFreshness      *SessionFreshnessConfig
 	Cooldown              CooldownConfig
 	Breaker               BreakerConfig
 	TurnoverDailyFraction float64
@@ -45,9 +55,11 @@ type OrderChainConfig struct {
 type OrderChain struct {
 	bounds    Bounds
 	freshness FreshnessConfig
-	cooldown  *CooldownState
-	breaker   *BreakerState
-	budget    *TurnoverBudget
+	// sessionFreshness 非 nil 时，新鲜度门改由交易时钟判据裁决（与 freshness 互斥）。
+	sessionFreshness *SessionFreshnessConfig
+	cooldown         *CooldownState
+	breaker          *BreakerState
+	budget           *TurnoverBudget
 
 	configured map[Gate]bool
 	presets    map[OrderSource]GatePreset
@@ -65,6 +77,17 @@ func NewOrderChain(cfg OrderChainConfig) (*OrderChain, error) {
 		}
 		chain.bounds = cfg.Bounds
 		chain.configured[GateBounds] = true
+	}
+	if cfg.Freshness.MaxAge != 0 && cfg.SessionFreshness != nil {
+		return nil, fmt.Errorf(
+			"risk: 新鲜度同时配了两套判据（墙钟 MaxAge 与交易时钟 SessionFreshness）—— 同一份价不能有两个「新鲜」定义，只许留一个")
+	}
+	if cfg.SessionFreshness != nil {
+		if err := cfg.SessionFreshness.Validate(); err != nil {
+			return nil, err
+		}
+		chain.sessionFreshness = cfg.SessionFreshness
+		chain.configured[GateFreshness] = true
 	}
 	if cfg.Freshness.MaxAge != 0 {
 		if err := cfg.Freshness.Validate(); err != nil {
@@ -162,6 +185,13 @@ type OrderChainRequest struct {
 	Equity       float64
 	ADT          float64
 	Freshness    FreshnessObservation
+	// Quote 是**带 as-of 的参考价**（价、时刻、来源出自同一次取数），
+	// 供交易时钟新鲜度判据消费（`OrderChainConfig.SessionFreshness`）。
+	//
+	// 为什么不复用 `Price` + `Freshness.MarketDataAsOf` 拼一份：那等于「A 源定价 +
+	// B 源配时戳」，会拼出一个从未存在过的事实（`SameSourceRule`）。调用方必须原样
+	// 传入取数口给的那个 `ReferenceQuote`；取数失败就传零值，由门判不可判。
+	Quote ReferenceQuote
 }
 
 // OrderChainDecision 是一次裁决结论。
@@ -259,7 +289,22 @@ func notEvaluatedCount(gates []GateAssessment) int {
 }
 
 // Evaluate 执行整条链（否决类在前，裁剪类在后，顺序来自 `GateOrderSteps()`）。
+//
+// 它是 `EvaluateContext` 的薄包装：没有 ctx 的调用方（既有测试 / 纯规则路径）行为
+// 不变；需要交易日历的门（交易时钟新鲜度）必须走 `EvaluateContext`，否则日历取数
+// 拿不到取消/超时。
 func (c *OrderChain) Evaluate(req OrderChainRequest) (OrderChainDecision, error) {
+	return c.EvaluateContext(context.Background(), req)
+}
+
+// EvaluateContext 执行整条链，并把 ctx 传给需要外部取数的门（当前只有交易时钟新鲜度）。
+//
+// ctx 只影响「取数」这一步，不改变判定口径：取不到就说「不可判」（not_evaluated），
+// 绝不因为超时/取消而记 pass。
+func (c *OrderChain) EvaluateContext(ctx context.Context, req OrderChainRequest) (OrderChainDecision, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if c == nil {
 		return OrderChainDecision{}, errors.New("risk: 闸门链未装配 —— 缺闸门不等于放行")
 	}
@@ -303,7 +348,7 @@ func (c *OrderChain) Evaluate(req OrderChainRequest) (OrderChainDecision, error)
 			})
 			continue
 		}
-		outcome, runErr := c.runGate(step.Gate, req, &state, &clipDone)
+		outcome, runErr := c.runGate(ctx, step.Gate, req, &state, &clipDone)
 		if runErr != nil {
 			return OrderChainDecision{}, runErr
 		}
@@ -374,9 +419,12 @@ type gateResult struct {
 }
 
 // runGate 执行一道门；error 表示装配/内部错误（调用方 503），不是业务拒绝。
-func (c *OrderChain) runGate(gate Gate, req OrderChainRequest, state *clipState, clipDone *bool) (gateResult, error) {
+func (c *OrderChain) runGate(ctx context.Context, gate Gate, req OrderChainRequest, state *clipState, clipDone *bool) (gateResult, error) {
 	switch gate {
 	case GateFreshness:
+		if c.sessionFreshness != nil {
+			return c.judgeSessionFreshness(ctx, req), nil
+		}
 		if err := c.freshness.Check(req.Freshness); err != nil {
 			return gateResult{status: GateStatusReject, reason: err.Error()}, nil
 		}
@@ -432,6 +480,56 @@ func (c *OrderChain) runGate(gate Gate, req OrderChainRequest, state *clipState,
 		return gateResult{}, fmt.Errorf("risk: 未知闸门 %q —— 认不出的门不得跳过得过", gate)
 	}
 	return gateResult{status: GateStatusPass}, nil
+}
+
+// judgeSessionFreshness 用交易时钟判据裁决新鲜度（E-V42-7）。
+//
+// 三种结局，缺一不可：
+//   - pass：两条上界（交易龄 / 墙钟龄）同时满足；
+//   - reject：真的陈旧（任一上界超限）或未来时戳（口径错位 / 前视泄漏）；
+//   - not_evaluated：不可判 —— 缺 as-of、缺决策时刻、日历读不到、日历不认识当天、
+//     日历与行情源矛盾。**不可判不是新鲜**，不得记 pass。
+func (c *OrderChain) judgeSessionFreshness(ctx context.Context, req OrderChainRequest) gateResult {
+	quote := req.Quote
+	if !quote.HasAsOf() {
+		return gateResult{status: GateStatusNotEvaluated, reason: freshnessUndecidableReason(quote)}
+	}
+	if err := c.sessionFreshness.Check(ctx, quote, req.Freshness.DecisionTime); err != nil {
+		switch {
+		case errors.Is(err, ErrFreshnessUndecidable):
+			return gateResult{
+				status: GateStatusNotEvaluated,
+				reason: freshnessUndecidableReason(quote) + "；判据：" + err.Error(),
+			}
+		case errors.Is(err, ErrCalendarUnavailable),
+			errors.Is(err, ErrCalendarDayUnknown),
+			errors.Is(err, ErrCalendarContradiction):
+			// 缺日历算不出交易龄：不可判（不是「过期」也不是「新鲜」）。
+			return gateResult{
+				status: GateStatusNotEvaluated,
+				reason: "新鲜度不可判（交易日历）：" + err.Error(),
+			}
+		default:
+			return gateResult{status: GateStatusReject, reason: err.Error()}
+		}
+	}
+	return gateResult{status: GateStatusPass}
+}
+
+// freshnessUndecidableReason 按来源点名「为什么算不出交易龄」。
+//
+// 生产今天落在这里：持仓价结构上无时戳（`broker_position`）。把它说成「新鲜」是
+// 把「不知道」洗成「没问题」；说成「过期」也不对（那是另一个硬事实，会误导处置）。
+func freshnessUndecidableReason(quote ReferenceQuote) string {
+	switch {
+	case quote.Source == SourceBrokerPosition:
+		return "新鲜度不可判：参考价来自持仓行（broker_position），持仓无时戳（PositionInfo 没有时间字段）—— 不可判不等于新鲜（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES）"
+	case quote.Source == "":
+		return "新鲜度不可判：参考价取数口没有给出带 as-of 的报价（取数失败或该源无时戳）—— 不可判不等于新鲜（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES）"
+	default:
+		return fmt.Sprintf(
+			"新鲜度不可判：参考价来源 %q 未带 as-of —— 缺时戳不等于新鲜（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES）", quote.Source)
+	}
 }
 
 // splitClipFailure 把裁剪门的失败折成「业务拒绝」，装配/内部错误原样上抛。

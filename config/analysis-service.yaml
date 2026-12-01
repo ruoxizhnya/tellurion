@@ -333,6 +333,28 @@ kernel_routing:
 copilot:
   working_dir: ""
 
+# 输入新鲜度（V-42.P4 / E-V42-7）：手工单订单链的否决类第一道门。
+#
+# **默认不启用**：两项都注释掉 ⇒ 装配层不把该门声明成适用，响应里如实报
+# not_evaluated 并写「阈值未配置」（未配置不等于新鲜，不给代码默认值）。
+#
+# 只配一半（只留一项）⇒ 服务**拒绝启动**：交易龄与墙钟龄是两条互补的上界，
+# 只判一条会放过「节前收盘价在节后开市那一刻」（交易龄恰为 0）。
+#
+# 推荐值（按策略频率，运维按实际制度选定后取消注释）：
+#   - 日线策略：max_trading_age: 4h + max_wall_age: 72h
+#     （72h 容得下常规周末 66.5h，容不下「周末 + 额外休市日」与国庆/春节长假）
+#   - 单日策略 / 盘中决策：max_trading_age: 30m + max_wall_age: 8h
+#
+# 装配齐备条件：这两项 + 交易日历取数口（data adapter 的 GetTradingDays）
+# + 带 as-of 的参考价取数口（wiring.LivePortfolioReader.ReferenceQuote）。
+# 持仓行的现价结构上无时戳（broker_position），那种情况下门如实记 not_evaluated，
+# 不拿「当前时刻」补一个时戳。
+# risk:
+#   freshness:
+#     max_trading_age: 4h
+#     max_wall_age: 72h
+
 # A-share trading rules
 #
 # AUD-37：这一整块由**回测引擎**读取 —— pkg/backtest 的 NewEngine 现在读

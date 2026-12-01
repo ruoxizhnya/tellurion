@@ -238,6 +238,8 @@ func main() {
 		AuthSvc:         authSvc,
 		RiskManager:     riskManager,
 		RiskGate:        ak.Wiring.RiskGate,
+		QuoteReader:     ak.Wiring.PortfolioReader,
+		TradingCalendar: ak.Wiring.Adapter,
 		ExecutionTrader: executionTrader,
 		EmergencyToken:  v.GetString("trading.emergency_token"),
 		Metrics:         m,
@@ -567,14 +569,37 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 			deps.Logger.Fatal().Err(boundsErr).Msg("manual-order bounds assembly failed")
 		}
 		chainCfg := risk.OrderChainConfig{Bounds: manualBounds}
+		var applicable []risk.Gate
 		breakerWired := false
 		if deps.Store != nil {
 			// 接管态是持久化真相：熔断门只裁决它（阈值触发归上游 Observe，生产暂无
 			// 权益观测生产者）。读不到状态 ⇒ CheckOpen 拒绝，不当成「未接管」。
 			chainCfg.Breaker = risk.BreakerConfig{TakeoverOnly: true}
-			chainCfg.Presets = []risk.GatePreset{risk.ManualOrderPresetWithBreakerTakeover()}
+			applicable = append(applicable, risk.GateBreaker)
 			breakerWired = true
 		}
+		// 新鲜度：阈值 + 日历 + 带 as-of 的取数口三者齐了才声明适用。
+		// 判不了的唯一诚实结局是 not_evaluated（由门自己给出原因），不是 pass。
+		freshnessCfg, freshnessWired := assembleSessionFreshness(deps, deps.Logger)
+		if freshnessWired {
+			chainCfg.SessionFreshness = freshnessCfg
+			applicable = append(applicable, risk.GateFreshness)
+		}
+		manualPreset, presetErr := risk.ManualOrderPresetWith(applicable...)
+		if presetErr != nil {
+			deps.Logger.Fatal().Err(presetErr).Msg("manual-order gate preset assembly failed")
+		}
+		if !freshnessWired && deps.QuoteReader != nil {
+			// 取数口已接、但制度参数没配：不适用原因必须点明缺的是阈值。
+			// 沿用默认的「没有行情时戳取数口」会让人以为补一条数据面就能开始判。
+			manualPreset, presetErr = manualPreset.WithNotEvaluatedReason(risk.GateFreshness,
+				"新鲜度阈值未配置（risk.freshness.max_trading_age / risk.freshness.max_wall_age）—— "+
+					"未配置不等于新鲜，本门未评估（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES）")
+			if presetErr != nil {
+				deps.Logger.Fatal().Err(presetErr).Msg("manual-order freshness preset reason failed")
+			}
+		}
+		chainCfg.Presets = []risk.GatePreset{manualPreset}
 		chain, chainErr := risk.NewOrderChain(chainCfg)
 		if chainErr != nil {
 			deps.Logger.Fatal().Err(chainErr).Msg("order gate chain assembly failed")
@@ -598,10 +623,6 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 		}
 		orderChain = chain
 
-		manualPreset := risk.ManualOrderPreset()
-		if breakerWired {
-			manualPreset = risk.ManualOrderPresetWithBreakerTakeover()
-		}
 		deps.Logger.Info().
 			Str("gate_order_version", risk.GateOrderVersion).
 			Str("gate_order_hash", risk.GateOrderHash()).
@@ -610,6 +631,7 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 			Float64("max_position_weight", manualBounds.MaxPositionWeight).
 			Float64("max_leverage", manualBounds.MaxLeverage).
 			Bool("breaker_takeover_wired", breakerWired).
+			Bool("freshness_wired", freshnessWired).
 			Int("gates_evaluated", len(manualPreset.Applicable)).
 			Int("gates_not_evaluated", len(manualPreset.NotEvaluated)).
 			Str("pending_prerequisite", "CORE-V2-W5-V42-MANUAL-ORDER-SOURCES").
@@ -617,6 +639,7 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 	}
 	NewExecutionHandler(deps.ExecutionTrader, deps.Logger, deps.EmergencyToken,
 		WithExecutionAuth(deps.AuthSvc), WithExecutionRiskGate(deps.RiskGate),
+		WithExecutionReferenceQuote(deps.QuoteReader),
 		WithExecutionOrderChain(orderChain)).RegisterRoutes(router)
 
 	// P2-4 (ODR-028): investor suitability (compliance) endpoints.
@@ -676,6 +699,59 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 	// 路由照常注册、返回 pending:null（UI 显示「—」）。
 	NewReviewPendingHandler(reviewPendingSources(aiServiceURL(deps.Viper), deps.Logger), deps.Logger).
 		RegisterRoutes(router)
+}
+
+// assembleSessionFreshness 按配置装配交易时钟新鲜度（V-42.P4 / E-V42-7）。
+//
+// 三条硬规矩：
+//   - **阈值没有默认值**：两个都读不到 ⇒ 不声明适用，如实报 not_evaluated（原因由
+//     装配处改写为「阈值未配置」），不拿一个「看起来安全」的默认值凑一道 pass；
+//   - **只配一半 ⇒ 拒绝启动**：配一半比不配更危险 —— 会让人以为这道门在判；
+//   - **取数口/日历缺一段 ⇒ 不声明适用**：缺日历只能按自然日计龄，那是另一套口径。
+func assembleSessionFreshness(deps *ServerDeps, logger zerolog.Logger) (*risk.SessionFreshnessConfig, bool) {
+	if deps.Viper == nil {
+		return nil, false
+	}
+	maxTradingAge := deps.Viper.GetDuration("risk.freshness.max_trading_age")
+	maxWallAge := deps.Viper.GetDuration("risk.freshness.max_wall_age")
+	if maxTradingAge == 0 && maxWallAge == 0 {
+		logger.Info().
+			Str("freshness_status", "not_configured").
+			Msg("freshness gate not declared applicable: risk.freshness.max_trading_age / max_wall_age 均未配置（未配置不等于新鲜）")
+		return nil, false
+	}
+	if maxTradingAge <= 0 || maxWallAge <= 0 {
+		logger.Fatal().
+			Dur("max_trading_age", maxTradingAge).
+			Dur("max_wall_age", maxWallAge).
+			Msg("risk.freshness 只配了一半 —— 交易龄与墙钟龄两条上界必须同时给出（只判一条会放过「节前价在节后开市」这类输入）")
+	}
+	if deps.QuoteReader == nil {
+		logger.Warn().Str("freshness_status", "quote_reader_unwired").
+			Msg("freshness gate not declared applicable: 阈值已配但带 as-of 的参考价取数口未接线")
+		return nil, false
+	}
+	if deps.TradingCalendar == nil {
+		logger.Warn().Str("freshness_status", "calendar_unwired").
+			Msg("freshness gate not declared applicable: 阈值已配但交易日历取数口未接线（缺日历只能按自然日计龄，那是另一套口径）")
+		return nil, false
+	}
+	cfg := &risk.SessionFreshnessConfig{
+		MaxTradingAge: maxTradingAge,
+		MaxWallAge:    maxWallAge,
+		Calendar:      deps.TradingCalendar,
+		Sessions:      risk.DefaultSessions(),
+		Location:      risk.MarketLocation(),
+	}
+	if err := cfg.Validate(); err != nil {
+		logger.Fatal().Err(err).Msg("risk.freshness 配置非法")
+	}
+	logger.Info().
+		Str("freshness_status", "wired").
+		Dur("max_trading_age", maxTradingAge).
+		Dur("max_wall_age", maxWallAge).
+		Msg("freshness gate wired (trading clock + wall clock; either bound exceeded ⇒ reject; unreadable as-of/calendar ⇒ not_evaluated)")
+	return cfg, true
 }
 
 // loadDefaultSuitabilityProfile reads the suitability profile from

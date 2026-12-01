@@ -76,6 +76,15 @@ type ServerDeps struct {
 	// nil = 未装配 —— 该端点 fail-closed 返回 503，不做无闸门报送。
 	RiskGate risk.RiskEngine
 
+	// QuoteReader — 带 as-of 的参考价取数口（V-42.P4 输入新鲜度，E-V42-7）。
+	// nil = 未接线：装配层不把新鲜度门声明成适用（并在启动日志点名缺哪一段），
+	// 而不是让请求期悄悄跳过。
+	QuoteReader risk.ReferenceQuoteReader
+
+	// TradingCalendar — 交易日历取数口（交易时钟新鲜度用它把墙钟折成交易龄）。
+	// nil = 未接线：新鲜度门同样不声明适用（缺日历只能按自然日计龄，那是另一套口径）。
+	TradingCalendar risk.TradingCalendar
+
 	// ExecutionTrader — broker HTTP 通道（P1-15, /api/execution/*）。
 	ExecutionTrader trading.LiveTrader
 

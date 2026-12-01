@@ -102,12 +102,14 @@ func (q ReferenceQuote) Validate(decision time.Time) error {
 		return fmt.Errorf("risk: 参考价 %v 非法（来源 %q）—— 非正/非有限的值不是价格，无法判新鲜度", q.Price, q.Source)
 	}
 	if !q.Source.Known() {
-		return fmt.Errorf("risk: 参考价来源 %q 未登记 —— 不认识的源不能自称给出了时戳，按不可判拒绝", q.Source)
+		// 不认识的源不能自称给出了时戳：这是「不可判」，由新鲜度门记 not_evaluated。
+		return fmt.Errorf("risk: 参考价来源 %q 未登记 —— 不认识的源不能自称给出了时戳，按不可判拒绝（%w）",
+			q.Source, ErrFreshnessUndecidable)
 	}
 	if q.AsOf.IsZero() {
 		return fmt.Errorf(
-			"risk: 参考价（来源 %q，价 %v）没有 as-of —— 缺时戳不等于新鲜，按不可判拒绝（V-42.P4 输入新鲜度；不把「不知道」洗成「当前」）",
-			q.Source, q.Price)
+			"risk: 参考价（来源 %q，价 %v）没有 as-of —— 缺时戳不等于新鲜，按不可判拒绝（V-42.P4 输入新鲜度；不把「不知道」洗成「当前」；%w）",
+			q.Source, q.Price, ErrFreshnessUndecidable)
 	}
 	if !decision.IsZero() && q.AsOf.After(decision) {
 		return fmt.Errorf(

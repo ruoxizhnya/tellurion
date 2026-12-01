@@ -75,7 +75,11 @@ type AnalysisWiring struct {
 	RiskPolicy risk.Policy
 	// RiskGate 是订单报送前的同步裁决闸门（P1a④）：手工下单与
 	// ExecEngine.Submit 共用。nil = 未装配（消费点必须 fail-closed 拒绝）。
-	RiskGate        *risk.StandardRiskEngine
+	RiskGate *risk.StandardRiskEngine
+	// PortfolioReader 是 RiskGate 与闸门链**共用的那一个**账户/参考价读取器
+	// （V-42.P4 新鲜度取数口）：两个消费点各建一个会让「同一个价」出现两份
+	// 取数结果（ADR-048 D1 的同源纪律）。
+	PortfolioReader *wiring.LivePortfolioReader
 	ExecutionTrader trading.LiveTrader
 	// ExecutionPort 是引擎实际使用的出站执行端口：由 ExecutionTrader
 	// （broker HTTP 通道）经装配层适配，walk-forward 窗口工厂用它保证
@@ -211,6 +215,10 @@ func assembleKernel(v *viper.Viper, store *storage.PostgresStore, logger zerolog
 	// （SVC-CORE-BROKER-RETIRE：只剩这一条通道）。
 	execPort := wiring.NewLiveTraderPort(execMod.Trader)
 
+	// 账户/参考价读取器只建一个：RiskGate 的 CheckOrder 与闸门链的新鲜度取数口
+	// 共用同一份事实源（单一口径，见 AnalysisWiring.PortfolioReader 注释）。
+	portfolioReader := wiring.NewLivePortfolioReader(execMod.Trader, dataMod.Provider)
+
 	// P1a④（ODR-075 D1）：同步裁决闸门。手工下单与 ExecEngine.Submit 两个
 	// 消费点共用这一个实例（同一份限额、同一个持仓读取依赖）。
 	//
@@ -218,7 +226,7 @@ func assembleKernel(v *viper.Viper, store *storage.PostgresStore, logger zerolog
 	// 不提供服务，而不是让订单在无闸门状态下发出去。
 	riskGate, gateErr := risk.NewStandardRiskEngine(
 		riskMod.Policy,
-		wiring.NewLivePortfolioReader(execMod.Trader, dataMod.Provider),
+		portfolioReader,
 		nil, // 停牌事实源：core 今天没有该数据面（见 wiring/risk_gate.go 头部）
 	)
 	if gateErr != nil {
@@ -240,6 +248,7 @@ func assembleKernel(v *viper.Viper, store *storage.PostgresStore, logger zerolog
 		RiskManager:     riskMod.RiskManager,
 		RiskPolicy:      riskMod.Policy,
 		RiskGate:        riskGate,
+		PortfolioReader: portfolioReader,
 		ExecutionTrader: execMod.Trader,
 		ExecutionPort:   execPort,
 	}

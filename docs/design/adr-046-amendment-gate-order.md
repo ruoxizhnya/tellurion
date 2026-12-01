@@ -224,9 +224,46 @@
 2. 只把 `MaxPositionWeight` 的数字换掉而不写这三项 = **把「不知道」藏进数字里**，判据必须红；
 3. 兜底不是判定：`fallback:on_unknown` 与 `routing:regime` 必须在台账里可区分，运维据此知道「这一单走的是兜底」。
 
+### 12.2 手工单接入输入新鲜度（2026-12-01 接线，E-V42-7）
+
+**这道门要判什么**：这份参考价是**多少个交易小时之前**的（交易时钟），不是「墙钟差多少」。判据在 `pkg/risk/freshness_session.go`（`SessionFreshnessConfig`），两条上界同时满足才算新鲜：`MaxTradingAge` 拦「盘中拿了上午的价」，`MaxWallAge` 拦「跨休市拿了节前的价」。
+
+**三种结局（互不伪装）**：
+
+| 事实 | 门的结论 | reason 写什么 |
+|---|---|---|
+| 两条上界都满足 | `pass` | 空（真判过） |
+| 交易龄或墙钟龄超限 | `reject` | 哪条腿超限 + 实际时长 vs 上界 |
+| as-of 晚于决策时刻 | `reject` | 未来时戳 = 口径错位（前视泄漏），不是「更新鲜」 |
+| 持仓价无时戳（`broker_position`） | **`not_evaluated`** | 「持仓无时戳（PositionInfo 没有时间字段）」+「不可判不等于新鲜」 |
+| 取数口没给出带 as-of 的报价 | **`not_evaluated`** | 「取数口没有给出带 as-of 的报价」 |
+| 日历读不到 / 不认识当天 / 与行情源矛盾 | **`not_evaluated`** | 「新鲜度不可判（交易日历）」+ 具体哨兵 |
+
+**阈值来源与「不给默认值」**：配置键 `risk.freshness.max_trading_age` / `risk.freshness.max_wall_age`（`config/analysis-service.yaml` 只留注释与推荐值，不写代码默认值）。两个都读不到 ⇒ **不把该门声明成适用**，并在不适用原因里点名「阈值未配置」；只配一半 ⇒ **拒绝启动**（配一半比不配更危险：会让人以为这道门在判）。
+
+**装配口径**：
+
+- 适用 = 阈值 + 交易日历取数口 + 带 as-of 的参考价取数口三者齐备；缺任一段 ⇒ 不适用（原因改写为实际缺的那一段，禁止沿用「没有行情时戳取数口」——取数口已经接了，那句话现在是假话）。
+- 请求里传的是**取数口原样返回的 `ReferenceQuote`**（价/时刻/来源同源），不是「`Price` + 另取时戳」——后者会拼出一个从未存在过的事实（`SameSourceRule`）。
+- handler 在请求期取一次决策时刻（`time.Now()`，链内不读钟），取数失败只记日志、把零值交给门判「不可判」；链的执行入口是 `EvaluateContext(ctx, req)`（日历取数需要 ctx/超时）。
+- **顺序与计数都没变**：不新增门、`gate-order-v1` 与 hash 不变；真实栈仍是 `evaluated=1`（硬边界）、`not_evaluated=5`（新鲜度未配阈值 + 熔断只查到一半 + 冷静期/换手/流动性不适用）。接线证据是 freshness 那一行的 reason。
+
+**判据（改坏必须红）**：
+
+| 判据 | 用例 | 破坏方式 |
+|---|---|---|
+| 缺 as-of 不得记 pass | `pkg/risk/TestManualOrderFreshnessGate/持仓价无时戳`、`/取数口没给出` | 把 not_evaluated 改成 pass ⇒ 红（含 HTTP 层 `cmd/analysis/TestExecution_FreshnessGateUndecidableIsNotPass`） |
+| 陈旧不得记 pass | 同上 `/交易龄超限`、`/墙钟超限` | 忽略 `Check` 错误 ⇒ 红 |
+| 未来时戳不得记 pass | 同上 `/未来时戳` | 把「未来」折成新鲜 ⇒ 红 |
+| 日历读不到不得记「过期/新鲜」 | 同上 `/日历读不到` | 把日历错误当拒绝或通过 ⇒ 红 |
+| 声明适用却没配阈值 | `TestManualOrderFreshnessApplicableWithoutThresholdsIsAssemblyError` | 去掉装配校验 ⇒ 红 |
+| 两套语义不得并存 | `TestSessionFreshnessConfigIsExclusive` | 允许墙钟与交易时钟同时配置 ⇒ 红 |
+| 事实自醒（真栈） | `e2e/v2/TestManualOrderChainAdjudicated_AssertionIsLive` + `_RealStack` | freshness 行退回「取数口没接」、记成 pass、明细缺行 ⇒ 各自红 |
+
 ## 13. 修订记录
 - 2026-12-01 初版：两类闸门、单点、顺序版本化、适用集第三态、P0 前置单。
 - 2026-12-01 补：总体结论（`adjudicated/rejected/not_adjudicated`）必须与逐门明细并列 —— 六道空着不等于通过；P0 单措辞改为「唯一生产订单入口目前零风控」，重开条件以实盘/仿真通道开启前的硬门禁为首；新增 §6「`CheckOrder` 拦得住/拦不住」。
 - 2026-12-01 订正（独立复核 Q2/Q3-1/Q5）：① 撤掉「门序已进 run provenance」的断言 —— 14 列冻结 + 零生产写入点，改为类型/守卫层 + 台账 `CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE`；② 换手「未开账 ⇒ 拒绝」补 `TestTurnoverBudgetMustBeOpened`（不预开账直接走 `Admit`），e2e helper 不再遮住该依赖；③ 逐门计数改为穷举三态，空/未知状态报错而不是计入已评估。
 - 2026-12-01 接线：手工单硬边界门（V-33）由「不适用」转为真判 —— `verdict` 从 `not_adjudicated` 变为 `adjudicated`、`evaluated=1`。依据：输入腿已在场（权重上限/版本来自 `CheckOrder` 同一份 Policy，目标权重由同一 `PortfolioReader` 折出）。同时把 `Bounds.Validate` 按门拆成 `ValidateWeightLeverage`/`ValidateParticipation`（参与率只在流动性门适用时要求），杠杆 1 定为结构性事实并配守卫，P0 单收窄为「剩余五道」。详见 §10。
 - 2026-12-01 记账面：换手预算的日度记账面落 `pkg/turnover` + Migration 079（日账 + 只增成交明细），回答交易日历来源、记账粒度、重启恢复与读不到账的处置（见 §11）。**只交源/存储/读面/判据，不接线**：换手门仍未被 `Reset`/`Consume`，接线另立 `CORE-V2-W5-V42-TURNOVER-WIRING`。
+- 2026-12-01 新鲜度接线：手工单接入输入新鲜度（`SessionFreshnessConfig` + `ReferenceQuoteReader`），三态为 pass / reject / not_evaluated，阈值来自配置且无默认值；未配阈值 ⇒ 不声明适用，原因点名「阈值未配置」（见 §12.2）。计数不变：`evaluated=1`、`not_evaluated=5`。

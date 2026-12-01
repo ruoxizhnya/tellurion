@@ -363,6 +363,38 @@ func (p GatePreset) Validate() error {
 	return nil
 }
 
+// WithNotEvaluatedReason 改写某道**不适用**门的原因，返回副本（原集不动）。
+//
+// 用途只有一种：装配层知道得比默认原因更具体。例：新鲜度的取数口已接线、但阈值
+// 制度参数没配 —— 默认原因「没有行情时戳取数口」就已经不准确了，不适用原因必须
+// 换成「阈值未配置」，否则读者会把「制度参数没配」误读成「取数口没接」，进而
+// 以为补一条数据面就能让这道门开始判。
+//
+// 它**不能**把不适用的门改成适用：gate 已在 Applicable 里、或 reason 为空，都报错。
+func (p GatePreset) WithNotEvaluatedReason(gate Gate, reason string) (GatePreset, error) {
+	if strings.TrimSpace(reason) == "" {
+		return GatePreset{}, fmt.Errorf("risk: 适用闸门集 %s 想给 %s 改写不适用原因，但原因是空的 —— 缺省不得等于跳过", p.Source, gate)
+	}
+	if p.Applies(gate) {
+		return GatePreset{}, fmt.Errorf(
+			"risk: 适用闸门集 %s 已声明 %s 适用，不能再写不适用原因 —— 要改口径请先把它从 Applicable 摘掉", p.Source, gate)
+	}
+	if _, ok := p.NotEvaluated[gate]; !ok {
+		return GatePreset{}, fmt.Errorf("risk: 适用闸门集 %s 的不适用集合里没有 %s —— 认不出的门不得随手加原因", p.Source, gate)
+	}
+	out := GatePreset{Source: p.Source}
+	out.Applicable = append([]GateStep(nil), p.Applicable...)
+	out.NotEvaluated = make(map[Gate]string, len(p.NotEvaluated))
+	for k, v := range p.NotEvaluated {
+		out.NotEvaluated[k] = v
+	}
+	out.NotEvaluated[gate] = reason
+	if err := out.Validate(); err != nil {
+		return GatePreset{}, err
+	}
+	return out, nil
+}
+
 // Applies 报告某道门在本来源下是否适用。
 func (p GatePreset) Applies(gate Gate) bool {
 	for _, step := range p.Applicable {

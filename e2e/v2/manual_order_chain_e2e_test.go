@@ -4,8 +4,11 @@ package v2
 //
 // 2026-12-01 起的事实：硬边界门（V-33）真判（`verdict=adjudicated`、`evaluated=1`）；
 // 熔断门（V-36）已适用但**只裁决接管态** —— 接管态 clear 仍记 `not_evaluated`
-// （阈值触发因无权益观测生产者为不可判），active/不可读才 reject。其余四道
-// （新鲜度/冷静期/换手/流动性）缺生产者或取数口，逐门 `not_evaluated`。
+// （阈值触发因无权益观测生产者为不可判），active/不可读才 reject。新鲜度门
+// （V-42.P4 / E-V42-7）的取数口已接线，但阈值是制度参数（不写代码默认值）：
+// 没配 ⇒ 不适用并在 reason 点名「阈值未配置」；配了而持仓价无时戳 ⇒ `not_evaluated`
+// 并点名「不可判」。其余三道（冷静期/换手/流动性）缺生产者或取数口，逐门
+// `not_evaluated`。
 //
 // 这条用例的作用**不是**证明系统正确，而是钉住「今天到底几道门在判、判到什么程度」：
 //   - 有人再接通一道门（或摘掉熔断接线、或把接管态 clear 记成 pass）⇒ 本条立刻红，
@@ -99,6 +102,26 @@ func checkManualOrderChainAdjudicatedByBounds(resp orderChainProbe) error {
 			"熔断门的 reason 没有同时写清「查过的部分（接管态）」与「没查的部分（阈值触发）」：%q\n"+
 				"两句都缺一不可 —— 只写一半会让读者以为整道门都判过了。", breaker.Reason)
 	}
+	// 新鲜度门（V-42.P4 / E-V42-7）：取数口已接线，但阈值是制度参数（不写代码默认值）。
+	// 没配 ⇒ 不声明适用，reason 必须点明「阈值未配置」；配了但持仓价无时戳 ⇒ 记
+	// not_evaluated 并点名「不可判」。两种都不许落回「没有行情时戳取数口」那句老话
+	// （取数口已经接了，那句话现在是假话）。
+	freshness := findGate(resp.RiskChain.Gates, "freshness")
+	if freshness == nil {
+		return errors.New("逐门明细里没有 freshness 行 —— 新鲜度门被整道摘掉了（摘门不得静默）")
+	}
+	if freshness.Status != "not_evaluated" {
+		return fmt.Errorf(
+			"新鲜度门的状态变了：%q。生产今天的两种真实形态都是 not_evaluated（阈值未配置 / 持仓价无时戳）；"+
+				"若真判了 pass/reject，evaluated/verdict 会先变红 —— 请同步 P0 单与 ADR，不要放宽断言。reason=%s",
+			freshness.Status, freshness.Reason)
+	}
+	if !strings.Contains(freshness.Reason, "阈值未配置") && !strings.Contains(freshness.Reason, "不可判") {
+		return fmt.Errorf(
+			"新鲜度门的不适用原因没有点名真实原因：%q\n"+
+				"取数口已接线，「没有行情时戳取数口」已经不再成立；必须写清是「阈值未配置」还是「不可判（缺 as-of/日历）」。",
+			freshness.Reason)
+	}
 	return nil
 }
 
@@ -121,6 +144,8 @@ func TestManualOrderChainAdjudicated_AssertionIsLive(t *testing.T) {
 		Gates: []gateProbe{
 			{Gate: "breaker", Status: "not_evaluated",
 				Reason: "接管态已核查为 clear（持久化真相 quant.risk_breaker_state）；阈值触发因无权益观测生产者为不可判"},
+			{Gate: "freshness", Status: "not_evaluated",
+				Reason: "新鲜度阈值未配置（risk.freshness.max_trading_age / risk.freshness.max_wall_age）—— 未配置不等于新鲜，本门未评估"},
 			{Gate: "bounds", Status: "pass"},
 		},
 	}}
@@ -168,6 +193,21 @@ func TestManualOrderChainAdjudicated_AssertionIsLive(t *testing.T) {
 			c.Gates[0] = gateProbe{Gate: "breaker", Status: "not_evaluated", Reason: "接管态已核查为 clear"}
 		})
 		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(half))
+	})
+
+	t.Run("新鲜度门退回「取数口没接」⇒ 必须红（取数口已接，那句老话现在是假话）", func(t *testing.T) {
+		back := mutate(func(c *riskChainProbe) {
+			c.Gates[1] = gateProbe{Gate: "freshness", Status: "not_evaluated",
+				Reason: "手工单没有预测输入，也没有行情时戳取数口（P0 单）"}
+		})
+		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(back))
+	})
+
+	t.Run("新鲜度门记成 pass ⇒ 必须红（不可判冒充判过）", func(t *testing.T) {
+		lie := mutate(func(c *riskChainProbe) {
+			c.Gates[1] = gateProbe{Gate: "freshness", Status: "pass", Reason: ""}
+		})
+		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(lie))
 	})
 
 	t.Run("逐门明细里没有 breaker 行 ⇒ 必须红（摘门不得静默）", func(t *testing.T) {
