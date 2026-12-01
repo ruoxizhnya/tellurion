@@ -1002,10 +1002,25 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **① 目标**：新开仓与持仓复核用**同一个** regime 来源定止损宽度。
 - **② 上下文（实测，修前）**：新开仓用市场 regime 的 ATR 倍数；持仓复核 `CheckStopLoss` 却用 `inferTrend`/`inferVolatility` 按**持仓浮盈亏与 ATR 占比**自造 regime —— 亏 → 判 bear → 放宽止损 → 亏更多，是自我强化回路；且有第二份重复实现 `CheckStopLossWithRegime` 与导出函数 `InferRegimeFromMarket`（engine 的 `checkStopLossesWithATR` 也走它）。
 - **③ 做法**：`StopLossChecker.CheckStopLoss` / `RiskManager.CheckStopLoss` / `domain.RiskManager` / `RiskEngine`（含编译期守卫）/ engine 的 `checkStopLosses`、`checkStopLossesWithATR`、`processStopLosses` 全部改为透传 `regime *cdom.MarketRegime`；`nil` ⇒ `InvalidInput("market regime is required for stop loss width (no P&L-derived fallback)")`。HTTP `POST /api/risk/check_stoploss` 的 `regime` 加 required 绑定（缺字段 400，不被映射成 500）。`InferRegimeFromMarket`、`inferTrend`、`inferVolatility`、`CheckStopLossWithRegime` **全部删除**（死代码不留注释）。
-- **④ 同标准复核（「按盈亏调风控参数」）**：`CheckStopLoss` 内已无任何由持仓盈亏派生 regime/倍数/阈值的写法。残留两处**数据缺失兜底**不属于此类：ATR 缺失时用 `AvgCost × 2%`（持仓复核）与 `currentPrice × 2%`（`RiskManager` 粗估），均为价格/成本口径的常量近似并打 Warn —— 与浮盈亏方向无关，也未参与 regime 判定；作为已知口径差异登记于此（engine 主路径用真实 ATR）。
-- **⑤ 验收判据**：`TestBoundary_StopLossChecker_CheckStopLoss_RequiresRegime`（nil regime 必拒）；`TestBoundary_StopLossChecker_CheckStopLoss_UsesMarketRegime`（同一持仓/价格/ATR，仅换市场 regime ⇒ 止损价随倍数变化，证明唯一来源）；`go test ./pkg/risk ./pkg/backtest ./pkg/trading ./cmd/analysis -count=1` 绿。
-- **⑥ 下游影响（实测）**：`pkg/backtest/scale_invariance_probe_test.go` 的确定性实测变了 —— 基线成交 249→209 笔，「统一缩放」腿差 0.29→3.79pp（旧实现的浮盈亏反推 regime 等于给价格分岔加了一层反馈、抵消了部分差异），**真正的尺度不变腿仍 0.09→0.08pp（成交逐笔一致）**。故该文件上界按实测上调（3.0→4.5）、断言 3 由「每票 ≫ 统一」的方向断言改为「每票腿必须显著偏离基线（>1pp）」，原因写在文件头 2026-12-01 一节；「重复下单」回归护栏（`TestBacktestCapitalLadderConverges`、断言 4）未放宽。
+- **④ 同标准复核（「按盈亏调风控参数」）**：`CheckStopLoss` 内已无任何由持仓盈亏派生 regime/倍数/阈值的写法。残留两处**数据缺失兜底**不属于此类：ATR 缺失时用 `AvgCost × 2%`（持仓复核）与 `currentPrice × 2%`（`RiskManager` 粗估），均为价格/成本口径的常量近似并打 Warn —— 与浮盈亏方向无关，也未参与 regime 判定。
+- **⑤ 验收判据**：`TestBoundary_StopLossChecker_CheckStopLoss_RequiresRegime`（nil regime 必拒）；`TestBoundary_StopLossChecker_CheckStopLoss_UsesMarketRegime`（同一持仓/价格/ATR，仅换市场 regime ⇒ 止损价随倍数变化，证明唯一来源）；`TestRiskManager_CheckStopLossWithATR_UsesCallerATR`（真实 ATR 与「现价 × 2%」粗估给出不同结论，证明 ATR 通道没被丢掉）；`TestStopLossUsesCallerATR`（源码守卫：engine 主路径必须调 `CheckStopLossWithATR`，不得退回粗估入口）；`go test ./pkg/risk ./pkg/backtest ./pkg/trading ./cmd/analysis -count=1` 绿。
+- **⑥ 分解证据（2026-12-01，确定性，无随机/网络/库）**：初版施工把 `checkStopLossesWithATR` 顺手改成调 `rm.CheckStopLoss`，**把引擎已算好的真实 ATR 丢了**（退回「现价 × 2%」粗估），导致 `scale_invariance_probe_test.go` 的「统一缩放」腿差从 0.29pp 涨到 3.79pp。用三档对照拆开（同一合成数据，旧/新两版代码各跑一遍）：
+  - 三档：`探针原配置`（Bull1.5/Sideways2.0/Bear3.0，regime 敏感）、`全部乘数=2.0`（regime 源不敏感 ⇒ **控制组**）、`乘数=10000`（止损关闭，只剩止盈）。
+  - 控制组（全 2.0）旧 `0.3064% / 1.3490% / −2.2146%`，新（丢 ATR 时）`0.8011% / 6.2512% / −1.5309%` ⇒ **同一 regime 下仍不同，证明差异不在 regime 源，而在 ATR 通道**；修好 ATR 通道后新旧控制组逐位一致。
+  - 止损关闭档新旧完全一致（`3.1948 / 24.1536 / 20.1112`）⇒ 整手/绝对金额通道的 13~21pp 是**既有**的尺度敏感性，与本次改动无关。
+  - 修好后探针原配置：基线 `0.3704%`、统一 `−1.1140%`（差 **1.48pp**）、每票 `−4.5750%`（差 **4.95pp**）、只改资金 `0.9803%`（差 0.61pp）、尺度不变腿 `0.4830%`（差 0.11pp）⇒ 原上界 3.0 / 1.5 / 0.5 与方向断言（每票 ≫ 统一）**全部原样通过**，不需要改门槛。
 - **⑦ 边界**：`pkg/risk`、`pkg/domain/types.go`、`pkg/backtest`、`cmd/analysis/handlers_risk.go`。
+
+### CORE-TEST-THRESHOLD-FROM-MEASUREMENT · 判据上界「按实测值定」是坏约定 ⏸
+
+> 档 5（v2 门禁）· 来源：CORE-RISK-STOPLOSS-REGIME-SOURCE-SPLIT 的评审否决 · 依赖：定量口径
+
+- **① 现象**：`pkg/backtest/scale_invariance_probe_test.go` 的上界（`maxUniformLevelDriftPP=3.0`、`maxCapitalDriftPP=1.5`、`dInvariant<=0.5`）与「每票 ≫ 统一」的方向断言，都是按**某一次跑出来的数**定的。这类判据跟着实现走：实现一改、实测值一挪，判据就要跟着挪，最终变成「把当下的实现钉死」而不是「守住某条性质」。
+- **② 本次的教训（实证）**：施工中看到 3.79pp 超界，第一版处置是「上界按实测上调到 4.5、方向断言换成弱版本」——被评审否决。按「先分解」重做后发现 3.79pp 是一次**代码缺陷**（ATR 通道被丢）造成的，修好后回到 1.48pp / 4.95pp，原上界与方向断言无需改动。结论：**看到超界先分解，不许先挪门槛**。
+- **③ 要求（替代写法）**：上界必须由**可接受的代价**反推，而不是由「这次跑出多少」反推。建议口径：先定量「统一缩放（价格 ×9.04、资金不变）下，整手离散化导致的资金效率损失上限」——例如「≥X% 的仓位因一手金额超过预算而被抬到一手或归零」可接受，再换算成收益差量级作为上界；方向断言要么给出稳定性论证（在 K 组不同种子/参数下都成立），要么删除并在本文件写「该性质未成立、原因、复查条件」，不得换成几乎必然通过的弱断言。
+- **④ 约束**：本单只登记口径，不改现值（现值目前原样通过）；改上界必须附推导与破坏验证。
+- **重开条件**：风控/回测口径评审给出「可接受资金效率损失」的定量标准。
+- **附（同文件域的既有事实）**：止损关闭档的尺度差 13~21pp（旧新一致）说明该校准的真实对象是**整手 + 固定资金**这条通道，与 regime/止损来源无关；任何以「最近一次跑数」为锚的上界都会在这条混沌通道上漂。
 
 ### X-ANALYTICS-REGIME-ROUTE-MISSING-KEY · regime 标签缺键会 panic（归属 tellurion-analytics）⏸
 
