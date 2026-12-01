@@ -345,9 +345,14 @@
 
 **已知缺口（如实）**：
 
-1. **成交侧记账没有生产调用点**（`RecordFill`），所以账本 `Used` 今天恒为 0：只要当日账
-   能开出来，这道门会稳定 `pass`。这是「库里确实没有成交记录」的真话，**不等于换手机制在
-   生效**；记账接线归 `CORE-V2-W5-LIVE-FILL-FEED`。
+1. **成交侧记账：研究侧已接、实盘侧仍空**（2026-12-01 更新）。`RecordFill` 在**回测/研究
+   路径**已有生产调用点：`pkg/backtest/tracker` 的 `ExecuteTrade` / `ApplyTrade` 落账后经
+   `FillObserver` 记进 `backtest:<runID>` 的当日账（`pkg/backtest/turnover_recorder.go` +
+   `cmd/analysis/wiring.AttachTurnoverRecorder`，装配键 `risk.turnover.daily_fraction`，
+   未配置不接线）。**但实盘手工单链没有成交回报流**，实盘账户的 `Used` 仍恒为 0：只要当日账
+   能开出来，这道门在真实下单上仍会稳定 `pass`。这是「库里确实没有实盘成交记录」的真话，
+   **不等于换手机制在实盘生效**；实盘记账仍归 `CORE-V2-W5-LIVE-FILL-FEED`（不得以研究侧
+   已接线为由关闭）。研究成交写的是 run 作用域账户，**不会**让实盘闸门按回测算账。
 2. **重启当天**：本进程没有冻结权益，只能用请求权益去开/读当日账；若与库里已冻结的权益
    不同，账本返回 `ErrDayAlreadyOpened`，门如实 `reject`（当天剩余时间都下不了单）。这是
    数据面「当日额度不得因重启变大」的直接后果，**闸门侧不私自调和**；处置（例如统一按

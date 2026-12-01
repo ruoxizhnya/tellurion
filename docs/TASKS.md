@@ -105,7 +105,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **重开顺序（写死）**：A（券商真实回执）→ C（core 补 `Side`/`Symbol`）→ B②（回执带成交时刻权益点值）→ B①（持仓成本/已实现盈亏的唯一维护点）→ D（宿主轮询）。任一步未落地就接「回执 → 判据 → 落库」，都只会得到一条恒空的链。
 - **④ 重开施工时的要求**：① 成交回报流必须有**唯一生产者**与明确职责方（broker 回调 / 对账轮询二选一，写明谁的职责）；② 每笔成交至少带：成交前成本、方向、数量、成交额、成交时刻、**当时账户总权益点值**；③ 三道门接在**同一个**成交回报点上（一次成交同时喂冷却 / 换手预算 / 熔断观测），禁止各自轮询出三份「事实」；④ 冷静期落库走 `risk.NewPersistentCooldownController`，core 侧唯一装配入口是 `pkg/trading.NewWiredLiveEngine`（缺 store / policy / 权益口径 / scope / 时钟即构造失败）。
 - **⑤ 重开条件**：出现第一条**生产**成交回报流（真实下单后，库里能读到该笔成交及其已实现盈亏）。三条门任一声称「已可判」时，必须在真实栈上有一条可读的状态行，不以用例通过为据。
-- **⑥ 关闭禁令**：本条**不得以「`LiveEngine` 已接冷却」为由关闭**。`NewWiredLiveEngine` 交付的是「能力就绪 + 宿主接线只有一条路」（守卫 `TestLiveEngineOnlyBuiltThroughWiredConstructor` 禁止生产代码直接调 `NewLiveEngine`），**不是**「冷却在真实下单里生效」——真实链上没有它的构造点，也没有成交回报。
+- **⑥ 关闭禁令**：本条**不得以「`LiveEngine` 已接冷却」为由关闭**。`NewWiredLiveEngine` 交付的是「能力就绪 + 宿主接线只有一条路」（守卫 `TestLiveEngineOnlyBuiltThroughWiredConstructor` 禁止生产代码直接调 `NewLiveEngine`），**不是**「冷却在真实下单里生效」——真实链上没有它的构造点，也没有成交回报。**也不得**以「回测/研究侧已接成交记账」为由关闭（见 `CORE-V2-W5-V42-TURNOVER-FILL-WIRING`）：研究成交记进 `backtest:<runID>` 的 run 作用域日账，不是实盘账户的成交事实。
 
 ### CORE-V2-W5-V36-BREAKER-TAKEOVER · 熔断接管态持久化与读面（重启不解封、解除必留痕）[P0] ✅ 2026-12-01
 
@@ -210,6 +210,32 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **真库判据**：`pkg/storage` 三条 —— 回填后 `Used == SUM(notional)` 且 `Reconcile` 通过；内存多记（`Consume` 了没落库的成交）与库内多记（裸 SQL 记了成交、预算没记）各一条 drift 红；重启拿 120 万新权益建当日预算再回填 ⇒ `ErrTurnoverBudgetMismatch`（额度不被放大到 18 万）。真库口径同 E-V35-4：专用库 `tellurion_turnover_test`（宿主 PG `127.0.0.1:5432`），不碰 `:15432` / `:55432`。
   - **破坏验证（独立 worktree，五条改坏全红、逐字节还原后复绿）**：① `Restore` 把已用写 0 ⇒ 真库回填用例红（42500 vs 0）；② 同日不再核对权益 ⇒ 新权益回填用例红（期望 error 得到 nil）；③ `EnsureOpen` 读账失败即开账 ⇒ `TestEnsureOpenFailsClosedOnLoadError` 红；④ 摘掉 `EnsureOpen` 的日历裁决 ⇒ 休市拒开账与日历故障两条红；⑤ `Reconcile` 容差放到无穷 ⇒ 真库「库内多记」用例红。证据：`reports/v2/E-V35-4/mutation-restore.log`。
   - **未做/边界（如实登记）**：本单**不接线** —— 换手门仍未 `Reset`/`Consume`，手工单仍未适用该门；`EnsureOpen` 的权益来源（组合状态机）与日比例来源（策略参数）由接线单装配。
+
+### CORE-V2-W5-V42-TURNOVER-FILL-WIRING · 换手记账的成交侧接线（`RecordFill` 落到真实成交）[P0] ✅ 2026-12-01
+
+> 档 5（v2 门禁）· 来源：2026-12-01 上级「换手门已接上持久化账本（`pkg/risk/turnover_budget.go` + `pkg/turnover/ledger.go`），但 `RecordFill` 没有任何生产调用点，所以 `Used` 恒 0 —— 库里没有成交记录是真的，但不等于换手机制生效。请在真实成交发生的位置接上 `RecordFill`，回测/研究路径优先；实盘侧缺少成交回报流是已知阻塞，不要为它编造数据源或拿合成成交凑数」· 关联：`CORE-V2-W5-V42-TURNOVER-LEDGER`（账本）、`CORE-V2-W5-V42-TURNOVER-RESTORE`（读面）、`CORE-V2-W5-LIVE-FILL-FEED`（实盘侧仍阻塞）
+
+- **① 目标**：把回测/研究路径的**已落账成交**记进换手日账，让「当日已用」= `SUM(fills.notional)` 从真实成交累计而来，而不是恒 0 让门稳定 pass。
+- **② 上下文（施工前实测）**：`turnover.Source.RecordFill` / `risk.TurnoverBudget.Consume` 全仓零生产调用点；回测的成交落账点只有 `tracker.ExecuteTrade` / `tracker.ApplyTrade`（开仓、平仓、止损、exec-algo 子单、摘牌强平、尾部强平共 8 处调用最后都汇到这两个）；实盘链没有成交回报流（见 `CORE-V2-W5-LIVE-FILL-FEED`）。
+- **③ 要求（已按此施工）**：① 记账粒度 = **已落账成交**（数量 × 成交价），不是订单意图；② 账户作用域 `backtest:<runID>`，**不写实盘账户**；③ 每个交易日开头按「上一交易日收盘权益（首日 = `initial_capital`）」开当日账，日历 = 本 run 从 provider 取到的交易日集合（不新造日历）；④ 开账失败 / 记账失败 ⇒ **run 失败**，不许吞成「少记一笔」；⑤ 未接线 ⇒ 一行不写，行为与接线前一致。
+- **④ 约束与非目标**：**不碰 `pkg/risk` 与实盘链**（`order_chain.go` 的适用集与 `handlers_execution*.go` 归 `CORE-V2-W5-V42-TURNOVER-WIRING`）；**不造成交回报流、不拿 Mock/合成成交凑数**；不改账本契约（未开账拒记、`fill_ref` 幂等、`Used = SUM(notional)` 现算）。
+- **⑤ 验收（可机械执行）**：`go test ./pkg/backtest -run 'TestSetTurnoverRecorder|TestTurnoverRecorder' -count=1`；`TEST_DATABASE_DSN=… go test ./pkg/backtest -run TestTurnoverRecorderPersistsFillsToLedger -count=1`；`go test ./cmd/analysis/wiring -run TestAttachTurnoverRecorder -count=1`。把「落账后不记账」「日账不开就记」「记账失败不失败 run」「写实盘账户」「未接线仍写账」任一放回去 ⇒ 对应用例红（破坏验证见施工记录）。
+- **⑥ 边界**：研究成交进的是**该 run 自己的**日账（`backtest:<runID>`），与手工单闸门读的实盘 `risk.turnover.account_id` 是两把键 —— 研究成交**不得**让实盘闸门按回测算账。因此本单**不关闭** `CORE-V2-W5-LIVE-FILL-FEED`：实盘侧成交量今天仍不可得，那道门在实盘链上仍不可判。
+- **施工记录（2026-12-01）**：
+  - **记账落点**（`pkg/backtest/tracker/tracker.go`）：`Tracker` 新增只读 `FillObserver`，在 `ExecuteTrade` / `ApplyTrade` 把成交 append 进 `t.trades` **之后**回调（`Side` 在落账前按「开多=buy / 开空=sell / 平多=sell / 平空=buy」定好，因为 Close 分支会把仓位删掉）。挂在两个落账点而不是 8 个调用点：写在调用点迟早漏一条，且观察事实与结果里的 `trades` 同源。
+  - **接线与开账**（`pkg/backtest/turnover_recorder.go`，新增）：`Engine.SetTurnoverRecorder(ledger, cfg)` 装配期一次性接线（ledger 为 nil / 日比例不在 (0,1] / 空 `OpenedBy` 一律拒）；`runContext` 按 run 构造 `turnover.Source`（日历 = `runTradingCalendar`，只回答本 run 的交易日），账户 `backtest:<runID>`；日循环在 `advanceCooldown` 之后 `EnsureOpen`（权益 = 上一交易日 `RecordDailyValue` 的 `TotalValue`，首日 = `initial_capital`），成交按 `account#%06d` 递增序号做幂等键；日循环收口与尾部强平之后各检查一次 `turnoverFailure()`，失败即 run 失败。
+  - **装配（两处）**（`cmd/analysis/wiring/turnover_recorder.go`，新增）：`AttachTurnoverRecorder` 读部署事实 `risk.turnover.daily_fraction`（账本契约要求 (0,1]）；**未配置 ⇒ Warn「换手记账不接线」且不注入**（没有当日额度口径就不开日账，不拿猜出来的比例开账；未配置 ≠ 无约束），配置非法 ⇒ 装配期失败；主引擎（`wiring/modules_analysis.go`）与 walk-forward 窗口引擎工厂（`cmd/analysis/main.go` 的 `newEngine`）都注入。**刻意不读** `risk.turnover.account_id`：研究成交不能写实盘账户。
+  - **判据（内存替身 + 真库）**：`pkg/backtest` 五条 —— 每笔成交都记且逐日 `SUM(notional)` = Σ(数量×成交价)、账户全为 `backtest:<runID>`、三日日账齐、未接线零写入、开账/记账失败各自让 run 失败、同 run 身份换权益重开被拒；真库腿 `TestTurnoverRecorderPersistsFillsToLedger`（专用库 `tellurion_turnover_test`，与 E-V35-4 同口径，不碰活栈）另验 `quant.turnover_budget_days` 每交易日一行、`quant.turnover_budget_fills` 笔数与名义额与 `resp.Trades` 一致、读面 `LoadDay` 逐日 `Used` = 当日成交名义额、`filled_at` 非 NULL。装配层 `cmd/analysis/wiring` 四条钉「未配置不接线 / 非法比例拒启动 / 合法才接线 / 缺端口拒装配」。
+  - **破坏验证（独立 worktree `../wt-turnover-mut` @ 本单提交，逐刀实跑，2026-12-01）**：
+    ① 删掉 `ApplyTrade` 落账后的 `notifyFill` ⇒ `TestTurnoverRecorderRecordsEveryBookedFill` 红（实记 1 笔，应为 2 笔 —— 生产开仓路径漏记被抓出）；
+    ② 删掉日循环的 `openTurnoverDay` ⇒ 同用例红（`turnover: 当日换手账未开 —— 读不到账不等于额度为 0`，run 失败而非静默少记）；
+    ③ `turnoverFailure()` 改成恒返回 nil（吞掉记账失败）⇒ `TestTurnoverRecorderRecordFailureFailsRun` 红（期望报错却拿到 nil）；
+    ④ 账户作用域 `backtest:<runID>` 改成 `live:default` ⇒ 同用例红（run 账户下找不到日账 —— 研究成交混实盘账户被抓出）；
+    ⑤ 删掉 `cmd/analysis/main.go`（walk-forward 窗口工厂）的 `AttachTurnoverRecorder` ⇒ `TestAttachTurnoverRecorderWiringSites` 红（白名单陈旧，窗口 run 的账会静默为空）；
+    ⑥ 删掉 `modules_analysis.go`（主引擎）的同调用 ⇒ 同上红。
+    六刀全部「改坏真红 → 逐字节还原 → 复绿」，还原后 mutation worktree `git status` 干净。
+  - **接线护栏**（`internal/repoguard/turnover_fill_wiring_test.go`，新增）：用 `wiring_sites` 的 AST 口径钉死「`SetTurnoverRecorder` 只在装配层被调用一次」与「`AttachTurnoverRecorder` 在主引擎、窗口工厂各恰好一次」—— 本单的原始缺陷就是「能力齐了但没有生产调用点」，这条护栏让同样的漏接在 CI 上直接红。
+  - **未关闭的缺口（如实登记）**：① 实盘侧仍无成交回报流，手工单闸门的 `Used` 仍恒 0（`CORE-V2-W5-LIVE-FILL-FEED`，不得以本单关闭）；② 研究侧的日比例暂时只有一个部署键（`risk.turnover.daily_fraction`），尚未按 run 的策略 `parameter_bounds.daily_turnover_cap` 取 —— 等换手门接进策略 run 路径（`CORE-V2-W5-V42-TURNOVER-WIRING`）时一并收口；③ 回测每交易日都会开一行日账，长区间研究会在 `quant.turnover_budget_days` 留下按 run 作用域的可审计行（opt-in，未配置不写）。
 
 ### CORE-STORAGE-DB-TEST-CONN-BUDGET · storage 真库套件连接预算（一条命令跑完全量） [P1] ✅ 2026-12-01
 
@@ -1506,19 +1532,6 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **② 要求（接线，含未决点）**：在 `POST /api/runs/shadow` 收单时**计算** `shadow_spec_hash`，并拒绝「提交方自带哈希」的写法（自证同口径等于没锁）。**未决点：算法归属，二选一，须先定再动手** —— (a) 由 core 提供影子提交入口（core 侧新增 `POST /api/runs/shadow` 转发，算法留在 `walkforward.LockShadowCaliber`）；(b) 把 `ShadowSpec` 计算下沉 contracts/kit（**需走冻结契约变更评审**，`ResultSpec`/`RunSpec` 不动，另立新包）。判定依据：谁持有两端 `contracts.RunSpecInput` 与换手上限——今天只有 core 的 run 执行路径（`pkg/backtest/provenance.go` 的 `spec` 构造点）同时具备，但换手上限需先从引擎实际生效值接线取值。
 - **③ 约束与非目标**：不改 core `shadow_spec.go` 的三态语义与锁档指纹；不做 Δ 指标计算（归 analytics `I-V25.P3/P5`）；不把换手上限并入 contracts `risk.ParameterBounds.DailyTurnoverCap`（口径合并另立单）；不做「调用方自算哈希再传上来」的兼容路径（那正是本项要消灭的自证）。
 - **重开条件**：① `POST /api/runs/shadow` 出现第一个真实提交方；或 ② 有人提出把换手上限并入契约 `DailyTurnoverCap`；或 ③ core 侧新增影子提交入口。三条任一成立即开工。
-
-### CORE-V2-EV44-2-OOS-REPORT · OOS 报告落地（票池 / 截断 / 产出三问）[P1] ✅ 2026-12-01
-
-> 档 4（E-V44-2 由「可产路径」变「仓内产物」）· 来源：V-44 / E-V44-2 · 归属：core
-
-- **① 现象（上一单留下的三个未决）**：E-V44-1 补记把 E-V44-2 的可产路径说清了，但当时 3 票池 10 折**样本外 0 成交**，73.9 s 那次「服务端日志 200 / 客户端空回复」也只被记成「需要更大响应窗口」。三件事没核：真栈到底有多少票有可用日线、截断落在哪一层、能不能签出 `oos_status=locked` + `oos_valid=true` 且**有成交**的报告。
-- **② 票池（先查清再跑）**：`market.ohlcv_daily_qfq` 共 **5774** 只；2025-01-01 起 ≥400 个交易日 **5351** 只；库内交易日覆盖 2025-01-02..2026-11-13 共 **451** 天。**数据覆盖不是瓶颈**——`000001.SZ` / `600519.SH` 的数据止于 2026-11-13（按「今天」取价会 `NOT_FOUND`，与 E-V44-1 风控取价失败同因），故区间上界取 2026-06-29。本次票池 = 该区间内 ≥300 个交易日有数据、按代码升序前 **30** 只（`000001.SZ`…`000042.SZ`）。
-- **③ 截断（核清是服务端写截止，已修，不是调大超时）**：`pkg/bootstrap/server.go` 的 `WriteTimeout=60s` 是**绝对**写截止 —— 服务端算完了却写不出去，60 s 处关连接，客户端 `curl` 得到空回复（exit 52），中间件仍记 `status=200 latency=73943ms`。**不是客户端超时，也不是网关超时。** 处置与同步回测同一套：`cmd/analysis/handlers_walkforward.go` 用 `extendWriteDeadline(c.Writer, walkForwardWriteBudget)`（`http.ResponseController`）只放宽**本端点**，不动全局 `WriteTimeout`。实证：281 s / 211 s 两次均完整返回（222,633 / 237,237 bytes）。
-- **④ 产出（`reports/v2/E-V44-2/oos.md`）**：`POST /api/walkforward` 200、210.89 s、237,237 bytes；`oos_status=locked`、`oos_valid=true`、`issuer=core.walkforward`、`digest 32166582…5adeb6f`、`folds=2`（train 90 / test 90 / step 90，区间 2025-01-02..2026-06-29，`purge=2 + embargo=2`）；两折样本外成交 **72 / 73**，`pass_rate=0.5`、`overall_pass=false`、`avg_test_sharpe=-1.32`。**结论是「策略未通过样本外」**，不是「跑通了所以合格」。
-- **⑤ 这份报告不构成 E-V44-2 验收通过（写在报告 §1/§6，不当脚注）**：① 选票规则要求窗口内 ≥300 个交易日有数据 ⇒ **退市票被天然排除**（幸存者偏差），要覆盖退市须按上市/退市日取交集重造票池；② 30 / 5351（0.56%）且集中深市主板，**非全市场**；③ 仅 2 折、样本外 272 个交易日。另记一条反例：同参数把测试窗压到 20 个交易日时 4 折**全 0 成交**（`digest e14df15b…`）——**锁签齐全但 OOS 全 0 的报告不得当证据**。
-- **⑥ 判据**：`go test ./cmd/analysis -run "TestV1Elements|TestIdentityClass|TestProductionStageSource|TestADV_BandCanNeverBeSkippedSilently|TestADV_LockOmission_CannotBypass|TestADV_LockForgery_ClientLockRejected" -count=1` → ok；`go test ./internal/repoguard -run TestV2Evidence -count=1` → ok（`reports/v2/COVERAGE.d/w3-oos-evidence.md` 登记 `E-V44-2`，`mutation.log` 满足 R-E 四要素）。`v1_elements` 的 OOS+身份一档**仍 absent**：报告有了，但 E-V44-3（`version_hash` / `risk_rules_hash` 为空）仍缺；`TestV1ElementsReport` 改为「`reports/v2/E-V44-2/oos.md` 必须真在 + `reports/v2/E-V44-3` 必须不存在」，不让判据继续以「报告不存在」为由报 absent。
-- **⑦ 破坏验证（独立 worktree `%TEMP%\wt-ev442`，基线 exit 0）**：M1 让隔离带缺失被静默补 `PurgeDays:1` ⇒ `TestADV_BandCanNeverBeSkippedSilently/完全不传隔离带` 红 exit 1；M2 改 `if false && req.TestWindowLock != nil` ⇒ `TestADV_LockForgery_ClientLockRejected` 红 exit 1；两刀还原后 sha256 与改坏前逐字节一致并复绿 exit 0（详见 `reports/v2/E-V44-2/mutation.log`）。
-- **⑧ 边界**：只放宽 WFA 端点的写截止，不动全局 `WriteTimeout`、不改锁与隔离带判据、不为了出报告缩短测试窗（20 天窗那组 0 成交如实记为反例）；票池不足这条**没有用「跑通」掩盖**，报告 §6 列明要补的是「含退市票的票池 + 全市场/异步出口 + 更多折数」。
 
 ## 维护本文件
 

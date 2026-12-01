@@ -130,6 +130,12 @@ var engineFieldWhitelist = []string{
 	// 严格递增，共享会让并发 run 互相拒绝观测），作用域也是 run 级
 	// `backtest:<runID>`，绝不写实盘的 account:default。
 	"breakerCfg", "breakerTakeoverStore",
+	// V-35.P3（E-V35-4）：换手记账的存储端口与装配期配置（日比例 / 开账留痕）。
+	// 两者都是装配期一次注入（SetTurnoverRecorder）、run 内只读：记账源按 run
+	// 在 runContext 里构造（日历取本 run 的交易日，账户 `backtest:<runID>`），
+	// 绝不写实盘账户，也不在 run 期间改引擎级配置 —— 与 breakerCfg /
+	// breakerTakeoverStore 同型。
+	"turnoverLedger", "turnoverCfg",
 	// 种子（run 各拷一份）
 	"cache", "factor", "fundamentals", "dailyBasic", "listing", "intraday",
 	// 进程级

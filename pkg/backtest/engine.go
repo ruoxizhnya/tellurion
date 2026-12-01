@@ -28,6 +28,7 @@ import (
 	"tellurion/pkg/sandbox/wasm"
 	"tellurion/pkg/strategy"
 	"tellurion/pkg/strategy/monitor"
+	"tellurion/pkg/turnover"
 )
 
 import "tellurion/pkg/domain"
@@ -313,6 +314,18 @@ type Engine struct {
 	// 本包不认识 pgxpool）。nil = 未接线：`SetBreakerObserver` 直接拒绝 ——
 	// 触发必须落库，内存翻标志不算接管。
 	breakerTakeoverStore risk.TakeoverStore
+
+	// turnoverLedger 是本部署的换手记账**存储端口**（V-35.P3；生产实现
+	// 由装配层注入，本包不认识 pgxpool）。nil = 未接线：回测成交不记换手账，
+	// 行为与接线前逐字节一致。
+	//
+	// 记账源（turnover.Source）按 run 构造：日历取本 run 的交易日集合，
+	// 账户作用域 `backtest:<runID>`，绝不写实盘账户。
+	turnoverLedger turnover.Ledger
+
+	// turnoverCfg 是换手记账的装配期不可变配置（日比例 / 开账留痕）。
+	// 与 turnoverLedger 同时为 nil 或同时非 nil（SetTurnoverRecorder 一起写）。
+	turnoverCfg *TurnoverRecorderConfig
 }
 
 // BacktestState is defined in state.go (P1-20) with internal locking
@@ -1310,6 +1323,13 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 
 	logger.Info().Int("trading_days", len(tradingDays)).Msg("Retrieved trading days")
 
+	// V-35.P3：换手记账的成交侧接线。日历 = 本 run 的交易日集合（数据面给出，
+	// 不新造）；账户 = `backtest:<runID>`（研究成交不写实盘账户）。未接线 ⇒ nil，
+	// 行为与接线前逐字节一致。
+	if err := rc.attachTurnover(ctx, state, tradingDays); err != nil {
+		return nil, err
+	}
+
 	// QT-23：RunUniverse 必须在任何 hash 与任何信号之前定死（§2.6）。
 	// 票池按「期初持仓 ∪ StockPool ∪ IndexCode 区间成分并集」一次算完，
 	// 排序 + 去重后写进 runContext；日循环只读它做索引来源。
@@ -1420,6 +1440,13 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 		// 一格，与实盘侧调用方在同一位置调用 AdvanceCooldown 的口径一致
 		// （两侧都按「交易日开头」对齐，到期边界才对得上）。
 		rc.advanceCooldown()
+
+		// V-35.P3：换手日账按交易日开（权益 = 上一交易日收盘权益，首日 =
+		// initial_capital）。必须在当日任何成交之前 —— 未开账时 RecordFill 会
+		// 拒绝，而「拒绝」不该变成静默的少记。
+		if err := rc.openTurnoverDay(ctx, state, date, logger); err != nil {
+			return nil, err
+		}
 
 		// P2-4：池子按当天在市名单过滤，外加「还持仓的」（含已退市待平仓）。
 		// QT-23：过滤的输入是 **RunUniverse**，输出保持其顺序 ⇒ 当日名单
@@ -1601,6 +1628,13 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 			rc.triggerCooldown(ctx, fill.Symbol, date, fill.RealizedPnL, equity, logger)
 		}
 
+		// V-35.P3：当日成交（信号开平仓 / exec-algo 子单 / 止损 / 摘牌强平）都
+		// 已落账并记账完毕。任何一笔记账失败 ⇒ 本 run 的 Used 少记，结果不可信
+		// —— 当场失败，不带着假账继续跑。
+		if err := rc.turnoverFailure(); err != nil {
+			return nil, err
+		}
+
 		for _, sym := range e.processCorporateActions(state, ca, date, logger) {
 			cancelExecAlgoParentsForSymbol(algoDispatch, sym, cancelReasonSplit, logger)
 		}
@@ -1649,6 +1683,12 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 	e.snapshotTerminalPositions(state)
 
 	e.forceCloseAllPositions(state, pricesCache, lastTradingDay, logger)
+
+	// V-35.P3：尾部强平同样产生真实成交（它们也进 trades / 指标），记账失败
+	// 必须让 run 失败，不许等到报告里才发现 Used 少了最后一笔。
+	if err := rc.turnoverFailure(); err != nil {
+		return nil, err
+	}
 
 	// REV-22-(2)：日循环本身包含最后一天（已在循环内 RecordDailyValue 过），
 	// 强平又会改变组合价值——重记前必须先丢掉同日期的旧条目，否则权益曲线

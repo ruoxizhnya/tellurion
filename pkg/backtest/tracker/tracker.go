@@ -75,7 +75,77 @@ type Tracker struct {
 	dailyRWBuy    map[string]float64
 	dailyRWBuyDay time.Time
 
+	// fillObserver 是**成交落账之后**的只读观察点（V-35.P3 换手记账接线）。
+	//
+	// 为什么挂在 Tracker 而不是引擎的成交调用点：开仓（ExecuteTrade /
+	// ApplyTrade）、平仓（ClosePosition 委托 ExecuteTrade）、止损、exec-algo
+	// 子单、摘牌强平、尾部强平一共有 8 个调用点，写在外面迟早漏一个；而
+	// 「已记进 t.trades 的成交」只有 ExecuteTrade / ApplyTrade 两个落账点。
+	// 挂在落账点之后，换手记账的事实与结果里的 trades 同源。
+	//
+	// 观察器在 t.mu 写锁内调用：run 内日循环单线程，观察器不得回调 Tracker
+	// （否则自锁）。nil = 不观察（零行为变化）。
+	fillObserver FillObserver
+
 	logger zerolog.Logger
+}
+
+// Fill 是一笔**已落账**成交的只读快照。
+//
+// 只给记账/审计用，不参与撮合与持仓计算：Quantity/Price 是最终成交值
+// （T+1 部分成交后已按实际数量改写），Side 按成交方向与开平仓语义给出
+// buy/sell —— 平多头是 sell，平空头是 buy（不是按「平仓」一律记 sell）。
+type Fill struct {
+	Symbol   string
+	Side     string // "buy" | "sell"
+	Quantity float64
+	Price    float64
+	FilledAt time.Time
+}
+
+// FillObserver 在成交落账之后收到事实。不得回调 Tracker（调用点在写锁内）。
+type FillObserver func(Fill)
+
+// SetFillObserver 设置成交观察器（装配期一次性；nil = 不观察）。
+func (t *Tracker) SetFillObserver(obs FillObserver) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.fillObserver = obs
+}
+
+// fillSide 把撮合方向折成记账侧方向。
+//
+// 平仓要按被平仓位的多空来定：平多头是卖出（印花税适用），平空头是买入
+// （回补，不缴印花税）—— 与两个落账点各自的费用分支同一口径。仓位不存在
+// 时按 sell 记：两个落账点都会在仓位缺失时返回错误、不会走到观察器。
+func fillSide(direction cdom.Direction, pos *domain.Position) string {
+	switch direction {
+	case cdom.DirectionLong:
+		return "buy"
+	case cdom.DirectionShort:
+		return "sell"
+	case cdom.DirectionClose:
+		if pos != nil && pos.Quantity < 0 {
+			return "buy"
+		}
+		return "sell"
+	default:
+		return ""
+	}
+}
+
+// notifyFill 把已落账成交交给观察器（调用方必须已持有写锁）。
+func (t *Tracker) notifyFill(trade cdom.Trade, side string) {
+	if t.fillObserver == nil || side == "" {
+		return
+	}
+	t.fillObserver(Fill{
+		Symbol:   trade.Symbol,
+		Side:     side,
+		Quantity: trade.Quantity,
+		Price:    trade.Price,
+		FilledAt: trade.Timestamp,
+	})
 }
 
 // NewTracker creates a new portfolio tracker.
@@ -400,6 +470,10 @@ func (t *Tracker) ExecuteTrade(symbol string, direction cdom.Direction, quantity
 		PendingQty:  quantity - filledQty, // track unfilled portion
 	}
 
+	// 撮合已定、落账前先定记账侧方向：后面的 Close 分支会把仓位删掉，
+	// 事后再看 t.positions 就分不清平的是多还是空。
+	side := fillSide(direction, t.positions[symbol])
+
 	switch direction {
 	case cdom.DirectionLong:
 		// Cost includes commission + transfer fee (stamp tax does not apply to buy)
@@ -581,6 +655,9 @@ func (t *Tracker) ExecuteTrade(symbol string, direction cdom.Direction, quantity
 
 	t.trades = append(t.trades, *trade)
 
+	// V-35.P3：成交已落账（持仓/现金/成交列表都已更新）⇒ 交给观察器记账。
+	t.notifyFill(*trade, side)
+
 	// Record order in order log
 	order := domain.Order{
 		ID:         uuid.New().String(),
@@ -639,6 +716,9 @@ func (t *Tracker) ApplyTrade(trade cdom.Trade) (*cdom.Trade, error) {
 	}
 
 	tradeValue := quantity * executionPrice
+
+	// 同 ExecuteTrade：平仓分支会删仓位，方向必须在落账前定。
+	side := fillSide(direction, t.positions[symbol])
 
 	switch direction {
 	case cdom.DirectionLong:
@@ -802,6 +882,10 @@ func (t *Tracker) ApplyTrade(trade cdom.Trade) (*cdom.Trade, error) {
 	}
 
 	t.trades = append(t.trades, trade)
+
+	// V-35.P3：成交已落账 ⇒ 交给观察器记账（生产路径走这里：NewEngine
+	// 恒装执行服务，开仓/平仓经 ApplyTrade）。
+	t.notifyFill(trade, side)
 
 	t.logger.Debug().
 		Str("symbol", symbol).

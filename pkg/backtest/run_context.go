@@ -32,6 +32,7 @@ import (
 	"tellurion/pkg/backtest/cache"
 	"tellurion/pkg/risk"
 	"tellurion/pkg/strategy"
+	"tellurion/pkg/turnover"
 
 	apperrors "github.com/ruoxizhnya/tellurion-kit/errors"
 )
@@ -131,6 +132,27 @@ type runContext struct {
 
 	// breakerTripLogged 保证「已触发并落库」只打一次 Error（后续观测不再刷屏）。
 	breakerTripLogged bool
+
+	// turnover 是本 run 私有的换手记账源（V-35.P3 成交侧接线）。
+	//
+	// 挂在 runContext：账户作用域按 run 派生（`backtest:<runID>`），日历取
+	// 本 run 的交易日集合，挂共享 Engine 上会让并发 run 互相错记账户。
+	// nil = 本部署未接线（引擎没有 SetTurnoverRecorder），成交不记换手账。
+	turnover *turnover.Source
+
+	// turnoverAccount 是本 run 的换手账账户（`backtest:<runID>`）。
+	turnoverAccount string
+	// turnoverCfg 是装配期配置的 run 内副本。
+	turnoverCfg TurnoverRecorderConfig
+	// turnoverCtx 是记账用的 run 生命周期上下文。
+	turnoverCtx context.Context
+	// turnoverSeq 是成交记账的确定性序号（幂等键 = account#seq，重跑同输入
+	// 得到同一把键，重复上报只记一次）。
+	turnoverSeq int
+	// turnoverFillCount 是已成功记账的成交笔数（对账用）。
+	turnoverFillCount int
+	// turnoverErr 是第一处记账失败（不覆盖、不吞）。
+	turnoverErr error
 }
 
 // advanceCooldown 推进本 run 的冷静期逻辑时钟一格（= 一个交易日）。

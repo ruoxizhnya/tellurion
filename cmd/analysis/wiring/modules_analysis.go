@@ -263,6 +263,11 @@ func (m *StrategyRuntimeModule) Init(context.Context) error {
 	if err := AttachBreakerObserver(engine, d.RiskEngine.Policy, d.Store, m.logger); err != nil {
 		return fmt.Errorf("kernel: 熔断观测接线失败: %w", err)
 	}
+	// V-35.P3：换手记账的成交侧接线。回测/研究路径有真实成交（tracker 落账），
+	// 每笔记进 `backtest:<runID>` 的当日换手账；实盘侧没有成交回报流，不在此列。
+	if err := AttachTurnoverRecorder(engine, m.v, d.Store, m.logger); err != nil {
+		return fmt.Errorf("kernel: 换手记账接线失败: %w", err)
+	}
 	// QT-51：trading.LiveTrader → execution.ExecutionPort 的适配只在装配层做。
 	// SVC-CORE-BROKER-RETIRE 之后 Trader 就是 broker HTTP 通道本身，
 	// 没有第二实现，也没有内存撮合回退。

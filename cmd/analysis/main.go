@@ -188,6 +188,11 @@ func main() {
 		if err := wiring.AttachBreakerObserver(eng, ak.Wiring.RiskPolicy, store, logger); err != nil {
 			return nil, err
 		}
+		// V-35.P3：换手记账与主引擎同一条接线。walk-forward / 批量每个窗口
+		// 都有自己的成交，漏掉这一条会让窗口 run 的换手账一行没有。
+		if err := wiring.AttachTurnoverRecorder(eng, v, store, logger); err != nil {
+			return nil, err
+		}
 		// CORE-LISTING-SEED-UNWIRED：窗口引擎与主引擎共用同一份上市日历
 		// 快照。漏掉这一条，walk-forward 的每个窗口都会退回「按今天名单
 		// 回测历史」—— 而主引擎看起来已经修好了偏差，更难发现。
