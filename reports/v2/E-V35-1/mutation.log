@@ -61,3 +61,106 @@ ok  	tellurion/pkg/risk	0.069s
 - 还原前后 SHA256：`manager.go` 与 `cooldown.go` 各自的改坏前/还原后摘要完全一致
   （见上两行 baseline 与 restored），字节数 16489 / 4359，逐字节一致（全文 `-ceq` 均 True）。
 - 复绿退出码：0。
+
+---
+
+## 第二轮（2026-12-01）：I-V35.P1 的触发源 / 持久化 / 读面四刀
+
+- 条目：`pkg/risk/cooldown_trigger.go`（判据）、`pkg/risk/cooldown_persist.go`（落库/恢复/解除/读面）、
+  `pkg/risk/cooldown.go`（`RestoreUntil` / unknown 状态）、`pkg/storage/cooldown.go`（Migration 080）。
+- 判据命令：`go test ./pkg/risk -run TestCooldownTriggerPolicy -count=1` 与
+  `go test ./pkg/risk -run TestCooldownPersistence -count=1`；
+  库层：`go test ./pkg/storage -run TestCooldownDDL -count=1`（有 DSN 时另跑 `TestCooldownPersistenceSemantics`）。
+- 验证环境：独立 worktree `%TEMP%\wt-v35-cool`（HEAD 2a8d26f）；改坏、跑红、还原全部在副本内完成。
+
+### 口径（本轮新增）
+
+- **触发判据**：同一冷却键在最近 `LossWindowDays` 个**有平仓的交易日**内已实现亏损累计
+  ≥ `LossThresholdBps`（bps of equity）⇒ 冷却 `WindowDays` 个交易日。单笔大亏与连续小亏
+  是同一个量的两个极端，不拆两个维度；回撤归熔断（V-36）、拒绝率是门在拦的结果（自激），
+  都不作触发源。
+- **时间口径**：运行时按交易日 tick（无墙钟，回测确定性）；持久化用日期锚
+  （`until_trading_day = 触发日 + WindowDays` 自然日），跨重启只会多冷、不会提前解冻。
+- **留痕**：触发（trigger）/人工解除（release）/自然到期（expired）三类事件分 kind；
+  解除必须带 actor + reason，且**落库成功才改内存**；读库失败 ⇒ unknown，开仓一律拒绝。
+
+### 四处变异（各自注入、跑完即还原）
+
+1. **重启后冷却丢失**：`Restore` 里跳过 `state.RestoreUntil(...)`
+   ⇒ `重启后恢复：Restore 后必须拒绝` 与 `恢复幂等` 两处红。
+2. **触发不留痕**：`TriggerIfWarranted` 不调用 `store.RecordCooldownTrigger`
+   ⇒ 恢复清单为空、`落库失败必须上报` 拿到 nil、读面 Persisted 为 false 等 6 处红。
+3. **解除无痕**：`ReleaseBy` 去掉 actor/reason 校验
+   ⇒ `空操作人必须拒绝（无痕解除）` 红。
+4. **冷却期内仍放行开仓**：`CheckOpen` 直接 return nil
+   ⇒ 冷却期挡不住开仓、读面与 CheckOpen 不一致、落库失败时内存不再冷却等 6 处红。
+
+### 四要素留痕
+
+```
+cooldown_persist.go baseline sha256: 8C93814E5771DBDA2AF542DE55B5385F44B9A8EDD5EAFBC14D0EBA7FCF7AE3BD
+cooldown.go baseline sha256: 3A5F51B7C9F06698548EFE768C0BB3B839555B7C37414CA661310DDD6883602C
+```
+
+变异 1（重启后丢失）实测：
+
+```
+$ go test ./pkg/risk -run TestCooldownPersistence -count=1
+--- FAIL: TestCooldownPersistence (0.00s)
+    --- FAIL: TestCooldownPersistence/恢复幂等：两次_Restore_结论一致且仍冷却 (0.00s)
+        cooldown_persist_test.go:412: 幂等恢复后仍应冷却
+    --- FAIL: TestCooldownPersistence/重启后恢复：不_Restore_就放行，Restore_后必须拒绝 (0.00s)
+        cooldown_persist_test.go:208: 重启恢复后必须仍在冷却（重启不得自动解除）
+FAIL
+exit 1
+```
+
+变异 2（触发不留痕）实测：
+
+```
+$ go test ./pkg/risk -run TestCooldownPersistence -count=1
+    --- FAIL: TestCooldownPersistence/触发落库失败：内存仍冷却但必须上报（重启会丢） (0.00s)
+        cooldown_persist_test.go:178: 落库失败必须上报，得到 <nil>
+    --- FAIL: TestCooldownPersistence/读面：与_CheckOpen_同口径，且失败不渲染成「没有冷却」 (0.00s)
+        cooldown_persist_test.go:326: 读面必须报 active 且来自库：... Persisted:false ...
+FAIL
+exit 1
+```
+
+变异 3（解除无痕）实测：
+
+```
+$ go test ./pkg/risk -run TestCooldownPersistence -count=1
+    --- FAIL: TestCooldownPersistence/解除：必须带操作人与理由，落库成功才改内存 (0.00s)
+        cooldown_persist_test.go:273: 空操作人必须拒绝（无痕解除）
+FAIL
+exit 1
+```
+
+变异 4（冷却期内仍放行开仓）实测：
+
+```
+$ go test ./pkg/risk -run 'TestCooldown' -count=1
+    --- FAIL: TestCooldownPersistence/触发：判据越线后落库并立刻挡住开仓 (0.00s)
+        cooldown_persist_test.go:143: 冷却期内必须拒绝开仓
+    --- FAIL: TestCooldownPersistence/读面：与_CheckOpen_同口径，且失败不渲染成「没有冷却」 (0.00s)
+        cooldown_persist_test.go:335: 读面报 active 时 CheckOpen 必须拒绝 —— 两者同口径
+FAIL
+exit 1
+```
+
+还原后：
+
+```
+cooldown_persist.go restored sha256: 8C93814E5771DBDA2AF542DE55B5385F44B9A8EDD5EAFBC14D0EBA7FCF7AE3BD
+cooldown.go restored sha256: 3A5F51B7C9F06698548EFE768C0BB3B839555B7C37414CA661310DDD6883602C
+Get-FileHash 前后一致；Copy-Item 覆盖式还原，逐字节一致
+===== restored / green : exit 0 =====
+ok  	tellurion/pkg/risk	0.685s
+```
+
+- 还原前后 SHA256：`cooldown_persist.go` 与 `cooldown.go` 各自的改坏前/还原后摘要完全一致
+  （见上两行 baseline 与 restored），逐字节一致。
+- 复绿退出码：0。
+- 边界：`pkg/risk/order_chain.go` 未改；`pkg/trading` 与 `pkg/backtest` 的止损触发点仍是裸
+  `Trigger(key)`（接线留单独一单）。

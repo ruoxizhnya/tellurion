@@ -36,6 +36,13 @@ const (
 	CooldownOpCheckOpen CooldownOp = "check_open"
 	// CooldownOpRelease 是人工提前解除。
 	CooldownOpRelease CooldownOp = "release"
+	// CooldownOpRestore 是**重启后从持久化状态恢复**（I-V35.P1 的留痕面）。
+	//
+	// 与 `CooldownOpTrigger` 分开记：恢复不是「又触发了一次」，把两者混在一起，
+	// 审计上就看不出「这条冷却来自哪一次亏损、还是来自上一次进程」。
+	CooldownOpRestore CooldownOp = "restore"
+	// CooldownOpExpired 是窗口自然到期（不是人工解除，必须与 release 分得开）。
+	CooldownOpExpired CooldownOp = "expired"
 )
 
 // CooldownObserver 观察冷静期状态机的每一次操作（V-35.P6 审计 / E-V35-3 对拍）。
@@ -78,6 +85,11 @@ type CooldownState struct {
 	now      int
 	until    map[string]int
 	observer CooldownObserver
+	// unknown 非空表示「本进程不知道当前有没有冷却」（典型来源：重启后读库失败）。
+	//
+	// 未知不是「没有冷却」：熔断侧同一纪律（`TakeoverStatusUnknown`）——读不到
+	// 就拒绝开仓，否则一次数据库抖动就等于把所有冷却一次性清空。
+	unknown string
 }
 
 // NewCooldownState 构造状态机；配置不可用即失败。
@@ -150,10 +162,67 @@ func (s *CooldownState) Until(key string) (int, bool) {
 	return at, ok
 }
 
+// snapshot 复制当前全部冷却键（读面用；调用方不得改返回值影响状态机）。
+func (s *CooldownState) snapshot() map[string]int {
+	out := make(map[string]int, len(s.until))
+	for key, at := range s.until {
+		out[key] = at
+	}
+	return out
+}
+
+// RestoreUntil 把某个键的冷却恢复到 `untilTick`（**只给重启恢复用**，I-V35.P1）。
+//
+// 语义三条：
+//   - `untilTick <= now` ⇒ 已到期，**不恢复**（返回 false）。到期不是解除：调用方
+//     应把它记成 `expired`，人工解除才记 `release`；
+//   - 恢复**不是**触发：观察点收到的是 `CooldownOpRestore`，不是 `trigger`；
+//   - 恢复只能让冷却变长，不会缩短已有窗口（并集取 max）：两次恢复不会互相抵消。
+//
+// 为什么需要它：`Trigger` 只能把解冻点设成 `now+Window`，而重启后的剩余窗口一定
+// **小于**完整窗口（已经冷过几天了），用 `Trigger` 恢复等于每次重启都重新开始冷却。
+func (s *CooldownState) RestoreUntil(key string, untilTick int) (bool, error) {
+	if key == "" {
+		return false, fmt.Errorf("risk: 冷静期恢复缺少键")
+	}
+	if untilTick <= s.now {
+		return false, nil
+	}
+	if at, ok := s.until[key]; ok && at >= untilTick {
+		s.notify(CooldownOpRestore, key, true)
+		return true, nil
+	}
+	s.until[key] = untilTick
+	s.notify(CooldownOpRestore, key, true)
+	return true, nil
+}
+
+// MarkUnknown 声明「本进程不知道当前有没有冷却」（读库失败 / 未接持久化）。
+//
+// 未知期间 `CheckOpen` 一律拒绝新开仓：读不到冷却状态不等于没有冷却。
+func (s *CooldownState) MarkUnknown(reason string) { s.unknown = reason }
+
+// ClearUnknown 在完整读回持久化状态后解除未知标记。
+func (s *CooldownState) ClearUnknown() { s.unknown = "" }
+
+// Unknown 返回未知原因（空 = 已知）。
+func (s *CooldownState) Unknown() string { return s.unknown }
+
 // CheckOpen 判定某个键当前是否允许新开仓/加仓；冷却中返回错误并点名解冻时刻。
 func (s *CooldownState) CheckOpen(key string) error {
+	if s.unknown != "" {
+		s.notify(CooldownOpCheckOpen, key, false)
+		return fmt.Errorf("risk: 冷静期状态未知（%s）—— 未知不是未冷却，禁止新开仓/加仓", s.unknown)
+	}
 	at, ok := s.until[key]
-	if !ok || s.now >= at {
+	if !ok {
+		s.notify(CooldownOpCheckOpen, key, true)
+		return nil
+	}
+	if s.now >= at {
+		// 自然到期：留一条 expired，并把条目清掉（否则读面永远报「曾冷却过」）。
+		delete(s.until, key)
+		s.notify(CooldownOpExpired, key, true)
 		s.notify(CooldownOpCheckOpen, key, true)
 		return nil
 	}

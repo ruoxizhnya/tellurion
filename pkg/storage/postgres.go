@@ -700,6 +700,11 @@ func allMigrationStatements() []string {
 	// 触发器拒改），已用额度由 SUM(notional) 现算 —— 重启后额度从库读回，
 	// 不归零。见 pkg/storage/turnover_ledger.go 与 pkg/turnover/ledger.go。
 	migrations = append(migrations, TurnoverBudgetLedgerSchemaDDL...)
+	// Migration 080（V2.0 W2 / I-V35.P1）：冷静期的持久化状态与只增审计。
+	// 在此之前冷却只活在进程内，重启即归零（「亏完再启动就能立刻开仓」）；
+	// 状态行 CHECK 强制触发/解除留痕，事件表触发器拒改，「无痕解除」在库层过不去。
+	// 见 pkg/storage/cooldown.go 与 pkg/risk/cooldown_persist.go。
+	migrations = append(migrations, CooldownSchemaDDL...)
 	return migrations
 }
 
