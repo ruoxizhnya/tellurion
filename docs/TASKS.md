@@ -163,6 +163,24 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **破坏验证（独立 worktree，五条改坏全红、逐字节还原后复绿）**：① `Restore` 把已用写 0 ⇒ 真库回填用例红（42500 vs 0）；② 同日不再核对权益 ⇒ 新权益回填用例红（期望 error 得到 nil）；③ `EnsureOpen` 读账失败即开账 ⇒ `TestEnsureOpenFailsClosedOnLoadError` 红；④ 摘掉 `EnsureOpen` 的日历裁决 ⇒ 休市拒开账与日历故障两条红；⑤ `Reconcile` 容差放到无穷 ⇒ 真库「库内多记」用例红。证据：`reports/v2/E-V35-4/mutation-restore.log`。
   - **未做/边界（如实登记）**：本单**不接线** —— 换手门仍未 `Reset`/`Consume`，手工单仍未适用该门；`EnsureOpen` 的权益来源（组合状态机）与日比例来源（策略参数）由接线单装配。
 
+### CORE-STORAGE-DB-TEST-CONN-BUDGET · storage 真库套件连接预算（一条命令跑完全量） [P1] ✅ 2026-12-01
+
+> 档 4（测试）· 来源：2026-12-01 上级「77 个 DB 用例并行各开一个池，撞上 `max_connections=100`，于是全量真库腿在干净 HEAD 上也跑不完……修到一条命令能跑完，但不许靠跳过用例换绿」· 关联：`CORE-V2-W5-V42-TURNOVER-RESTORE`（上一单把这个环境红如实登记为「与本单无关」）
+
+- **① 目标**：`TEST_DATABASE_DSN=… go test ./pkg/storage -count=1` 一条命令能跑完整个真库套件。
+- **② 上下文（施工前实测）**：HEAD 干净 worktree 上同一命令 7.8s 内 14 条用例红在 `SQLSTATE 53300（sorry, too many clients already）`，连 `pool.Ping` 都失败；同批采样 `pg_stat_activity` 峰值 **99/100**（分布：0 → 34 → 40 → … → 88×34 → 99），跑完立刻回落到 **0** ⇒ **不是泄漏，是瞬时并发开池**。根因两条相乘：① 生产入口给每个池 `MinConns=5`，而 `pgxpool` 在**构造时**同步建满 MinConns（77 个用例 = 385 条瞬时需求）；② 33 条用例带 `t.Parallel()`，默认并发 = `GOMAXPROCS`（本机 16），16 个池同时构造即 80 条起。
+- **③ 要求（已按此施工）**：有界池 + 受控并发；**不改断言、不改跳过语义、不把 DB 用例改成无库也能过**。
+- **④ 约束与非目标**：不动生产池参数（`PostgresMaxConns=20` / `PostgresMinConns=5` 原样）；不动 `NewPostgresStore` 的迁移语义；不给生产入口加「测试开关」；宿主 `max_connections` 与 CI 的建库/迁移不在本单。
+- **⑤ 验收（可机械执行）**：带 DSN 一条命令 `ok`（4.975s，峰值 2）；`SKIP_DB_TESTS=1` 仍 `ok`（跳过语义未改）；无 DSN 仍按原口径红（`cooldown_test.go` 的「缺 DSN 默认红、显式 SKIP 才跳」未被削弱）；`go test ./internal/repoguard -run "TestMigratingStoreConstructor|TestNoMigrateConstructor|TestNonMigratingEntryBody"` 仍绿。
+- **⑥ 边界**：只管**测试进程内**的连接预算；不承诺 CI 的库准备（`tools/ci/applymigrations`）之外的 schema 状态。
+- **施工记录（2026-12-01）**：
+  - `pkg/storage/postgres.go`：池构造抽成 `connectPostgresStoreWithLimits(ctx, dsn, maxConns, minConns)`，生产入口 `connectPostgresStore` 传常量 —— **行为零变化**，只是把「上限」变成可参数化的一处。
+  - 新增 `pkg/storage/testdb_pool_test.go`：`openStorageTestStore(t, ctx, dsn)` = 有界池（`MaxConns=4`、`MinConns=0`，构造时不开连接）+ 槽位信号量（同时最多 8 个测试池，`t.Cleanup` 归还；峰值上界 8×4=32）。测试内自己 `store.Close()` 的重启用例照常工作（`pgxpool.Pool.Close` 幂等）。
+  - 12 个 `new*TestStore` helper 统一改走该入口；`TestNewPostgresStoreConnected_Connects` **刻意**直连生产的不迁移入口 —— DATA-09 护栏要求「默认构建的测试确实在用这个入口」，否则「生产侧零调用方」那条绿不可信。
+  - **数字**：改前 峰值 99/100、14 条用例红、7.8s、尾连接 0；改后 峰值 2、0 红、4.975s（另两条同口径复跑 5.303s / 5.677s）、尾连接 0。
+  - **环境前置（如实登记）**：测试库需先 `TEST_DATABASE_DSN=… go run ./tools/ci/applymigrations` 迁到最新；否则会看到 `quant.risk_cooldown_state` 不存在、`factor_registrations.run_spec_hash` 缺失这类 **schema 漂移**红（与本单无关，CI 的 Test job 本就执行该步）。
+
+
 ### CORE-E2E-STACK-PRECONDITIONS · e2e 两条环境红的判定、订正与「未验证」口径 [P2] ✅ 2026-12-01
 
 > 来源：2026-12-01 上级「要判定不要变绿」+ 同日收紧「别留一个看起来绿了但什么都没证明的用例」· 对象：`e2e/tests/integration_test.go`
