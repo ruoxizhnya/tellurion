@@ -39,6 +39,8 @@ type RiskManager struct {
 	logger          zerolog.Logger
 	config          RiskManagerConfig
 	freeze          freezeState
+	// breaker 是装配期注入的熔断状态机（nil = 本 run 未接熔断闸）。
+	breaker *BreakerState
 }
 
 // NewRiskManager creates a new RiskManager with all components.
@@ -102,7 +104,8 @@ func (rm *RiskManager) CalculatePosition(ctx context.Context, signal domain.Sign
 	}
 	// V-35.P2：冻结期间不产出新仓位（新开仓 / 加仓）。放在参数校验之后，
 	// 坏参数仍然先报参数错 —— 冻结不该掩盖调用方的 bug。
-	if err := rm.CheckOpen(); err != nil {
+	// V-36.P3：熔断接管态走同一条闸（`AdmitIntent`），开仓路径与动作分级共用判定。
+	if err := rm.AdmitIntent(ActionOpen); err != nil {
 		return domain.PositionSize{}, err
 	}
 	if portfolio == nil || portfolio.TotalValue <= 0 {
@@ -514,4 +517,56 @@ type freezeState struct {
 	mu     sync.RWMutex
 	frozen bool
 	reason string
+}
+
+// ── V-36.P3（E-V36-1 core 腿）：熔断接管后的动作分级 ─────────────────
+//
+// 接管态下**确定性执掌**：动作按类别判，不按调用方口头描述判。
+//   - `open` / `add`：拒绝（接管态与冻结态都拒）；
+//   - `reduce` / `flatten`：放行 —— 保护性减仓是接管态唯一该鼓励的动作；
+//   - 未知类别：报错（写错字符串不得静默变成放行）。
+//
+// 熔断状态机由装配层注入（`SetBreaker`）；未注入 = 本 run 没接熔断闸，
+// 但「缺闸门 = 放行」的口径由 `NewFirewall` 挡在装配期（那里 Breaker 必填），
+// 本方法只负责「已注入时必定判」。
+
+// ActionKind 是动作类别（接管态判定的输入）。
+type ActionKind string
+
+const (
+	// ActionOpen 是新开仓。
+	ActionOpen ActionKind = "open"
+	// ActionAdd 是加仓（已有仓位上继续买入）。
+	ActionAdd ActionKind = "add"
+	// ActionReduce 是部分减仓。
+	ActionReduce ActionKind = "reduce"
+	// ActionFlatten 是清仓/保护性平仓。
+	ActionFlatten ActionKind = "flatten"
+)
+
+// SetBreaker 注入熔断状态机（装配期调用；并发期改注入会让两笔单看到不同闸门）。
+func (rm *RiskManager) SetBreaker(breaker *BreakerState) { rm.breaker = breaker }
+
+// Breaker 返回注入的熔断状态机（未注入返回 nil）。
+func (rm *RiskManager) Breaker() *BreakerState { return rm.breaker }
+
+// AdmitIntent 按动作类别判定能否进入执行。
+func (rm *RiskManager) AdmitIntent(action ActionKind) error {
+	switch action {
+	case ActionReduce, ActionFlatten:
+		// 保护性减仓/平仓不受冻结与熔断约束（V-35.P2 / V-36.P3）。
+		return nil
+	case ActionOpen, ActionAdd:
+		if err := rm.CheckOpen(); err != nil {
+			return err
+		}
+		if rm.breaker != nil {
+			if err := rm.breaker.CheckOpen(); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("risk: 未知动作类别 %q（只接受 open/add/reduce/flatten）—— 认不出的动作不得默认放行", action)
+	}
 }

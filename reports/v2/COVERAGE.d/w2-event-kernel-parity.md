@@ -62,6 +62,13 @@
   （`pkg/risk` 入口 `TestCooldown` / `TestFreezeScope`，破坏验证留痕）
 - `E-V35-2` — 日度换手预算：按日记账、超预算拒绝且不记账、与裁剪器同一入口
   可见降级、不足 1 股拒绝（`pkg/risk` 入口 `TestTurnoverBudget`，破坏验证留痕）
+- `E-V36-1` — 熔断接管动作分级：open/add 拒绝、reduce/flatten 放行、未知类别报错、
+  回撤收敛不自动解除、解除必须带理由（`pkg/risk` 入口 `TestBreakerTakeover`，
+  破坏验证留痕；§3 矩阵的 contracts/risk 仓阈值腿依赖 I-V33.P2 `parameter_bounds`，
+  依赖未成立，另行挂起）
+- `E-V36-3` — 熔断恢复演练：触发→接管→确认→恢复→可重复接管
+  （`e2e/v2` 入口 `TestCircuitBreakerRecovery`，破坏验证留痕；§3 归类 X，
+  动作级 `pkg/trading` 腿不在本批边界内）
 
 ## 归类订正与说明
 

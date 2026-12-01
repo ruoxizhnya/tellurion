@@ -1,0 +1,67 @@
+# E-V36-1 · 熔断接管动作分级（I-V36.P3 core 腿）破坏验证
+
+- 条目：I-V36.P3 —— `pkg/risk` 的 `RiskManager.AdmitIntent`（open/add/reduce/flatten）
+  与 `BreakerState`（观测触发、显式解除）
+- 判据命令：`go test ./pkg/risk -run TestBreakerTakeover -v`
+- 验证环境：独立 worktree `%TEMP%\wt-v36`；变异与还原都在副本内完成。
+- 验证日：2026-12-01
+
+## 口径
+
+- 接管态按**动作类别**判定：`open`/`add` 拒绝，`reduce`/`flatten` 放行，
+  未知类别报错（认不出 ≠ 放行）；
+- `CalculatePosition` 走同一条闸（开仓路径不能绕过 AdmitIntent）；
+- 回撤收敛**不**自动解除；解除必须 `Release(reason)` 且理由非空；
+- 回撤/日亏观测值由上游算好（`BreakerInput`），risk 不重算净值（ADR-048 D6）；
+- 与冻结相互独立：冻结解除不等于接管解除。
+
+## 两处变异（各自注入、跑完即还原）
+
+1. **接管不再拦开仓**：`AdmitIntent` 内 `if rm.breaker != nil {` → `if false {`
+   ⇒ 接管态下 open/add 与 CalculatePosition 都放行。exit 1 + FAIL。
+2. **无理由也能解除**：`BreakerState.Release` 内 `if reason == "" {` → `if false {`
+   ⇒ 「无恢复证据不得解除」失效。exit 1 + FAIL。
+
+## 四要素留痕
+
+```
+manager.go baseline sha256: 9A9356D584587A1242DE7300E452089B79FF356B0D262E6D9787E4A413F4D024 bytes 18806
+breaker.go baseline sha256: 2F65301A3379F537B2914DAFA0C2009A3AE9EDFFA36A8C81A37D24C3748130BE bytes 6299
+===== M1 / breaker gate skipped in AdmitIntent : exit 1 =====
+--- FAIL: TestBreakerTakeover (0.00s)
+    --- FAIL: TestBreakerTakeover/触发后：禁止新开仓/加仓，允许减仓/平仓 (0.00s)
+        breaker_takeover_test.go:66: open 在接管态必须被拒（An error is expected but got nil）
+    --- FAIL: TestBreakerTakeover/接管态下开仓路径（CalculatePosition）被拒 (0.00s)
+        breaker_takeover_test.go:82: An error is expected but got nil.
+    --- FAIL: TestBreakerTakeover/回撤收敛不自动解除：解除必须显式带理由 (0.00s)
+        breaker_takeover_test.go:103: An error is expected but got nil.
+    --- FAIL: TestBreakerTakeover/与冻结独立：冻结解除后接管态仍拦开仓 (0.00s)
+        breaker_takeover_test.go:120: An error is expected but got nil.
+FAIL
+FAIL	tellurion/pkg/risk	0.055s
+FAIL
+===== M2 / breaker released without reason : exit 1 =====
+--- FAIL: TestBreakerTakeover (0.00s)
+    --- FAIL: TestBreakerTakeover/回撤收敛不自动解除：解除必须显式带理由 (0.00s)
+        breaker_takeover_test.go:105: 无理由不得解除（An error is expected but got nil）
+FAIL
+FAIL	tellurion/pkg/risk	0.059s
+FAIL
+manager.go restored sha256: 9A9356D584587A1242DE7300E452089B79FF356B0D262E6D9787E4A413F4D024 bytes 18806
+breaker.go restored sha256: 2F65301A3379F537B2914DAFA0C2009A3AE9EDFFA36A8C81A37D24C3748130BE bytes 6299
+manager.go byte-identical: True
+breaker.go byte-identical: True
+===== restored / green (risk) : exit 0 =====
+ok  	tellurion/pkg/risk	0.054s
+```
+
+- 还原前后 SHA256：`manager.go` 与 `breaker.go` 各自的改坏前/还原后摘要完全一致
+  （见上两行 baseline 与 restored），字节数 18806 / 6299，逐字节一致（全文 `-ceq` 均 True）。
+- 复绿退出码：0。
+
+## 挂起说明（依赖未成立）
+
+设计 §3 把 E-V36-1 的判据写成 `go test ./risk -run TestCircuitParams -v`（contracts /
+risk 仓，I-V36.P2 的 `parameter_bounds` 可选阈值字段）。本批只落 core 消费端与动作分级；
+contracts + risk 仓的阈值参数腿依赖 I-V33.P2 的 `parameter_bounds`，**依赖未成立**，
+不在此自造替代字段。core 侧判据（本条用例）已完整。
