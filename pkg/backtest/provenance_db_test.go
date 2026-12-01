@@ -108,7 +108,7 @@ func TestRunProvenance_CooldownIdentityRoundTrip(t *testing.T) {
 	// ① 读回的 hash == 「带判据帧」的复算值。复算用的是同一条 builder，
 	//    唯一差别就是 identity 这一项 —— 所以它对不上只可能是「库里那一行
 	//    记的不是这份身份」。
-	withIdentity, err := eng.buildRunProvenance(state, days, pool, nil,
+	withIdentity, _, err := eng.buildRunProvenance(state, days, pool, nil,
 		"", "", adjustmentBasisUnpinned, identity, nil)
 	require.NoError(t, err)
 	assert.Equal(t, withIdentity.RunSpecHash, got.RunSpecHash,
@@ -116,7 +116,7 @@ func TestRunProvenance_CooldownIdentityRoundTrip(t *testing.T) {
 
 	// ② 同一份输入、不带判据帧 ⇒ 另一个 hash：证明库里的这一行确实把参数算进了身份，
 	//    而不是「有没有判据都撞成同一个 hash」。
-	withoutIdentity, err := eng.buildRunProvenance(state, days, pool, nil,
+	withoutIdentity, _, err := eng.buildRunProvenance(state, days, pool, nil,
 		"", "", adjustmentBasisUnpinned, "", nil)
 	require.NoError(t, err)
 	assert.NotEqual(t, withoutIdentity.RunSpecHash, got.RunSpecHash,
@@ -135,7 +135,7 @@ func TestRunProvenance_CooldownIdentityRoundTrip(t *testing.T) {
 	otherPolicy := cooldownPolicyFixture(3, 3, 400)
 	otherIdentity, err := otherPolicy.Identity()
 	require.NoError(t, err)
-	withOther, err := eng.buildRunProvenance(state, days, pool, nil,
+	withOther, _, err := eng.buildRunProvenance(state, days, pool, nil,
 		"", "", adjustmentBasisUnpinned, otherIdentity, nil)
 	require.NoError(t, err)
 	require.NotEqual(t, withIdentity.RunSpecHash, withOther.RunSpecHash)

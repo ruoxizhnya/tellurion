@@ -213,7 +213,7 @@ func (l *Loop) monitor(ctx context.Context, cancel context.CancelFunc, runID str
 
 func (l *Loop) reportCompleted(ctx context.Context, runID string, outcome Outcome) {
 	l.retry(ctx, runID, func() error {
-		return l.Client.Complete(ctx, runID, l.WorkerID, outcome.ResultStatus, outcome.ResultURI)
+		return l.Client.Complete(ctx, runID, l.WorkerID, outcome.ResultStatus, outcome.ResultURI, outcome.ShadowSpec)
 	})
 }
 

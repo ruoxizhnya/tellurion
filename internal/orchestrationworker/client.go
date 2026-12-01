@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/ruoxizhnya/tellurion-contracts/run"
+	"github.com/ruoxizhnya/tellurion-contracts/shadow"
 )
 
 // MaxResponseBytes 是 worker 侧单个响应的读取上限（run_spec 可能较大，
@@ -159,13 +160,18 @@ func (c *Client) RenewLease(ctx context.Context, runID, workerID string) error {
 }
 
 // Complete 上报 completed / invalid 结论。resultURI 是 core 结果的指针。
-func (c *Client) Complete(ctx context.Context, runID, workerID, resultStatus, resultURI string) error {
+//
+// spec 是本 run 的口径锁档（V-25.P2）：编排侧据此落 `kind=shadow_spec` 证据，
+// 后续影子对照收单按 `baseline.run_id` 读它搬运指纹。nil = 本次执行没有产出
+// 锁档（非回测内核），字段不上线。
+func (c *Client) Complete(ctx context.Context, runID, workerID, resultStatus, resultURI string, spec *shadow.Spec) error {
 	body := struct {
-		WorkerID     string `json:"worker_id"`
-		Status       string `json:"status"`
-		ResultStatus string `json:"result_status"`
-		ResultURI    string `json:"result_uri"`
-	}{WorkerID: workerID, Status: "completed", ResultStatus: resultStatus, ResultURI: resultURI}
+		WorkerID     string       `json:"worker_id"`
+		Status       string       `json:"status"`
+		ResultStatus string       `json:"result_status"`
+		ResultURI    string       `json:"result_uri"`
+		ShadowSpec   *shadow.Spec `json:"shadow_spec,omitempty"`
+	}{WorkerID: workerID, Status: "completed", ResultStatus: resultStatus, ResultURI: resultURI, ShadowSpec: spec}
 	return c.post(ctx, "/api/runs/jobs/"+pathEscape(runID)+"/result", body, nil)
 }
 

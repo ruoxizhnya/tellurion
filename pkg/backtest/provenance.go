@@ -343,11 +343,21 @@ func (e *Engine) recordRunProvenance(
 	}
 	adjustmentBasis := e.datasetAdjustmentBasis(adj, datasetIdentity.AdjustmentBasis)
 
-	rec, err := e.buildRunProvenance(state, tradingDays, runUniverse, adj,
+	rec, runSpecInput, err := e.buildRunProvenance(state, tradingDays, runUniverse, adj,
 		riskRules.Hash, datasetIdentity.DataVersion, adjustmentBasis, cooldownIdentity, identityPtr)
 	if err != nil {
 		return err
 	}
+
+	// V-25.P2：影子对照的口径锁在这里生产 —— 与 run_spec_hash 同一份生效值。
+	// 只有显式注入 sink 的调用方（orchestration worker）才会走到这里；锁不出来的
+	// run 不能带着「未定义口径」跑完再上报（那会让上游闸门拿不到同口径证明）。
+	if err := e.emitShadowCaliber(ctx, runSpecInput); err != nil {
+		logger.Error().Err(err).Str("shadow_caliber_status", "rejected").
+			Msg("shadow caliber rejected — refusing to report a run without an agreed comparison caliber")
+		return err
+	}
+
 	if err := sink.SaveRunProvenance(ctx, rec); err != nil {
 		return err
 	}
@@ -370,6 +380,10 @@ func (e *Engine) recordRunProvenance(
 // buildRunProvenance 把一次 run 的生效输入折成 RunProvenanceRecord。
 //
 // 单独拆出来是为了让「改一个分量 ⇒ hash 变」可以被直接测（不必每次起整轮回测）。
+//
+// 第三个返回值是本 run 的 RunSpecInput —— 影子对照口径锁（`shadow.Lock`）必须
+// 与 run_spec_hash **用同一份生效值**，否则会出现「跑的是 A、锁的是 B」。所以
+// 这里把组装好的 spec 交出去，而不是让调用方再拼一遍。
 func (e *Engine) buildRunProvenance(
 	state *BacktestState,
 	tradingDays []time.Time,
@@ -380,21 +394,21 @@ func (e *Engine) buildRunProvenance(
 	adjustmentBasis string,
 	cooldownIdentity string,
 	identity *StrategyAssetIdentity,
-) (*persistence.RunProvenanceRecord, error) {
+) (*persistence.RunProvenanceRecord, contracts.RunSpecInput, error) {
 	params := state.Params
 
 	fillTiming, err := ResolveFillTiming(params.FillTiming)
 	if err != nil {
-		return nil, fmt.Errorf("run provenance: %w", err)
+		return nil, contracts.RunSpecInput{}, fmt.Errorf("run provenance: %w", err)
 	}
 
 	effParams, paramsJSON, err := effectiveStrategyParams(params.StrategyName, params.Params)
 	if err != nil {
-		return nil, err
+		return nil, contracts.RunSpecInput{}, err
 	}
 	paramsHash, err := contracts.ParamsHash(effParams)
 	if err != nil {
-		return nil, fmt.Errorf("run provenance: params_hash: %w", err)
+		return nil, contracts.RunSpecInput{}, fmt.Errorf("run provenance: params_hash: %w", err)
 	}
 
 	// 口径由调用方决定（recordRunProvenance 取 data 回显值）：这里不再自己
@@ -444,7 +458,7 @@ func (e *Engine) buildRunProvenance(
 			h, err := strategy.ManifestHash(*identity.Manifest)
 			if err != nil {
 				// 声明自相矛盾却要跑 = 拿一份无法复现的身份出结果，直接终止。
-				return nil, fmt.Errorf("run provenance: strategy manifest: %w", err)
+				return nil, contracts.RunSpecInput{}, fmt.Errorf("run provenance: strategy manifest: %w", err)
 			}
 			manifestHash = h
 		}
@@ -507,7 +521,7 @@ func (e *Engine) buildRunProvenance(
 
 	runSpecHash, err := spec.Hash()
 	if err != nil {
-		return nil, fmt.Errorf("run provenance: run_spec_hash: %w", err)
+		return nil, contracts.RunSpecInput{}, fmt.Errorf("run provenance: run_spec_hash: %w", err)
 	}
 
 	return &persistence.RunProvenanceRecord{
@@ -524,7 +538,7 @@ func (e *Engine) buildRunProvenance(
 		EngineVersion:       spec.EngineVersion,
 		FillTiming:          fillTiming.String(),
 		RiskRulesHash:       spec.RiskRulesHash,
-	}, nil
+	}, spec, nil
 }
 
 // ── V-20.P4（E-V20-3）：归一化口径的 provenance ──────────────────────

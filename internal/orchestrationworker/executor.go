@@ -12,6 +12,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
+	"github.com/ruoxizhnya/tellurion-contracts/shadow"
 
 	"tellurion/pkg/backtest"
 	"tellurion/pkg/persistence"
@@ -28,11 +29,15 @@ type ResultSink interface {
 	Save(ctx context.Context, resp *contracts.BacktestResponse) error
 }
 
-// Outcome 是执行结论（编排侧要的三个值）。
+// Outcome 是执行结论（编排侧要的四个值）。
 type Outcome struct {
 	ResultStatus string // completed / invalid / failed
 	ResultURI    string // 结果指针；failed 时为空
 	Error        string // failed 时的原因
+	// ShadowSpec 是本 run 的口径锁档（V-25.P2）：由引擎在 run 启动时用**实际
+	// 生效值**锁出，随完成上报带给编排侧落 `kind=shadow_spec` 证据。
+	// nil = 本次执行没有产出锁档（非回测内核 / 引擎未走 provenance 路径）。
+	ShadowSpec *shadow.Spec
 }
 
 // ArtifactPublisher 是 run 终态后的产物发布钩子（QT-78）。
@@ -109,6 +114,16 @@ func (e *Executor) Execute(ctx context.Context, req contracts.BacktestRequest) (
 		e.recordFailure(ctx, req.RunID, msg)
 		return Outcome{ResultStatus: string(contracts.StatusFailed), Error: msg}, nil
 	}
+
+	// V-25.P2：引擎在 run 启动时把口径锁档交回这里（同一份生效值，不是请求原文）。
+	// 没有锁档的实现（非回测内核）保持 nil —— 编排侧只在影子对照收单时要求它，
+	// 普通 run 不为「没有锁档」而失败。
+	var lockedShadow *shadow.Spec
+	ctx = backtest.WithShadowSpecSink(ctx, func(s shadow.Spec) {
+		locked := s
+		lockedShadow = &locked
+	})
+
 	resp, err := runner.RunBacktest(ctx, req)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -153,6 +168,7 @@ func (e *Executor) Execute(ctx context.Context, req contracts.BacktestRequest) (
 	return Outcome{
 		ResultStatus: resp.Status,
 		ResultURI:    ResultURI(resp.ID),
+		ShadowSpec:   lockedShadow,
 	}, nil
 }
 
