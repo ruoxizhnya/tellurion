@@ -39,6 +39,11 @@ func registerWalkForwardRoutes(
 		// （见 handlers_windowlock.go 的文件头：编排需要一个「只签计划」的入口，
 		// 不该为了拿锁再执行一遍 WFA）。
 		wf.POST("/window-lock", issueWindowLockHandler(logger))
+		// 逐窗指标的读面端点：编排 / analytics 把子 run 的逐窗指标递进来，
+		// 由本仓**唯一**那份聚合实现（walkforward.MetricsFor）出汇总与启发式
+		// 分数。不跑回测、不落库、不签发凭证 —— 它只是把算法搬到读面上，
+		// 避免下游再写第二份 overfit_score（见 handlers_walkforward_metrics.go 文件头）。
+		wf.POST("/metrics", runWindowMetricsHandler(logger))
 	}
 }
 

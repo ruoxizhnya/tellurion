@@ -952,6 +952,51 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
 
+  /api/walkforward/metrics:
+    post:
+      tags: [WalkForward]
+      summary: Aggregate per-window metrics into a walk-forward summary
+      description: |
+        V-27.P3 的**读面**端点：把逐窗指标算成汇总（`avg_test_sharpe` / `pass_rate`
+        / `overfit_score` / `prob_no_overfit` / `stability_score` …）与逐窗比值。
+
+        与 `POST /api/walkforward` 的区别：本端点**不跑回测**、不取行情、不写库、
+        不签发凭证。它存在的唯一理由是「口径只有一份」—— 这些汇总与启发式分数在
+        core 里已由报告实现产出（同一对未导出函数），编排 / analytics 拆开子 run
+        自己跑完之后，把逐窗指标递进来即可得到同口径汇总，不必各写一份
+        `overfit_score`。
+
+        输入约束（fail-closed）：
+
+        1. `windows` **不得为空**：空列表会算出一份全 0 的「报告」。
+        2. 每窗四个数值**必填**：缺 `train_sharpe` 会让比值变成「无定义」、缺
+           `test_sharpe` 会把这一窗算成失败窗 —— 两者都会静默改写 `pass_rate` 与
+           `overfit_score`，所以缺字段是 `400` 并点名 `windows[i]`，不按 0 兜底。
+        3. 窗口数上限 2000（聚合是 O(n)，没有外部 I/O；上限只防误用）。
+
+        无定义的表达：`oos_vs_train` 在 `train_sharpe` 落在 0 附近时无定义，相关
+        聚合项写成 `null`（**不是** 0），并在 `undefined_metrics` 里给理由。JSON
+        表达不了 NaN，这里也不会出现 NaN。
+
+        已知边界：本端点不做任何持久化，同一个输入永远给同一份输出；它不校验
+        这些数字从哪来（是否真的来自锁定的测试窗是编排侧的事）。
+      operationId: aggregateWalkForwardMetrics
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WalkForwardMetricsRequest'
+      responses:
+        '200':
+          description: 汇总指标
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalkForwardMetricsSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
   # ============================================================
   # Batch
   # ============================================================
@@ -6389,6 +6434,106 @@ components:
         issued_at:
           type: string
           format: date-time
+
+    WalkForwardMetricsRequest:
+      type: object
+      description: >-
+        逐窗指标输入。窗号按数组顺序从 1 起（与测试窗锁的 fold 编号同口径）。
+        每窗四个数值**必填**：缺字段是 400 并点名 `windows[i]`，不按 0 兜底
+        （缺 `test_sharpe` 会把这一窗算成失败窗，缺 `train_sharpe` 会让比值无定义，
+        两者都会静默改写 `pass_rate` 与 `overfit_score`）。
+      required: [windows]
+      properties:
+        windows:
+          type: array
+          minItems: 1
+          maxItems: 2000
+          items:
+            type: object
+            required: [train_sharpe, test_sharpe, test_return, test_max_drawdown]
+            properties:
+              train_sharpe:
+                type: number
+              test_sharpe:
+                type: number
+              test_return:
+                type: number
+                description: 测试段年化收益（小数，0.10 = 10%）。
+              test_max_drawdown:
+                type: number
+                description: 测试段最大回撤（正数表示回撤幅度）。
+
+    WalkForwardMetricsSummary:
+      type: object
+      description: >-
+        与 `WalkForwardReport` 的汇总字段**同源同口径**（同一份聚合实现），
+        字段名也一致；`folds` 只回逐窗比值（其余指标就是请求里递进来的原始数）。
+        可无定义的聚合项为 `null` 并在 `undefined_metrics` 里给理由，绝不写 0。
+      required:
+        - windows
+        - avg_test_sharpe
+        - avg_test_return
+        - avg_test_max_drawdown
+        - avg_degradation
+        - pass_rate
+        - std_test_sharpe
+        - std_degradation
+        - overall_pass
+        - overfit_score
+        - prob_no_overfit
+        - stability_score
+        - folds
+      properties:
+        windows:
+          type: integer
+        avg_test_sharpe:
+          type: number
+        avg_test_return:
+          type: number
+        avg_test_max_drawdown:
+          type: number
+        avg_degradation:
+          type: number
+          nullable: true
+          description: 逐窗 `oos_vs_train` 的均值；任一窗无定义时整项为 null。
+        pass_rate:
+          type: number
+          description: 测试段 sharpe > 0 的窗占比（0~1）。
+        std_test_sharpe:
+          type: number
+        std_degradation:
+          type: number
+          nullable: true
+          description: 有定义的比值样本的样本标准差；一窗都没有定义时为 null。
+        overall_pass:
+          type: boolean
+        overfit_score:
+          type: number
+          description: >-
+            衰减分档启发式分数（0~1，越大越「衰减明显」）。REV-20：不是过拟合的
+            统计度量，字段名为历史遗留。
+        prob_no_overfit:
+          type: number
+        stability_score:
+          type: number
+        folds:
+          type: array
+          items:
+            type: object
+            required: [index, oos_vs_train]
+            properties:
+              index:
+                type: integer
+                description: 窗号，从 1 起。
+              oos_vs_train:
+                type: number
+                nullable: true
+                description: 测试段 sharpe / 训练段 sharpe；训练段在 0 附近时无定义（null）。
+        undefined_metrics:
+          type: array
+          description: 无定义项的机器可读理由（逐条点名到字段）。
+          items:
+            type: string
 
     WalkForwardReport:
       type: object

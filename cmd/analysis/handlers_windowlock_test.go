@@ -158,8 +158,8 @@ func TestWindowLock_RejudgeRejectsTampering(t *testing.T) {
 	tamperGap.Gap = run.PurgeEmbargoSpec{PurgeDays: 1, EmbargoDays: 1}
 
 	for name, lock := range map[string]run.OOSLock{
-		"折被改":  tamperFold,
-		"参数被改": tamperParams,
+		"折被改":   tamperFold,
+		"参数被改":  tamperParams,
 		"隔离带被改": tamperGap,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -198,13 +198,13 @@ func TestWindowLock_RejectsBadPayload(t *testing.T) {
 	tooShort := windowLockRequest(t, short)
 
 	tests := map[string]run.WindowLockRequest{
-		"缺隔离带":    noGap,
+		"缺隔离带":     noGap,
 		"隔离带两项皆 0": zeroGap,
-		"日历为空":    noDays,
-		"日历乱序":    windowLockRequest(t, unsorted),
-		"日历重复":    windowLockRequest(t, dup),
-		"日期形状不对":  windowLockRequest(t, badShape),
-		"日历太短":    tooShort,
+		"日历为空":     noDays,
+		"日历乱序":     windowLockRequest(t, unsorted),
+		"日历重复":     windowLockRequest(t, dup),
+		"日期形状不对":   windowLockRequest(t, badShape),
+		"日历太短":     tooShort,
 	}
 	for name, req := range tests {
 		t.Run(name, func(t *testing.T) {

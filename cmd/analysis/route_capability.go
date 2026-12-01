@@ -73,8 +73,11 @@ var analysisRouteCapabilities = map[string]AnalysisCapability{
 	"POST /api/walkforward/window-lock": CapabilityAnalysisRead,
 
 	// 只读 POST（纯计算，不写库）—— 只需要 run:read。
-	"POST /api/v1/ohlcv/bulk":           CapabilityAnalysisRead,
-	"POST /api/expression/validate":     CapabilityAnalysisRead,
+	"POST /api/v1/ohlcv/bulk":       CapabilityAnalysisRead,
+	"POST /api/expression/validate": CapabilityAnalysisRead,
+	// V-27.P3 读面：逐窗指标聚合既不跑回测也不落库，不该拿 run:execute 当放行券
+	// （route_capability_test 把 run:execute 钉在那两条运行触发路由上）。
+	"POST /api/walkforward/metrics":     CapabilityAnalysisRead,
 	"POST /api/risk/calculate_position": CapabilityAnalysisRead,
 	"POST /api/risk/check_stoploss":     CapabilityAnalysisRead,
 	"POST /api/risk/detect_regime":      CapabilityAnalysisRead,

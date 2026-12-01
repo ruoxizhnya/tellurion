@@ -386,14 +386,9 @@ func (wf *WalkForwardEngine) runSingleWindow(
 
 	trainSharpe := trainBR.SharpeRatio
 	testSharpe := testBR.SharpeRatio
-	// REV-20 语义澄清：两段是**同参数独立回测**，这个比值只回答「B 段行情里
-	// 策略表现是 A 段的几倍」，不回答「有没有过拟合」——没有优化步骤就
-	// 谈不上 in-sample 拟合。字段名 OOSvsTrain 是历史遗留（json tag 不动，
-	// 避免破坏 API 兼容），含义以此注释为准。
-	oosVsTrain := math.NaN()
-	if trainSharpe > 1e-9 {
-		oosVsTrain = testSharpe / trainSharpe
-	}
+	// 比值口径只有一处定义（`OOSvsTrainRatio`）：读面端点的逐窗指标也调它，
+	// 否则「train_sharpe≈0 时无定义」这条判据会出现两份阈值。
+	oosVsTrain := OOSvsTrainRatio(trainSharpe, testSharpe)
 
 	return &domain.WalkForwardResult{
 		WindowIndex:     windowIdx + 1,

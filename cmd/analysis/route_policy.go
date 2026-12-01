@@ -76,6 +76,19 @@ var analysisRoutePolicy = authz.Policy{
 		// QT-69：表达式静态校验（Parse + 闸门）。纯计算、不写库、不触行情，
 		// viewer 也应能做——与风险三条同一档。
 		"POST /api/expression/validate",
+
+		// V-27.P3 读面：逐窗指标聚合（`POST /api/walkforward/metrics`）。
+		//
+		// 它**不是**运行触发的出网腿：不跑回测、不取行情、不写库、不签发凭证，
+		// 只把调用方递来的逐窗指标喂给本仓唯一那份聚合实现（walkforward.MetricsFor）。
+		// 放进 ReadOnlyPOST 而不是 Service 档，理由有两条：
+		//   ① 语义是「把已有数字算成汇总」，与 /api/expression/validate 同类，
+		//      不属于「能起一次运行」的那一档；
+		//   ② Service 档是「无人干预出网腿」的白名单（回测 / walk-forward /
+		//      窗口锁签发），往里塞一条纯读面计算会让那道闸的语义糊掉。
+		// 编排 / analytics 的服务令牌照样能调（本档是「任意已认证」），能力面的
+		// 要求是 run:read（服务令牌本来就有）。
+		"POST /api/walkforward/metrics",
 	},
 
 	// ── ReadOnlyGET：显式登记的读端点（QT-72）──
