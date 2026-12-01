@@ -109,7 +109,7 @@ func TestRunProvenance_CooldownIdentityRoundTrip(t *testing.T) {
 	//    唯一差别就是 identity 这一项 —— 所以它对不上只可能是「库里那一行
 	//    记的不是这份身份」。
 	withIdentity, _, err := eng.buildRunProvenance(state, days, pool, nil,
-		"", "", adjustmentBasisUnpinned, identity, nil)
+		got.RiskRulesHash, "", adjustmentBasisUnpinned, identity, nil)
 	require.NoError(t, err)
 	assert.Equal(t, withIdentity.RunSpecHash, got.RunSpecHash,
 		"读回的 run_spec_hash 必须等于「带判据帧」的复算值（落库无损）")
@@ -117,7 +117,7 @@ func TestRunProvenance_CooldownIdentityRoundTrip(t *testing.T) {
 	// ② 同一份输入、不带判据帧 ⇒ 另一个 hash：证明库里的这一行确实把参数算进了身份，
 	//    而不是「有没有判据都撞成同一个 hash」。
 	withoutIdentity, _, err := eng.buildRunProvenance(state, days, pool, nil,
-		"", "", adjustmentBasisUnpinned, "", nil)
+		got.RiskRulesHash, "", adjustmentBasisUnpinned, "", nil)
 	require.NoError(t, err)
 	assert.NotEqual(t, withoutIdentity.RunSpecHash, got.RunSpecHash,
 		"库里的这一行必须带判据帧 —— 否则判据参数没有进身份")
