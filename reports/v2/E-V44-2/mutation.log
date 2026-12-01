@@ -1,0 +1,72 @@
+# E-V44-2 · OOS 报告（真栈 WFA）破坏验证
+
+任务：`CORE-V2-EV44-2-OOS-REPORT`。E-V44-2 的判据不是「有一份 md」，而是「报告的样本外身份不可被
+绕过」：隔离带（purge+embargo）必须显式、测试窗锁必须服务端签发、客户端自铸锁不被采信。这三条
+由 `cmd/analysis/handlers_walkforward.go` 把守，本文件留两刀证明它们**能红**。
+
+**纪律**：两刀在独立 worktree（`git worktree add %TEMP%\wt-ev442 <HEAD>`）里做；每刀都是
+「改坏 → 跑判据记红 → 逐字节还原 → 再跑复绿」。还原用改坏前的副本覆盖 + sha256 比对，
+**没有对任何非本人的文件做 checkout/restore**。
+
+判据入口：
+
+```
+$ go test ./cmd/analysis -run "TestADV_BandCanNeverBeSkippedSilently|TestADV_LockOmission_CannotBypass|TestADV_LockForgery_ClientLockRejected" -count=1
+```
+
+改坏对象：`cmd/analysis/handlers_walkforward.go`，sha256
+`cab928539bb6ea2dbfe3630e977aa0c6f763332981b1a2876cca0d15a316133a`，
+`git hash-object` = `91f6798e54eb953e98552f5cd380ef1c8286e7d2`（**还原后 = 改坏前**的值）。
+
+基线（改坏前）：
+
+```
+$ go test ./cmd/analysis -run "TestADV_BandCanNeverBeSkippedSilently|TestADV_LockOmission_CannotBypass|TestADV_LockForgery_ClientLockRejected" -count=1
+ok  	tellurion/cmd/analysis	0.099s
+exit 0
+```
+
+---
+
+## M1 隔离带缺失被静默补默认（purge_embargo nil ⇒ 补 PurgeDays=1）
+
+改动：`req.PurgeEmbargo == nil` 分支由「400 拒收」改为静默塞 `&walkforward.PurgeEmbargoSpec{PurgeDays: 1}`。
+
+```
+--- FAIL: TestADV_BandCanNeverBeSkippedSilently (0.00s)
+    --- FAIL: TestADV_BandCanNeverBeSkippedSilently/完全不传隔离带 (0.00s)
+            	Error:      	Not equal:
+            	            	expected: 400
+FAIL	tellurion/cmd/analysis	0.100s
+exit 1
+```
+
+红在 `TestADV_BandCanNeverBeSkippedSilently/完全不传隔离带` 的 400 断言：缺参数被补成默认值后
+端点返回 200，等于「没有隔离带的报告也能签出」。
+
+还原后：sha256 = `cab928539bb6ea2dbfe3630e977aa0c6f763332981b1a2876cca0d15a316133a`（与改坏前逐字节一致），复跑 exit 0。
+
+## M2 客户端自铸测试窗锁被采信（test_window_lock 分支被短路）
+
+改动：`if req.TestWindowLock != nil { 400 }` 改为 `if false && req.TestWindowLock != nil { ... }`。
+
+```
+--- FAIL: TestADV_LockForgery_ClientLockRejected (0.00s)
+        	Error:      	Not equal:
+        	            	expected: 400
+FAIL	tellurion/cmd/analysis	0.091s
+exit 1
+```
+
+红在 `TestADV_LockForgery_ClientLockRejected` 的 400 断言：自洽的自铸锁被采信，改参不再被拒。
+
+还原后：sha256 = `cab928539bb6ea2dbfe3630e977aa0c6f763332981b1a2876cca0d15a316133a`（与改坏前逐字节一致），复跑 exit 0。
+
+---
+
+## 附带：写截止截断的修复留痕（不是判据放宽）
+
+73.9s 那次「服务端 200 / 客户端空回复」的根因是服务级 `WriteTimeout=60s`（绝对截止），WFA 在
+60s 处被服务端关连接。修复只在 `handlers_walkforward.go` 对本端点延长写截止
+（`extendWriteDeadline`，与同步回测同一处置），不动全局 `WriteTimeout`、不靠调用方调大超时。
+修复后真栈实测：WFA 请求持续 **>14 分钟**仍保持连接、最终收到响应体（见 `oos.md` §4）。

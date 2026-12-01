@@ -73,12 +73,13 @@ func TestV1ElementsReport(t *testing.T) {
 	_, err := os.Stat(repoRelative(t, "reports/v2/E-V44-1/real-stack.md"))
 	require.NoError(t, err, "五要素真栈实测报告不存在：登记面的状态就没有可复核的来源")
 
-	// 缺席项点名的缺件必须真的缺席：有人补了 E-V44-2/3，这里会红。
-	for _, dir := range []string{"reports/v2/E-V44-2", "reports/v2/E-V44-3"} {
-		_, err := os.Stat(repoRelative(t, dir))
-		require.True(t, os.IsNotExist(err),
-			"%s 已存在：V1 的 OOS+身份一档的证据变了，必须重新登记状态而不是让判据继续报 absent", dir)
-	}
+	// E-V44-2 已按真栈 WFA 产出 ⇒ 报告必须真在；E-V44-3（身份冻结）仍不存在 ⇒ 该要素继续 absent。
+	_, err = os.Stat(repoRelative(t, "reports/v2/E-V44-2/oos.md"))
+	require.NoError(t, err, "E-V44-2 已登记为「产出」，报告必须存在（absent 的理由不能再是「报告不存在」）")
+
+	_, err = os.Stat(repoRelative(t, "reports/v2/E-V44-3"))
+	require.True(t, os.IsNotExist(err),
+		"reports/v2/E-V44-3 已存在：OOS+身份一档的证据变了，必须重新登记状态而不是让判据继续报 absent")
 }
 
 // TestV1ElementsClassAggregates：聚合状态只在五项全有证据时才是 present。

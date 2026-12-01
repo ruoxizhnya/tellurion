@@ -335,8 +335,8 @@ func v1Elements() []championEvidenceElement {
 			Element:     v1ElementOOSAndID,
 			Label:       "OOS + 身份（报告 + 门禁 + 冻结，I-V44.P5/P6）",
 			Status:      evidence.StatusAbsent,
-			TestCommand: "POST /api/walkforward（真栈）；reports/v2/E-V44-2/oos.md 与 E-V44-3 冻结报告尚不存在",
-			Missing:     "真栈机制可跑、产出为空（" + v1EvidenceRealStackFile + " §6）：walkforward 200 + oos_status=locked + oos_valid=true + 锁 digest cc6ad8fd…（改参 400 并逐字段点名，锁生效），但 3 票池 10 折全 0 成交；provenance 的 version_hash / risk_rules_hash 为空 ⇒ 身份只覆盖 run_spec 与数据集两维。E-V44-2 报告与 E-V44-3 冻结报告仍不在仓",
+			TestCommand: "POST /api/walkforward（真栈；报告 reports/v2/E-V44-2/oos.md）；E-V44-3 冻结报告尚不存在",
+			Missing:     "E-V44-2 已产出（reports/v2/E-V44-2/oos.md：真栈 WFA，oos_status=locked / oos_valid=true，票池与 digest 见报告）；但 E-V44-3（身份冻结与复现）仍缺：provenance 的 version_hash / risk_rules_hash 为空，冻结只能覆盖 run_spec 与数据集两维（" + v1EvidenceRealStackFile + " §6）。两项齐全前本要素不得报 present",
 		},
 	}
 }

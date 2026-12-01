@@ -73,6 +73,13 @@ func (p walkForwardRequestPayload) engineRequest() backtest.WalkForwardRequest {
 	}
 }
 
+// walkForwardWriteBudget 是 WFA 同步响应的写截止预算。
+//
+// 服务级 `WriteTimeout=60s` 是绝对截止，而 WFA 的时长随「折数 × 窗口」增长；
+// 预算与同步回测同一量级（一次 WFA 最多几十次回测），只对**本端点**延长，
+// 不改 `pkg/bootstrap/server.go` 的全局值。
+const walkForwardWriteBudget = syncBacktestRunBudget + syncBacktestWriteSlack
+
 func runWalkForwardHandler(
 	wfEngine *backtest.WalkForwardEngine,
 	locks *oosLockRegistry,
@@ -176,6 +183,17 @@ func runWalkForwardHandler(
 		// 把服务端签发的锁交给引擎再复判一次：折边界必须与签发时一致这条约束
 		// 落在引擎侧，而不只是本层自查。
 		req.TestWindowLock = issued.lock
+
+		// 服务级 WriteTimeout（pkg/bootstrap/server.go，60s）是**绝对**写截止：
+		// 一次 WFA = 折数 × (train+test) 次回测，必然超过 60s。实测 73.9s 那次
+		// 就是服务端日志 200 / 客户端空回复（连接在 60s 处被服务端写截止关掉），
+		// 报告跑完了却送不出去 —— 这不是客户端超时，也不是网关超时。
+		//
+		// 处置与同步回测同一套：只放宽**本端点**的写截止，不动全局 WriteTimeout，
+		// 也不靠调用方调大超时（那只会把「送不出去」掩盖成「偶发失败」）。
+		if err := extendWriteDeadline(c.Writer, walkForwardWriteBudget); err != nil {
+			logger.Warn().Err(err).Msg("failed to extend write deadline for walk-forward; falling back to server WriteTimeout")
+		}
 
 		// 本入口是样本外证据路径：上面已强制显式 purge_embargo（合计 ≥1）并由
 		// 服务端签发锁，因此按 OOSevidenceRun 表态。直调方必须在
