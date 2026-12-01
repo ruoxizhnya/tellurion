@@ -34,6 +34,7 @@ var ErrAuditBroken = errors.New("ledger: 审计流的哈希链不成立（被篡
 // 审计记录的种类词表。
 const (
 	auditKindOrder = "order"
+	auditKindAck   = "ack"
 	auditKindFill  = "fill"
 	auditKindLot   = "lot"
 	auditKindCash  = "cash"
@@ -78,6 +79,17 @@ func (a *AuditWriter) AppendOrder(e OrderLedgerEntry) error {
 		return err
 	}
 	return a.append(auditKindOrder, e)
+}
+
+// AppendAck 追加一条落账确认（I-V36.P5）。
+//
+// 确认必须进审计流：否则「这笔成交被确认过」只在内存里成立，事后重放时
+// 账本会按「无确认」拒绝入账 —— 那才是正确结果，不是 bug。
+func (a *AuditWriter) AppendAck(e AckEntry) error {
+	if err := e.Validate(); err != nil {
+		return err
+	}
+	return a.append(auditKindAck, e)
 }
 
 // AppendFill 追加一条成交记录。
@@ -196,6 +208,14 @@ func ReplayAudit(r io.Reader) (*Book, error) {
 			}
 			if err := book.AppendOrder(entry); err != nil {
 				return nil, fmt.Errorf("ledger: 重放 seq=%d 订单失败: %w", rec.Seq, err)
+			}
+		case auditKindAck:
+			var ack AckEntry
+			if err := json.Unmarshal(rec.Payload, &ack); err != nil {
+				return nil, fmt.Errorf("%w: seq=%d 确认正文解析失败: %v", ErrAuditBroken, rec.Seq, err)
+			}
+			if err := book.AppendAck(ack); err != nil {
+				return nil, fmt.Errorf("ledger: 重放 seq=%d 确认失败: %w", rec.Seq, err)
 			}
 		case auditKindFill:
 			var entry FillLedgerEntry

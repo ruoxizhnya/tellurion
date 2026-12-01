@@ -70,6 +70,10 @@ func TestDecodeArrivalPrice(t *testing.T) {
 			OrderID: "ORD-ARR", DecisionID: "dec-arr", Symbol: "600000.SH", Side: SideBuy,
 			OrderType: "market", Quantity: 1000, ArrivalPrice: arrival, SubmittedAt: at,
 		}))
+		require.NoError(t, book.AppendAck(AckEntry{
+			AckID: "ORD-ARR-A1", OrderID: "ORD-ARR", Seq: 1, Status: AckFilled,
+			Producer: "counter:mock", FilledQuantity: 1000, ConfirmedAt: at.Add(time.Minute),
+		}))
 		require.NoError(t, book.AppendFill(FillLedgerEntry{
 			FillID: "ORD-ARR-F1", OrderID: "ORD-ARR", DecisionID: "dec-arr", Symbol: "600000.SH",
 			Side: SideBuy, Quantity: 1000, Price: 10.05, Fee: 31.15,
@@ -94,6 +98,10 @@ func TestDecodeArrivalPrice(t *testing.T) {
 		require.NoError(t, book.AppendOrder(OrderLedgerEntry{
 			OrderID: "ORD-UNC", DecisionID: "dec-unc", Symbol: "600000.SH", Side: SideBuy,
 			OrderType: "market", Quantity: 1000, ArrivalPrice: arrival, SubmittedAt: at,
+		}))
+		require.NoError(t, book.AppendAck(AckEntry{
+			AckID: "ORD-UNC-A1", OrderID: "ORD-UNC", Seq: 1, Status: AckFilled,
+			Producer: "counter:mock", FilledQuantity: 1000, ConfirmedAt: at.Add(time.Minute),
 		}))
 		require.NoError(t, book.AppendFill(FillLedgerEntry{
 			FillID: "ORD-UNC-F1", OrderID: "ORD-UNC", DecisionID: "dec-unc", Symbol: "600000.SH",

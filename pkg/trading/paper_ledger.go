@@ -14,6 +14,9 @@ package trading
 //     当日无 bar 就记「未覆盖」（带原因），不填 0（ADR-048 D5）。
 //  3. **未接账本 ≠ 错**：`Ledger == nil` 时行为与既有完全一致，只是
 //     `Promotable()` 明确回答「不可晋级」—— 让缺账这件事可见，而不是默认通过。
+//  4. **确认先于成交**（I-V36.P5）：账本只落「已被确认覆盖」的成交，所以 paper
+//     在写成交前先写一条自己产出的落账确认（成交已撮合完成）。这不是把 paper
+//     当成柜台，而是让 paper 与真实通道走同一道门禁：谁也不能凭空造成交。
 //
 // 持仓批次（`ledger.PositionLot`）不在本切片写：它的 `sellable_from` 需要
 // 交易日历（节假日），owner 仍是 tracker/settlement；paper 只写订单与成交。
@@ -31,6 +34,12 @@ import (
 
 // paperVenue 是账本里 paper 成交的场所标记。
 const paperVenue = "paper"
+
+// paperAckProducer 是 paper 会话写落账确认时的产生方标记。
+//
+// 与 broker 侧的确认分开：那边的产生方是柜台/通道适配器，这边是回放撮合器
+// 自己。两者都只是「谁说的」的一部分，不互相顶替。
+const paperAckProducer = "paper:replay"
 
 // parentLedgerRef 是算法父单入账所需的两件事：决策身份与**决策时点**参考价。
 // 子单可能在数日后才到点，不能拿子单报送日的价格冒充 arrival。
@@ -118,6 +127,20 @@ func (s *PaperSession) recordPaperFill(
 	}
 	if err := s.ledgerBook.AppendOrder(order); err != nil {
 		return fmt.Errorf("paper ledger: 订单 %s 入账失败: %w", orderID, err)
+	}
+	// 先确认、后落成交（I-V36.P5）：账本不接受没有确认的成交，这里补的就是
+	// 「回放撮合器确认了这笔单成交这么多」。
+	ack := ledger.AckEntry{
+		AckID:          orderID + "-A1",
+		OrderID:        orderID,
+		Seq:            1,
+		Status:         ledger.AckFilled,
+		Producer:       paperAckProducer,
+		FilledQuantity: fill.Qty,
+		ConfirmedAt:    fill.Date,
+	}
+	if err := s.ledgerBook.AppendAck(ack); err != nil {
+		return fmt.Errorf("paper ledger: 订单 %s 的确认 %s 入账失败: %w", orderID, ack.AckID, err)
 	}
 	entry := ledger.FillLedgerEntry{
 		FillID:       orderID + "-F1",

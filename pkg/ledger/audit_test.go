@@ -31,6 +31,7 @@ func TestDualAudit(t *testing.T) {
 		var buf bytes.Buffer
 		w := NewAuditWriter(&buf)
 		require.NoError(t, w.AppendOrder(order))
+		require.NoError(t, w.AppendAck(filledAck(t, order)))
 		require.NoError(t, w.AppendFill(fill))
 		require.NoError(t, w.AppendCash(CashLedgerEntry{
 			EntryID:      "C-1",
@@ -45,7 +46,7 @@ func TestDualAudit(t *testing.T) {
 
 		records, err := VerifyAudit(bytes.NewReader(buf.Bytes()))
 		require.NoError(t, err)
-		require.Len(t, records, 3)
+		require.Len(t, records, 4)
 		assert.Equal(t, uint64(0), records[0].Seq)
 		assert.Equal(t, auditGenesis, records[0].PrevHash)
 		assert.Equal(t, records[0].Hash, records[1].PrevHash)

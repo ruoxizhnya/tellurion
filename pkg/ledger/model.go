@@ -428,6 +428,9 @@ func (c CashLedgerEntry) Hash() (string, error) {
 // 刻意不提供 Update/Delete：账本一旦可改，「事后复盘」就退化成「看谁改得晚」。
 // 生产落库由 storage 层按同一主键语义实现；这里的内存版让无 DB 用例与
 // paper 回放也能拿到同一套守恒校验。
+//
+// 账本里还挂着一本确认链（`acks`，I-V36.P5）：成交与持仓只能落「已被确认覆盖」
+// 的那一部分，见 `AppendFill` / `AppendLot`。
 type Book struct {
 	mu       sync.RWMutex
 	orders   map[string]OrderLedgerEntry
@@ -436,6 +439,7 @@ type Book struct {
 	fillSeq  []string
 	lots     []PositionLot
 	cash     []CashLedgerEntry
+	acks     *AckChain
 }
 
 // NewBook 返回空账本。
@@ -443,6 +447,7 @@ func NewBook() *Book {
 	return &Book{
 		orders: make(map[string]OrderLedgerEntry),
 		fills:  make(map[string]FillLedgerEntry),
+		acks:   NewAckChain(),
 	}
 }
 
@@ -461,10 +466,69 @@ func (b *Book) AppendOrder(e OrderLedgerEntry) error {
 	return nil
 }
 
+// AppendAck 追加一条落账确认（I-V36.P5）。
+//
+// 链结构（重复 / 乱序 / prev）由 `AckChain` 把关；这里补的是**订单事实**：
+// 确认必须挂在本账本已有的订单上、成交量不得超过委托量、状态与成交量互相
+// 自洽。「确认落到别的订单上」在这两层里都会红，不会静默入账。
+func (b *Book) AppendAck(e AckEntry) error {
+	if err := e.Validate(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	order, ok := b.orders[e.OrderID]
+	if !ok {
+		return fmt.Errorf("%w: ack %q 指向账本内不存在的订单 %q —— 确认不得挂到别处",
+			ErrAckMisattributed, e.AckID, e.OrderID)
+	}
+	if err := ackMatchesOrder(e, order); err != nil {
+		return err
+	}
+	return b.acks.Append(e)
+}
+
+// ackMatchesOrder 校验确认与订单事实是否自洽。
+func ackMatchesOrder(e AckEntry, order OrderLedgerEntry) error {
+	if e.FilledQuantity > order.Quantity+fillEpsilon {
+		return fmt.Errorf("%w: ack %q 确认成交 %.4f 超过订单 %q 的委托量 %.4f —— 确认挂错了订单",
+			ErrAckMisattributed, e.AckID, e.FilledQuantity, order.OrderID, order.Quantity)
+	}
+	switch e.Status {
+	case AckAccepted, AckRejected:
+		if e.FilledQuantity != 0 {
+			return fmt.Errorf("%w: ack %q 是 %s，却带着 %.4f 的确认成交量",
+				ErrEntryInvalid, e.AckID, e.Status, e.FilledQuantity)
+		}
+	case AckPartialFilled:
+		if e.FilledQuantity <= 0 || e.FilledQuantity >= order.Quantity-fillEpsilon {
+			return fmt.Errorf("%w: ack %q 是部分成交，确认成交量 %.4f 应落在 (0, %.4f) 之间",
+				ErrEntryInvalid, e.AckID, e.FilledQuantity, order.Quantity)
+		}
+	case AckFilled:
+		if math.Abs(e.FilledQuantity-order.Quantity) > fillEpsilon {
+			return fmt.Errorf("%w: ack %q 是全部成交，确认成交量 %.4f 应等于委托量 %.4f",
+				ErrEntryInvalid, e.AckID, e.FilledQuantity, order.Quantity)
+		}
+	case AckCancelled:
+		if e.FilledQuantity >= order.Quantity-fillEpsilon {
+			return fmt.Errorf("%w: ack %q 是撤销，但确认成交量 %.4f 已达委托量 %.4f",
+				ErrEntryInvalid, e.AckID, e.FilledQuantity, order.Quantity)
+		}
+	}
+	return nil
+}
+
+// Acks 返回某订单的确认链副本（按追加顺序）。
+func (b *Book) Acks(orderID string) []AckEntry {
+	return b.acks.Entries(orderID)
+}
+
 // AppendFill 追加一条成交记录。
 //
 // 除了记录自身合法，还要求：订单必须在账本内、决策/标的/方向与订单一致、
-// 同一订单的成交总量不超委托量（逐笔守恒）。
+// 同一订单的成交总量不超委托量（逐笔守恒）、**且被确认覆盖**（I-V36.P5：
+// 累计成交不得超过该订单累计已确认的成交量）。
 func (b *Book) AppendFill(e FillLedgerEntry) error {
 	if err := e.Validate(); err != nil {
 		return err
@@ -491,22 +555,44 @@ func (b *Book) AppendFill(e FillLedgerEntry) error {
 		return fmt.Errorf("%w: order_id=%q 委托 %.4f，累计成交 %.4f",
 			ErrOverfill, e.OrderID, order.Quantity, filled)
 	}
+	// 超出已确认量的成交不是成交：那是「账本比柜台先知道」，只能来自本地推测。
+	ack, confirmed := b.acks.tailLocked(e.OrderID)
+	if !confirmed || !ack.Status.fillBearing() {
+		return fmt.Errorf("%w: fill %q 所属订单 %q 最新确认=%q，不足以支撑成交",
+			ErrUnacknowledged, e.FillID, e.OrderID, ack.Status)
+	}
+	if filled > ack.FilledQuantity+fillEpsilon {
+		return fmt.Errorf("%w: fill %q 使订单 %q 累计成交 %.4f，超过已确认量 %.4f",
+			ErrUnacknowledged, e.FillID, e.OrderID, filled, ack.FilledQuantity)
+	}
 	b.fills[e.FillID] = e
 	b.fillSeq = append(b.fillSeq, e.FillID)
 	return nil
 }
 
 // AppendLot 追加一条持仓批次。
+//
+// 持仓由买入成交派生，因此同样受确认门禁约束：某标的的持仓批次合计不得超过
+// 该标的**已确认**的买入量。没有确认的成交不会出现在 `Fills()`，也就不可能
+// 变成持仓 —— 这里再钉一次，防止有人绕过 AppendFill 直接造批次。
 func (b *Book) AppendLot(l PositionLot) error {
 	if err := l.Validate(); err != nil {
 		return err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	booked := l.Quantity
 	for _, existing := range b.lots {
 		if existing.LotID == l.LotID {
 			return fmt.Errorf("%w: lot_id=%q", ErrLedgerDuplicate, l.LotID)
 		}
+		if existing.Symbol == l.Symbol {
+			booked += existing.Quantity
+		}
+	}
+	if confirmed := b.confirmedBuyQuantityLocked(l.Symbol); booked > confirmed+fillEpsilon {
+		return fmt.Errorf("%w: %s 的持仓批次合计 %.4f 超过已确认买入量 %.4f",
+			ErrUnacknowledged, l.Symbol, booked, confirmed)
 	}
 	b.lots = append(b.lots, l)
 	return nil
@@ -578,13 +664,15 @@ func (b *Book) Order(orderID string) (OrderLedgerEntry, bool) {
 
 // CheckConservation 做账本守恒校验（ADR-044 D3 的「账本守恒」在账本侧的落点）。
 //
-// 校验四件事，全部违规用 errors.Join 一次性报出（只报第一条会让修一轮跑一轮）：
+// 校验六件事，全部违规用 errors.Join 一次性报出（只报第一条会让修一轮跑一轮）：
 //
 //  1. 每条成交都能找到订单，且 decision/symbol/side 与订单一致；
 //  2. 同一订单的累计成交量不超过委托量；
 //  3. 现金流水按 (account, currency) 的余额链闭合：上一笔余额 + 本笔变动 = 本笔余额；
 //  4. 每个标的上持仓批次的合计不超过该标的的累计买入成交量
-//     （账本不负责期初持仓，所以只查「不超过」，不查相等）。
+//     （账本不负责期初持仓，所以只查「不超过」，不查相等）；
+//  5. 确认链结构完整（I-V36.P5：每单从第 1 环起连续、prev 闭合、确认号不跨订单）；
+//  6. 每条成交都被确认覆盖（没有确认的成交不得留在账本里）。
 func (b *Book) CheckConservation() error {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -612,11 +700,20 @@ func (b *Book) CheckConservation() error {
 	}
 	for _, orderID := range b.orderSeq {
 		order := b.orders[orderID]
-		if filled := filledByOrder[orderID]; filled > order.Quantity+fillEpsilon {
+		filled := filledByOrder[orderID]
+		if filled > order.Quantity+fillEpsilon {
 			problems = append(problems, fmt.Errorf("%w: order_id=%q 委托 %.4f，累计成交 %.4f",
 				ErrOverfill, orderID, order.Quantity, filled))
 		}
+		if filled > 0 {
+			confirmed := b.ackCoverageLocked(orderID)
+			if filled > confirmed+fillEpsilon {
+				problems = append(problems, fmt.Errorf("%w: order_id=%q 累计成交 %.4f 超过已确认量 %.4f",
+					ErrUnacknowledged, orderID, filled, confirmed))
+			}
+		}
 	}
+	problems = append(problems, b.checkAckChainLocked()...)
 	problems = append(problems, b.checkCashChainLocked()...)
 
 	lotQtyBySymbol := map[string]float64{}
@@ -672,6 +769,48 @@ func (b *Book) filledQuantityLocked(orderID string) float64 {
 		}
 	}
 	return total
+}
+
+// ackCoverageLocked 返回某订单当前被确认覆盖的成交量（调用方持锁）。
+//
+// 取链上累计成交口径的最大值：受理（accepted）/拒绝（rejected）的形状校验
+// 已保证成交量为 0，而「部分成交后撤销」的订单，其已确认成交量记在 cancelled
+// 那一环上 —— 撤销不是「没成交过」。
+func (b *Book) ackCoverageLocked(orderID string) float64 {
+	var covered float64
+	for _, ack := range b.acks.Entries(orderID) {
+		if ack.FilledQuantity > covered {
+			covered = ack.FilledQuantity
+		}
+	}
+	return covered
+}
+
+// confirmedBuyQuantityLocked 返回某标的已确认的买入量（调用方持锁）。
+func (b *Book) confirmedBuyQuantityLocked(symbol string) float64 {
+	var total float64
+	for _, orderID := range b.orderSeq {
+		order := b.orders[orderID]
+		if order.Side != SideBuy || order.Symbol != symbol {
+			continue
+		}
+		total += math.Min(b.ackCoverageLocked(orderID), order.Quantity)
+	}
+	return total
+}
+
+// checkAckChainLocked 校验整条确认链的结构（调用方持锁）。
+//
+// 确认只能经 `AppendAck` 进来（结构由 `AckChain` 当场把关），所以这里再验一遍
+// 只用于兜住「内部不变式被后来的改动破坏」；从存储/审计流批量读回的确认应直接
+// 用 `VerifyAckChain`，那条路径才可能带着缺口。
+func (b *Book) checkAckChainLocked() []error {
+	if entries := b.acks.All(); len(entries) > 0 {
+		if err := VerifyAckChain(entries); err != nil {
+			return []error{err}
+		}
+	}
+	return nil
 }
 
 // contentHash 把记录编码成 canonical JSON 后取 sha256。

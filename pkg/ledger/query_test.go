@@ -22,6 +22,7 @@ func queryFixture(t *testing.T) *Book {
 
 	add := func(order OrderLedgerEntry, fill FillLedgerEntry) {
 		require.NoError(t, book.AppendOrder(order))
+		require.NoError(t, book.AppendAck(filledAck(t, order)))
 		require.NoError(t, book.AppendFill(fill))
 	}
 

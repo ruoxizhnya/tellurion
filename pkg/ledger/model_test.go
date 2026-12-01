@@ -136,6 +136,12 @@ func TestLedgerModel(t *testing.T) {
 		book := NewBook()
 		order := orderFixture(t)
 		require.NoError(t, book.AppendOrder(order))
+		// 柜台先确认 800 股，账本才可能落这 800 股（I-V36.P5）。
+		require.NoError(t, book.AppendAck(AckEntry{
+			AckID: "ORD-1-A1", OrderID: order.OrderID, Seq: 1, Status: AckPartialFilled,
+			Producer: "counter:mock", FilledQuantity: 800,
+			ConfirmedAt: order.SubmittedAt.Add(time.Minute),
+		}))
 
 		partial := fillFixture(t, order)
 		partial.FillID = "F-partial"
@@ -147,6 +153,11 @@ func TestLedgerModel(t *testing.T) {
 		over.Quantity = 300
 		assert.ErrorIs(t, book.AppendFill(over), ErrOverfill)
 
+		require.NoError(t, book.AppendAck(AckEntry{
+			AckID: "ORD-1-A2", OrderID: order.OrderID, Seq: 2, Status: AckFilled,
+			Producer: "counter:mock", FilledQuantity: order.Quantity,
+			ConfirmedAt: order.SubmittedAt.Add(2 * time.Minute),
+		}))
 		rest := fillFixture(t, order)
 		rest.FillID = "F-rest"
 		rest.Quantity = 200
@@ -173,6 +184,7 @@ func TestLedgerModel(t *testing.T) {
 		book := NewBook()
 		order := orderFixture(t)
 		require.NoError(t, book.AppendOrder(order))
+		require.NoError(t, book.AppendAck(filledAck(t, order)))
 		require.NoError(t, book.AppendFill(fillFixture(t, order)))
 		require.NoError(t, book.AppendLot(PositionLot{
 			LotID:        "LOT-1",
