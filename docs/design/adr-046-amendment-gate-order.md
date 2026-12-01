@@ -185,6 +185,13 @@
 
 **落点**：`pkg/turnover/ledger.go`（源 + 类型 + 端口 + 读面 + 失败语义）、`pkg/storage/turnover_ledger.go`（Migration 079 + PG 实现）。判据：`go test ./pkg/storage -run TestTurnover -count=1`（真库，DSN 见 `pkg/testenv`）与 `go test ./pkg/turnover -count=1`；破坏验证见 `reports/v2/E-V35-4/mutation.log`。
 
+**补记（同日，`CORE-V2-W5-V42-TURNOVER-RESTORE`）**：账有了读面，接线还缺两个入口（本条只补入口，`pkg/risk/order_chain.go` 不动）：
+
+1. **读回来的已用往哪儿放**：`risk.TurnoverBudget.Restore`（回填）/ `Reconcile`（核对）。入参 `risk.LedgerDay` 与 `turnover.DayState` 同口径，但 `pkg/risk` **不 import** `pkg/turnover`（装配层搬字段），两侧错误哨兵因此不被打通。同日回填只在权益与日比例**逐位一致**时幂等，否则 `ErrTurnoverBudgetMismatch`；更早的交易日同样拒（额度不得倒回已经用掉的那天）。内存与库内已用差超过 1e-6 即 `ErrTurnoverBudgetDrift`，且核对**只报告不改写**（改哪侧要人裁决）。
+2. **当日账由谁开**：`turnover.Source.EnsureOpen`（惰性开账）—— 先过日历（与 `Open` 同一条路，取数失败与「日历不含当日」都拒且不落库），已开账只读回、**不重开**（重开等于把已用清零），`ErrDayNotOpened` 才落一次开账，读账的**其他**失败直接拒（不得当成「没开账」去开一份新额度）。
+
+判据见 `reports/v2/E-V35-4/restore-and-lazy-open.md`，五条破坏验证见 `reports/v2/E-V35-4/mutation-restore.log`。
+
 ## 12. 手工单接入熔断接管态（2026-12-01 裁决与判定）
 
 **问题**：熔断门要判的是「该不该熔断」。它的两个条件是**接管态**（账户此刻是否已被接管，持久化真相 `quant.risk_breaker_state`）与**阈值触发**（回撤/日亏是否越限，需要权益观测生产者）。后者生产里没有 —— 所以这道门最多只能判一半。

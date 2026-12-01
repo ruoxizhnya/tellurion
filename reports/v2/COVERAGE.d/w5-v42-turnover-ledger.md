@@ -39,3 +39,28 @@
   `TurnoverBudget`「未初始化 ⇒ 拒绝、无预算 ≠ 无约束」同源，也与「读不到 ≠ 没有」一致。
 - **记账源不裁决**：超限成交照记（成交已发生），读面如实给出 `Used > Limit` / `Remaining()==0`，
   由闸门在下单前拒绝下一笔 —— 拒绝入账会让真实换手在重启后消失。
+
+## [T] 补记：预算侧回填 + 惰性开账（`CORE-V2-W5-V42-TURNOVER-RESTORE`，2026-12-01）
+
+- 同属 `I-V35.P3` 的补记腿：上一段给的是**账**（源 + 存储 + 读面），这一段补的是
+  接线要用的**两个入口** —— 账读回来了往哪儿放（`risk.TurnoverBudget.Restore`/`Reconcile`）、
+  当日账由谁开（`turnover.Source.EnsureOpen`）。
+- 本会话文件域：`pkg/risk/{turnover_budget.go,turnover_budget_restore_test.go}`、
+  `pkg/turnover/{ledger.go,ensure_open_test.go}`、`pkg/storage/turnover_budget_restore_test.go`、
+  `docs/TASKS.md`、`docs/design/adr-046-amendment-gate-order.md`、`reports/v2/E-V35-4/`
+- **不碰**：`pkg/risk/order_chain.go`（适用集与接线归 `CORE-V2-W5-V42-TURNOVER-WIRING`）。
+
+### [T] 单测证据
+
+- 补记腿 —— 「回填与惰性开账」三条口径各一条判据（**五种改坏必须红**）：
+  - 回填前拒单、回填后已用 = 库内 `SUM(notional)`（重启不归零）：
+    `TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnoverBudgetRestoreMatchesStoredSum -v`；
+  - 内存与库内不一致要红（内存多记 / 库内多记两个方向）：
+    `TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnoverBudget(ReconcileCatchesUnaccountedFill|RestoreMatchesStoredSum) -v`；
+  - 重启拿新权益回填 ⇒ 拒（额度不得被放大）：
+    `TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnoverBudgetRestoreRejectsNewEquityAfterRestart -v`；
+  - 无库腿（回填/核对的校验与幂等、惰性开账的五条失败语义）：
+    `go test ./pkg/risk -run "TestTurnoverBudget(Restore|Reconcile)" -v`、`go test ./pkg/turnover -run TestEnsureOpen -v`。
+  - 破坏验证：回填归零 / 同日不核权益 / 读账失败即开账 / 摘掉日历裁决 / drift 不报，
+    见 `reports/v2/E-V35-4/mutation-restore.log` 与 `reports/v2/E-V35-4/restore-and-lazy-open.md`。
+

@@ -1,0 +1,132 @@
+# E-V35-4（补记）· 回填与惰性开账 · 破坏验证
+
+任务单 `CORE-V2-W5-V42-TURNOVER-RESTORE`（`docs/TASKS.md`）；设计 `I-V35.P3` / 验收 `E-V35-4`。
+
+**纪律**：五条改坏全部在独立 worktree（`git worktree add %TEMP%\tellurion-turnover-restore-wt HEAD`
++ 拷入本单五个文件）里做，主工作树只承载还原后的内容。真库 = 专用库
+`tellurion_turnover_test`（`127.0.0.1:5432`），**不碰** `:15432` / `:55432`。
+
+改坏与还原的对象两处（改坏前 = 还原后）：
+
+- `pkg/risk/turnover_budget.go`：sha256
+  `b674c654805f502070cc9759abe9a178b9c22df68b5b1d7ffbf27e92bcf97e65`，
+  `git hash-object` = `083e2e82d1cb9909bd253df77e08fc8239436e1d`（M1 / M2 / M5 共同对象）；
+- `pkg/turnover/ledger.go`：sha256
+  `479a51a61a365cb7a76a60e5491973391fed382ade59df77c1701eeffe1c282d`，
+  `git hash-object` = `73a279f6e831b5e7feb1998b4e7c751f6af149cd`（M3 / M4 共同对象）。
+
+worktree 基线（改坏前）：`go test ./pkg/risk ./pkg/turnover -count=1` 与
+`TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnover -count=1` 均 `exit 0`。
+
+---
+
+## M1 回填把已用写 0（要求③：重启归零必须红）
+
+改动：`Restore` 末尾 `b.used = reading.Used` → `b.used = 0`（即「重启后从 0 起算」）。
+
+```
+$ TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnoverBudgetRestoreMatchesStoredSum -count=1
+--- FAIL: TestTurnoverBudgetRestoreMatchesStoredSum (0.09s)
+    turnover_budget_restore_test.go:60: 
+        	Error:      	Max difference between 42500 and 0 allowed is 1e-09, but difference was 42500
+        	Messages:   	重启后已用额度必须从库里读回（归零等于当日额度凭空恢复）
+FAIL
+FAIL	tellurion/pkg/storage	0.153s
+exit 1
+```
+
+**还原**：从主工作树拷回 `pkg/risk/turnover_budget.go`；
+sha256 = `b674c654805f502070cc9759abe9a178b9c22df68b5b1d7ffbf27e92bcf97e65`（改坏前同值），
+`git hash-object` = `083e2e82d1cb9909bd253df77e08fc8239436e1d` —— **逐字节一致**。
+
+## M2 同日不再核对权益（要求④：拿新权益放大额度必须红）
+
+改动：`Restore` 的 `case sameBudgetDay(...)` 分支里删掉 `if b.equity != reading.Equity` 的拒绝。
+
+```
+$ TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnoverBudgetRestoreRejectsNewEquityAfterRestart -count=1
+--- FAIL: TestTurnoverBudgetRestoreRejectsNewEquityAfterRestart (0.08s)
+    turnover_budget_restore_test.go:126: 
+        	Error:      	Expected error with "risk: 账本读回与预算身份不一致 —— 拒绝回填（重启不得改变当日额度）" in chain but got nil.
+        	Messages:   	库里冻结的是 100 万权益，拿 120 万回填必须拒（否则当日额度被放大到 18 万）
+FAIL
+FAIL	tellurion/pkg/storage	0.140s
+exit 1
+```
+
+**还原**：同 M1；sha256 与 `git hash-object` 均与改坏前同值 —— **逐字节一致**。
+
+## M3 读账失败即开账（要求①：读不到 ≠ 没开账，必须红）
+
+改动：`EnsureOpen` 的 `default:` 分支由「包装后拒绝」改成 `return s.ledger.OpenDay(ctx, normalized)`
+（读失败就开一份新额度 —— 数据库抖一下就把当日已用清零）。
+
+```
+$ go test ./pkg/turnover -run TestEnsureOpenFailsClosedOnLoadError -count=1
+--- FAIL: TestEnsureOpenFailsClosedOnLoadError (0.00s)
+    ensure_open_test.go:193: 读账失败必须拒，实际放行
+FAIL
+FAIL	tellurion/pkg/turnover	0.049s
+exit 1
+```
+
+**还原**：从主工作树拷回 `pkg/turnover/ledger.go`；
+sha256 = `479a51a61a365cb7a76a60e5491973391fed382ade59df77c1701eeffe1c282d`（改坏前同值），
+`git hash-object` = `73a279f6e831b5e7feb1998b4e7c751f6af149cd` —— **逐字节一致**。
+
+## M4 摘掉惰性开账的日历裁决（要求：取数失败 ≠ 休市，必须红）
+
+改动：`EnsureOpen` 里删掉 `requireTradingDay` 调用（任何自然日都能开账）。
+
+```
+$ go test ./pkg/turnover -run "TestEnsureOpenRejectsHoliday|TestEnsureOpenFailsClosedOnCalendarError" -count=1
+--- FAIL: TestEnsureOpenFailsClosedOnCalendarError (0.00s)
+    ensure_open_test.go:154: 日历取数失败必须拒，实际放行
+--- FAIL: TestEnsureOpenRejectsHoliday (0.00s)
+    ensure_open_test.go:173: 日历不含当日必须拒（ErrTradeDateNotOnCalendar），得到 <nil>
+FAIL
+FAIL	tellurion/pkg/turnover	0.049s
+exit 1
+```
+
+**还原**：同 M3；sha256 与 `git hash-object` 均与改坏前同值 —— **逐字节一致**。
+
+## M5 drift 不报（要求⑤：内存与库内不一致必须红）
+
+改动：`Reconcile` 的容差 `turnoverUsedEpsilon` 放大到 `math.Inf(1)`（恒不触发）。
+
+```
+$ TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnoverBudgetReconcileCatchesUnaccountedFill -count=1
+--- FAIL: TestTurnoverBudgetReconcileCatchesUnaccountedFill (0.09s)
+    turnover_budget_restore_test.go:101: 
+        	Error:      	Expected error with "risk: 内存已用额度与账本已用额度不一致（V-35.P3）" in chain but got nil.
+        	Messages:   	库内已用多于内存（有成交没记账）必须红
+FAIL
+FAIL	tellurion/pkg/storage	0.157s
+exit 1
+```
+
+**还原**：同 M1；sha256 = `b674c654805f502070cc9759abe9a178b9c22df68b5b1d7ffbf27e92bcf97e65`，
+`git hash-object` = `083e2e82d1cb9909bd253df77e08fc8239436e1d` —— **逐字节一致**。
+
+---
+
+## 复绿（五条还原后同一次运行）
+
+```
+$ go test ./pkg/risk ./pkg/turnover -count=1
+ok  	tellurion/pkg/risk	0.749s
+ok  	tellurion/pkg/turnover	0.092s
+exit 0
+$ TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnover -count=1
+ok  	tellurion/pkg/storage	1.125s
+exit 0
+```
+
+## 环境备注（不改口径）
+
+`go test ./pkg/storage -count=1`（整包 + DSN）在本机红在连接层：`SQLSTATE 53300
+（sorry, too many clients already）`，77 个 DB 用例并行各自开池超过宿主 PG `max_connections = 100`。
+该红与本单无关（HEAD 的干净 worktree 复现同一批 `TestCooldownPersistenceSemantics` /
+`TestFactorSignOff_*`），本单的真库证据一律走定向腿 `-run TestTurnover`。
+详见 `reports/v2/E-V35-4/restore-and-lazy-open.md` §4。
