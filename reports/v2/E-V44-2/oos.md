@@ -37,6 +37,12 @@
 | 1 | 2025-01-02..2025-05-19 | 2025-05-26..2025-09-29 | 72 | +2.14% | 0.556 | -2.57% | 52.8% | -1.626 |
 | 2 | 2025-05-22..2025-09-23 | 2025-09-30..2026-02-12 | 73 | -3.10% | -3.191 | -3.47% | 30.1% | +0.026 |
 
+**digest 的绑定范围（别把它当票池指纹）**：`test_window_lock.digest` 是锁定的**测试窗（日期）**指纹；
+服务端的**锁身份**是「策略 ⊕ 股票池（排序）⊕ 起止日期」（`walkForwardIdentity`，
+`cmd/analysis/walkforward_leakage.go:156`），但**身份不进 digest**。实测：同策略同区间只把票池改成 3 只
+（`000001/000002/000004.SZ`）复跑，digest 仍是本表的 `32166582…5adeb6f`。所以复现时**票池以 §2 表为准**，
+digest 只能证明「同一组测试窗、服务端签发」，不能证明「同一票池」。
+
 ## 3. 票池：数据够，但同步请求的长度是硬约束
 
 - 全库可用票：`market.ohlcv_daily_qfq` 共 **5774** 只，2025-01-01 起 ≥400 个交易日的有 **5351** 只；
@@ -99,7 +105,14 @@ curl.exe -s --max-time 1800 -X POST http://127.0.0.1:8085/api/walkforward `
 
 # 3) 验收这三项
 #    status=200 / leakage_control.oos_status=locked / leakage_control.oos_valid=true
-#    digest 应为 321665820d25982f8f866a2d538bc04ed4be21da4d4c6b6f8f918323f5adeb6f（同参数同票池同区间）
+#    digest 应为 321665820d25982f8f866a2d538bc04ed4be21da4d4c6b6f8f918323f5adeb6f
+#    （只证明同一组测试窗；票池不进 digest，见 §2 的「digest 绑定范围」）
 ```
 
 判据（隔离带 + 锁不可绕过）与两刀破坏验证见同目录 `mutation.log`。
+
+**定稿后同代复核（2026-12-01）**：本单提交 `2139cbf` 后，从该 SHA 的**干净 worktree** 重建
+`tellurion-core:ev442`、只 `up -d --no-deps --force-recreate analysis-service`，`/readyz` →
+`database/schema/sandbox_pit_audit` 全 ok；同参数 3 票冒烟 `POST /api/walkforward` → 200 / 18.48 s /
+70,854 bytes、`oos_status=locked` + `oos_valid=true`、digest 与上式同值（说明重建后端点与锁仍在原位）。
+冒烟仅用于「重建没弄坏端点」，不作为样本外证据。
