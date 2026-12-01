@@ -402,8 +402,10 @@ pass 点名三要素 / 显式非法值装配失败）；契约腿 `risk/paramete
 `TestParticipationCap_ThreeState_AD10` 与 `TestParameterBoundsFrozenParamKeys`。
 
 **发布顺序**（不得反向）：contracts 打 tag `v0.22.0` 并 push → 再升 core pin
-（`DisallowUnknownFields` 下读侧未升 pin 会把带新键的报文整条拒）→ risk 服务零代码改动
-（薄转发 contracts 的严格解码；实测临时升 pin 后 `go build ./...` 与 `internal/rule` 全绿，随后还原）。
+（`DisallowUnknownFields` 下读侧未升 pin 会把带新键的报文整条拒）→ 再升 risk pin
+（零代码改动：薄转发 contracts 的严格解码；risk `80ab909` 已升 `v0.22.0`，真库四态判据全绿）。
+读侧清单（谁读 `parameter_bounds`、各自 pin 现状）登记在 contracts `docs/API.md`
+「`parameter_bounds` 的读侧清单」，加字段前先看那张表。
 
 ## 13. 修订记录
 
