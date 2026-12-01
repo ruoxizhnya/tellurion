@@ -1222,7 +1222,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   2. **analytics**：影子对照报告正文（`shadow_comparison` 需要指标总条数与未达标条数，账本没有该坐标）；
   3. **orchestration**：OOS 结论正文（账本只有 `oos_report_ref` 坐标，不含「已完成/通过/样本外」结论）；
   4. **E-V44**：V1 五要素验收报告（目前不存在，五要素只能被拦、不能凭空生成）。
-  判据：`TestProductionStageSource_DoesNotFabricateEvidence` 钉「读面不造证据 + 闸门逐项点名拒绝」；`TestChampionHandlers` 的放行子用例已改名为「（假 source 造证据；生产读面不放行）」，假 source 类型也改名 `championFabricatingStageSource` 并写明不代表生产通路。**接上任一项证据源后，这条判据里的缺失清单会缩短，必须同步改；不许反过来让读面造证据把它喂绿。**
+  判据：`TestProductionStageSource_DoesNotFabricateEvidence` 钉「读面不造证据 + 闸门逐项点名拒绝」；`TestChampionHandlers` 的放行子用例已改名为「（假 source 造证据；生产读面不放行）」，假 source 类型也改名 `championFabricatingStageSource` 并写明不代表生产通路。**接上任一项证据源后，这条判据里的缺失清单会缩短，必须同步改；不许反过来让读面造证据把它喂绿。** 证据面调查件：`reports/v2/E-V43-1/evidence-surface-survey.md`（只查不改；含四类证据的产出/存储/读面、12 仓扫描、方案 A/B 与代价、`present|absent|unavailable` 失败语义；本单**未裁决**方案，裁决前不施工）。
 - **给 strategy 仓（`STRATEGY-V2-W5-V43-STAGE-GATE`）**：core 已有 `internal/champion/stage_gate.go`，`I-V43.P1` 的 core 腿落地，重开条件①的 `stage_gate.go` 一半已满足；**另一半 `pkg/router/gate.go` 由 `pkg/router/enable.go` 满足**（2026-12-01，`c5295c0`）：`Gate` 判三条硬判据——OOS 增益成立、训练/评估不重叠、权重摘要可复算，任一不成立即 `ErrNotEnabled`（不是警告后继续），且「算出来」与「生效」分层（`Active` 只能由 `Activate` 用门禁凭证换出，凭证按权重摘要 + 评估段指纹双向绑定，拿 A 的凭证启 B 直接拒）。判据 `go test ./pkg/router -run TestEnablement -v`，证据见 `reports/v2/E-V42-4/blend-oos.md` §5 与同目录 `mutation.log` M4（改回「无增益仍启用」⇒ 红）。**重开条件①至此两半齐备。**
 - **对 strategy 侧两条缺口的判读（2026-12-01，读设计原文后的裁决）**：台账旧句「缺 V2 参数包 + V1 五要素，所以 E-V43-1/E-V43-2 不能声称通过」把两件不同性质的事捆在了一起：
   - **V1 五要素**：设计 `I-V43.P1` 明确要「五要素逐项」，落点在 core `stage_gate.go` —— **该做没做**，本次已补（见 ⑤ 补记与 `TestV1Gate`）。
