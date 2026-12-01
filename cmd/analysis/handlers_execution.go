@@ -184,9 +184,10 @@ func (h *ExecutionHandler) evaluateOrderChain(ctx context.Context, req createOrd
 	}
 	// 手工单只提供它能证明的事实：标的、价格，以及**硬边界门**需要的目标权重。
 	// 权重用 `quantity × 参考价 / 权益`，权益与参考价来自 `CheckOrder` 同一个
-	// `PortfolioReader`（单一来源，不在 handler 里另算市值）。ADT/时戳/冷却/换手
-	// 仍留零：它们不被任何「适用」闸门消费；一旦有人把某道门改成适用而链上没有
-	// 配置，`OrderChain.Evaluate` 会以装配错误拒绝（503），而不是拿零去算。
+	// `PortfolioReader`（单一来源，不在 handler 里另算市值）。ADT 留零：本链没有
+	// ADT 取数口 —— 流动性门若适用（`participation_cap` 已登记）会按「不可判」记
+	// `not_evaluated` 并点名缺读数，不拿零去算容量；一旦有人把某道门改成适用而链上
+	// 没有配置，`OrderChain.Evaluate` 会以装配错误拒绝（503），而不是拿零去算。
 	chainReq := risk.OrderChainRequest{
 		Source:   risk.SourceManualOrder,
 		Symbol:   req.Symbol,

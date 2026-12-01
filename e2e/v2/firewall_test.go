@@ -69,6 +69,7 @@ func firewallReq() risk.FirewallRequest {
 		Price:        10,
 		Equity:       1_000_000,
 		ADT:          1_000_000,
+		ADTAsOf:      decisionAt,
 		Freshness: risk.FreshnessObservation{
 			PredictionAsOf: decisionAt.Add(-30 * time.Minute),
 			MarketDataAsOf: decisionAt.Add(-5 * time.Minute),

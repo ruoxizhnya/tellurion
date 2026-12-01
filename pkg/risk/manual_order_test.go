@@ -12,7 +12,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	contractsrisk "github.com/ruoxizhnya/tellurion-contracts/risk"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -56,7 +58,7 @@ func TestManualOrderBoundsFromPolicy(t *testing.T) {
 		assert.Equal(t, ManualOrderLeverage, bounds.MaxLeverage)
 		assert.Equal(t, "manual-order-builtin-default", bounds.BoundsVersion)
 		assert.Zero(t, bounds.ParticipationCap,
-			"流动性门不适用时参与率必须留空，不许编一个上限")
+			"上限未登记（participation_cap 缺键）时参与率必须留空，不许编一个上限")
 		assert.NoError(t, bounds.ValidateWeightLeverage())
 		assert.NotEmpty(t, bounds.VersionHash(), "内容摘要必须可算（审计兜底）")
 	})
@@ -75,6 +77,138 @@ func TestManualOrderBoundsFromPolicy(t *testing.T) {
 		_, err := ManualOrderBounds(policy)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "单票权重上限")
+	})
+}
+
+// TestManualOrderParticipationCapThreeState 钉住 `v0.22.0` 的三种状态（不得混成一个）：
+//   - `not_configured`：`participation_cap` 未登记（nil）⇒ 门**不在适用集**，
+//     不 503、不阻塞下单，reason 点名「未登记」；
+//   - `not_evaluated`：上限已登记 ⇒ 门进适用集，但本链没有 ADT 读数 ⇒ 记
+//     `not_evaluated` 并点名缺读数（仍放行，不当作「额度无限」）；
+//   - `reject`：超限 ⇒ 拒，reason 说得出参与率与 ADT。
+//
+// 503 只用于「preset 声明适用、但链上没有配置」那一种（把 nil 做成 503 会让
+// 治理面没登记一个值变成每张手工单都停机）。
+func TestManualOrderParticipationCapThreeState(t *testing.T) {
+	t.Parallel()
+
+	policyWithCap := func(v float64) Policy {
+		p := BuiltinPolicy()
+		p.ParameterBounds = &contractsrisk.ParameterBounds{
+			ParticipationCap: &v, BoundsVersion: "pb-v1",
+		}
+		p.ParameterBoundsVersionHash = "sha256:pb-v1"
+		return p
+	}
+	manualReq := func() OrderChainRequest {
+		return OrderChainRequest{
+			Source:       SourceManualOrder,
+			Symbol:       "600000.SH",
+			TargetWeight: 0.05,
+			Leverage:     ManualOrderLeverage,
+			Price:        10,
+			Equity:       1e6,
+		}
+	}
+
+	t.Run("未登记（nil）⇒ 门不在适用集，不 503、不阻塞", func(t *testing.T) {
+		bounds, err := ManualOrderBounds(BuiltinPolicy())
+		require.NoError(t, err)
+		require.Zero(t, bounds.ParticipationCap, "nil 必须留 0（= 本链没有流动性门）")
+
+		chain, err := NewOrderChain(OrderChainConfig{Bounds: bounds})
+		require.NoError(t, err)
+		decision, err := chain.Evaluate(manualReq())
+		require.NoError(t, err, "未登记不得变成装配错误（503）")
+		assert.True(t, decision.Allowed)
+
+		liquidity, ok := decision.Assessment(GateLiquidity)
+		require.True(t, ok, "逐门明细必须含流动性门（未评估也要出现）")
+		assert.Equal(t, GateStatusNotEvaluated, liquidity.Status)
+		assert.Contains(t, liquidity.Reason, "未登记")
+	})
+
+	t.Run("503 只用于「声明适用却没配置」", func(t *testing.T) {
+		bounds, err := ManualOrderBounds(BuiltinPolicy()) // 未登记 ⇒ 链上没配流动性门
+		require.NoError(t, err)
+		preset, err := ManualOrderPresetWith(GateLiquidity) // 却声明它适用
+		require.NoError(t, err)
+		chain, err := NewOrderChain(OrderChainConfig{Bounds: bounds, Presets: []GatePreset{preset}})
+		require.NoError(t, err)
+
+		_, err = chain.Evaluate(manualReq())
+		require.Error(t, err, "声明适用却没配置必须是装配错误（503），不是放行也不是业务拒绝")
+		assert.Contains(t, err.Error(), "没有它的配置")
+	})
+
+	t.Run("登记了上限但链上没有 ADT 读数 ⇒ not_evaluated，不阻塞", func(t *testing.T) {
+		bounds, err := ManualOrderBounds(policyWithCap(0.1))
+		require.NoError(t, err)
+		require.InDelta(t, 0.1, bounds.ParticipationCap, 1e-12, "登记的上限必须进 Bounds")
+
+		preset, err := ManualOrderPresetWith(GateLiquidity)
+		require.NoError(t, err)
+		chain, err := NewOrderChain(OrderChainConfig{Bounds: bounds, Presets: []GatePreset{preset}})
+		require.NoError(t, err)
+
+		decision, err := chain.Evaluate(manualReq()) // ADT 留零：本链没有取数口
+		require.NoError(t, err)
+		assert.True(t, decision.Allowed, "不可判不等于拒绝：不能拿缺一个取数口把每张手工单打掉")
+
+		liquidity, ok := decision.Assessment(GateLiquidity)
+		require.True(t, ok)
+		assert.Equal(t, GateStatusNotEvaluated, liquidity.Status, "不可判不得记 pass（会被读成「额度够」）")
+		assert.Contains(t, liquidity.Reason, "ADT")
+		assert.Contains(t, liquidity.Reason, "不可判")
+	})
+
+	t.Run("超限 ⇒ reject，reason 说得出参与率与 ADT", func(t *testing.T) {
+		bounds, err := ManualOrderBounds(policyWithCap(0.1))
+		require.NoError(t, err)
+		preset, err := ManualOrderPresetWith(GateLiquidity)
+		require.NoError(t, err)
+		chain, err := NewOrderChain(OrderChainConfig{Bounds: bounds, Presets: []GatePreset{preset}})
+		require.NoError(t, err)
+
+		req := manualReq()
+		req.ADT = 5 // 5 股 × 10% = 0 股 ⇒ 不足 1 股
+		req.ADTAsOf = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		decision, err := chain.Evaluate(req)
+		require.NoError(t, err)
+		assert.False(t, decision.Allowed)
+		assert.Equal(t, GateLiquidity, decision.Gate)
+		assert.Contains(t, decision.Reason, "参与率")
+		assert.Contains(t, decision.Reason, "5")
+	})
+
+	t.Run("pass 说得出参与率、ADT 与哪一天", func(t *testing.T) {
+		bounds, err := ManualOrderBounds(policyWithCap(0.1))
+		require.NoError(t, err)
+		preset, err := ManualOrderPresetWith(GateLiquidity)
+		require.NoError(t, err)
+		chain, err := NewOrderChain(OrderChainConfig{Bounds: bounds, Presets: []GatePreset{preset}})
+		require.NoError(t, err)
+
+		req := manualReq()
+		req.ADT = 1e6
+		req.ADTAsOf = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		decision, err := chain.Evaluate(req)
+		require.NoError(t, err)
+		require.True(t, decision.Allowed, decision.Reason)
+
+		liquidity, ok := decision.Assessment(GateLiquidity)
+		require.True(t, ok)
+		assert.Equal(t, GateStatusPass, liquidity.Status)
+		assert.Contains(t, liquidity.Reason, "participation=0.1")
+		assert.Contains(t, liquidity.Reason, "asof=2026-12-01")
+	})
+
+	t.Run("显式非法值 ⇒ 装配失败（不进门，也不悄悄当未登记）", func(t *testing.T) {
+		for _, v := range []float64{0, -0.1, 1.5} {
+			_, err := ManualOrderBounds(policyWithCap(v))
+			require.Error(t, err, "非法参与率上限 %v 必须在装配期失败", v)
+			assert.Contains(t, err.Error(), "参与率上限")
+		}
 	})
 }
 

@@ -365,7 +365,48 @@
 | 没读面不得冒充查过 | 同上 `/声明适用却没有账本读面` | 去掉装配错误 ⇒ 红（含 `e2e/v2` 的 turnover 行两条反向子用例） |
 | 事实自醒（真栈） | `e2e/v2/TestManualOrderChainAdjudicated_AssertionIsLive` + `_RealStack` | turnover 行退回「没有日度换手记账面」、记成 pass、或整行被摘 ⇒ 各自红 |
 
+### 12.5 流动性门的上限来源：`participation_cap`（2026-12-01，契约 `v0.22.0`）
+
+**问题**：`Bounds.ParticipationCap` 在手工单上没有合法来源 —— 契约 `parameter_bounds` 里
+没有参与率字段。`daily_turnover_cap` **不能顶替**：一个占自己的净值、一个占市场成交量，
+量纲不同，拿前者当后者就是凭空造上限。
+
+**裁决**（contracts `v0.22.0` 已发）：`ParameterBounds` 增可选 `ParticipationCap *float64`
+（json `participation_cap,omitempty`），三态：
+
+| 状态 | 取值 | 消费方行为 |
+|---|---|---|
+| 未登记 | 缺键 / `null` | 流动性门**不在适用集**；不是 503，也不是「参与率无限」 |
+| 生效 | `(0,1]` | 进 `Bounds.ParticipationCap`，门按 ADT×cap 裁剪/拒绝 |
+| 非法 | 显式 `0` / 负 / NaN / Inf / `>1` | 装配期拒（`ErrInvalidParams`），不进门 |
+
+**三种门结论必须分清**（不得混成一个）：
+
+- `not_configured`：上限未登记 ⇒ `ManualOrderPreset()` 把流动性门留在「不适用」，
+  reason 点名「参与率上限未登记」。**不许做成 503** —— 那会把「治理面没登记一个值」
+  变成「每张手工单都停机」。
+- `not_evaluated`：上限已登记 ⇒ 装配层声明门适用；本链还没有 ADT 取数口，门记
+  `not_evaluated` 并点名缺读数（仍放行，不当作「额度无限」）。
+- `reject`：超限（或裁剪后不足 1 股）。
+
+**503 的唯一用法**：`preset` 声明某门适用、而链上没有该门的配置
+（`OrderChain.EvaluateContext` 的装配错误检查）—— 与「上限未登记」不是同一件事。
+
+**`pass` 的身份要求**：流动性门记 `pass` 必须说得出「哪个参与率、哪个 ADT、哪一天」，
+reason 形如 `participation=0.1@adt=1e+06@asof=2026-12-01`（新输入 `ADTAsOf`）；缺基准日
+⇒ 记 `not_evaluated`（裁剪仍按已知 ADT 执行，报告不得冒充「知道哪一天」）。
+
+**判据**：`pkg/risk.TestManualOrderParticipationCapThreeState`（六条子用例覆盖
+未登记不 503 / 503 只用于声明适用却没配置 / 已登记无 ADT ⇒ not_evaluated / 超限 ⇒ reject /
+pass 点名三要素 / 显式非法值装配失败）；契约腿 `risk/parameter_bounds_test.go` 的
+`TestParticipationCap_ThreeState_AD10` 与 `TestParameterBoundsFrozenParamKeys`。
+
+**发布顺序**（不得反向）：contracts 打 tag `v0.22.0` 并 push → 再升 core pin
+（`DisallowUnknownFields` 下读侧未升 pin 会把带新键的报文整条拒）→ risk 服务零代码改动
+（薄转发 contracts 的严格解码；实测临时升 pin 后 `go build ./...` 与 `internal/rule` 全绿，随后还原）。
+
 ## 13. 修订记录
+
 - 2026-12-01 初版：两类闸门、单点、顺序版本化、适用集第三态、P0 前置单。
 - 2026-12-01 补：总体结论（`adjudicated/rejected/not_adjudicated`）必须与逐门明细并列 —— 六道空着不等于通过；P0 单措辞改为「唯一生产订单入口目前零风控」，重开条件以实盘/仿真通道开启前的硬门禁为首；新增 §6「`CheckOrder` 拦得住/拦不住」。
 - 2026-12-01 订正（独立复核 Q2/Q3-1/Q5）：① 撤掉「门序已进 run provenance」的断言 —— 14 列冻结 + 零生产写入点，改为类型/守卫层 + 台账 `CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE`；② 换手「未开账 ⇒ 拒绝」补 `TestTurnoverBudgetMustBeOpened`（不预开账直接走 `Admit`），e2e helper 不再遮住该依赖；③ 逐门计数改为穷举三态，空/未知状态报错而不是计入已评估。
@@ -374,3 +415,4 @@
 - 2026-12-01 新鲜度接线：手工单接入输入新鲜度（`SessionFreshnessConfig` + `ReferenceQuoteReader`），三态为 pass / reject / not_evaluated，阈值来自配置且无默认值；未配阈值 ⇒ 不声明适用，原因点名「阈值未配置」（见 §12.2）。计数不变：`evaluated=1`、`not_evaluated=5`。
 - 2026-12-01 冷静期接线：手工单接入冷静期（`OrderChainConfig.PersistentCooldown` + 启动 `Restore`），三态为 active ⇒ reject / unknown ⇒ reject / clear ⇒ pass（冷静期不依赖权益曲线，clear 是真裁决）；声明适用却没挂读面 ⇒ 装配错误。计数变为 `evaluated=2`、`not_evaluated=4`；顺序与 `gate-order-v1` 未变（见 §12.3）。已知缺口：触发侧落库无生产调用点，库为空时这道门稳定 pass。
 - 2026-12-01 换手接线：手工单接入换手（`OrderChainConfig.TurnoverLedger` + `TurnoverAccountID` + `TurnoverDailyFraction`），账本是当日已用的真相；未开账/读不到/drift ⇒ reject，明确开账且未超限 ⇒ pass，超限 ⇒ reject 并点名已用/上限；strict 不裁剪、不 `Consume`；声明适用却没挂读面 ⇒ 装配错误；账户与日度比例是部署事实、无代码默认值。默认配置未配 ⇒ 真实栈计数不变（`2/4`），只有 turnover 行 reason 从「没有记账面」改为「未配置」。顺序与 `gate-order-v1` 未变（见 §12.4）。已知缺口：成交侧 `RecordFill` 无生产调用点（`Used` 恒 0）；重启当天权益基不同会被账本拒（当日剩余时间不可下单），属运维决策项。
+- 2026-12-01 流动性上限来源（契约 `v0.22.0`）：`parameter_bounds` 增可选 `participation_cap`（`(0,1]`，nil = 未登记），core 读侧把它填进 `Bounds.ParticipationCap`。三种状态分清：未登记 ⇒ 门不在适用集（**不 503**、不阻塞）／已登记但无 ADT 读数 ⇒ `not_evaluated`（点名缺读数）／超限 ⇒ `reject`；503 只用于「preset 声明适用却没配置」。`pass` 必须点名 `participation/adt/asof`（新输入 `ADTAsOf`，缺它记 not_evaluated，裁剪仍执行）。顺序与 `gate-order-v1` 未变（见 §12.5）。

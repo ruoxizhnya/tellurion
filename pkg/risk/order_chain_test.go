@@ -240,6 +240,7 @@ func TestTurnoverBudgetMustBeOpened(t *testing.T) {
 		Price:        10,
 		Equity:       1e7,
 		ADT:          1e9,
+		ADTAsOf:      day(2026, 12, 1),
 		Freshness: FreshnessObservation{
 			PredictionAsOf: day(2026, 12, 1).Add(9 * time.Hour),
 			MarketDataAsOf: day(2026, 12, 1).Add(9*time.Hour + 25*time.Minute),
@@ -257,6 +258,7 @@ func TestTurnoverBudgetMustBeOpened(t *testing.T) {
 	decision, err = fw.Admit(FirewallRequest{
 		Symbol: "600000.SH", Strategy: "test", TargetWeight: 0.05, Leverage: 1,
 		Price: 10, Equity: 1e7, ADT: 1e9,
+		ADTAsOf: day(2026, 12, 1),
 		Freshness: FreshnessObservation{
 			PredictionAsOf: day(2026, 12, 1).Add(9 * time.Hour),
 			MarketDataAsOf: day(2026, 12, 1).Add(9*time.Hour + 25*time.Minute),

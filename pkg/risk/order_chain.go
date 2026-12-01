@@ -235,7 +235,14 @@ type OrderChainRequest struct {
 	Price        float64
 	Equity       float64
 	ADT          float64
-	Freshness    FreshnessObservation
+	// ADTAsOf 是那次 ADT 读数的基准日（取数口 `ADTReading.AsOf`，含当日）。
+	//
+	// 为什么要它：流动性门记 `pass` 必须说得出「算的是哪个参与率、哪个 ADT、哪一天」。
+	// 只有数字没有日期时，审计无法把这次容量结论对回到某一天的量；因此零值时
+	// 门会记 `not_evaluated`（并说清缺的是 as-of），而不是把「不知道哪一天」洗成 pass。
+	// 裁剪本身仍按已知 ADT 执行（见 `runGate` 的 `GateLiquidity` 分支）。
+	ADTAsOf   time.Time
+	Freshness FreshnessObservation
 	// Quote 是**带 as-of 的参考价**（价、时刻、来源出自同一次取数），
 	// 供交易时钟新鲜度判据消费（`OrderChainConfig.SessionFreshness`）。
 	//
@@ -546,6 +553,22 @@ func (c *OrderChain) runGate(ctx context.Context, gate Gate, req OrderChainReque
 		}
 		*clipDone = true
 	case GateLiquidity:
+		// 适用集里出现流动性门 ⇒ 参与率上限已登记（v0.22.0 的 participation_cap）。
+		// ADT 不可判时按来源分两种结论（2026-12-01 裁决，三种状态不得混成一个）：
+		//   - 策略 run：ADT 是它的取数口算好传进来的，未知 ⇒ **reject**（V-34：
+		//     未知流动性不得视为无约束）；
+		//   - 手工单（实盘入口）：本链没有 ADT 取数口，取不到是「不可判」⇒
+		//     **not_evaluated** 并点名缺什么，不阻塞下单；把它做成 reject 或 503
+		//     等于拿缺一个取数口把每张手工单打掉。
+		if !positive(req.ADT) || !finite(req.ADT) {
+			if req.Source == SourceStrategyRun {
+				return gateResult{status: GateStatusReject,
+					reason: fmt.Sprintf("risk: %s 的 ADT 未知（%v）—— 未知流动性不得视为无约束，拒绝执行（V-34）", req.Symbol, req.ADT)}, nil
+			}
+			return gateResult{status: GateStatusNotEvaluated,
+				reason: fmt.Sprintf("参与率上限已登记（participation_cap=%v），但本链没有 %s 的 ADT 读数（取数口未接线）—— "+
+					"流动性门不可判（not_evaluated），不当作「额度无限」", c.bounds.ParticipationCap, req.Symbol)}, nil
+		}
 		reason, err := state.applyLiquidity(c.bounds)
 		if err != nil {
 			return splitClipFailure(err)
@@ -554,6 +577,16 @@ func (c *OrderChain) runGate(ctx context.Context, gate Gate, req OrderChainReque
 			return gateResult{status: GateStatusReject, reason: reason}, nil
 		}
 		*clipDone = true
+		// pass 必须说得出算的是哪个参与率、哪个 ADT、哪一天（ADR-046 补篇 §11）。
+		// 缺少基准日 ⇒ 不记 pass（结论照旧按已知 ADT 裁剪，报告不得冒充「知道哪一天」）。
+		if req.ADTAsOf.IsZero() {
+			return gateResult{status: GateStatusNotEvaluated,
+				reason: fmt.Sprintf("参与率已按 ADT=%v×%v 校验/裁剪，但读数没有基准日（as-of 缺失）—— 说不出算的是哪一天，不记 pass",
+					req.ADT, c.bounds.ParticipationCap)}, nil
+		}
+		return gateResult{status: GateStatusPass,
+			reason: fmt.Sprintf("participation=%v@adt=%v@asof=%s",
+				c.bounds.ParticipationCap, req.ADT, req.ADTAsOf.UTC().Format("2006-01-02"))}, nil
 	default:
 		return gateResult{}, fmt.Errorf("risk: 未知闸门 %q —— 认不出的门不得跳过得过", gate)
 	}

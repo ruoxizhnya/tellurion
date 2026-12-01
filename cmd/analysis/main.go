@@ -553,8 +553,10 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 	// 仍报 `not_evaluated` —— 两套适用集按「本链真的装了什么」选，不在运行期猜。
 	// 冷静期（V-35.P1）同日接上持久化读面：`quant.risk_cooldown_state` 有 active ⇒ 拒，
 	// 读不到 ⇒ 拒（未知不是未冷却），明确 clear ⇒ pass（它不依赖权益曲线，clear 是真结论）。
-	// 其余三道（新鲜度/换手/流动性）仍缺生产者或取数口，逐门报 `not_evaluated`，
-	// 不补默认值。台账：CORE-V2-W5-V42-MANUAL-ORDER-SOURCES。
+	// 流动性门（V-34，2026-12-01）的上限来源已由契约 `v0.22.0` 的
+	// `parameter_bounds.participation_cap` 给出：登记了 ⇒ 声明适用（本链暂无 ADT
+	// 取数口，门记 not_evaluated 点名缺读数）；未登记（nil）⇒ 门不在适用集，
+	// 不是 503、也不是「参与率无限」。台账：CORE-V2-W5-V42-MANUAL-ORDER-SOURCES。
 	var orderChain *risk.OrderChain
 	stdGate, gateOK := deps.RiskGate.(*risk.StandardRiskEngine)
 	switch {
@@ -575,6 +577,16 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 		}
 		chainCfg := risk.OrderChainConfig{Bounds: manualBounds}
 		var applicable []risk.Gate
+		// 流动性门（V-34）：适用性由治理面决定 —— `parameter_bounds.participation_cap`
+		// 登记了才声明适用。本链还没有 ADT 取数口，所以门会记 `not_evaluated` 并点名
+		// 缺读数（不阻塞下单）；**未登记（nil）时根本不进适用集**，也不 503 ——
+		// 治理面没登记一个值不等于停机。
+		if manualBounds.ParticipationCap != 0 {
+			applicable = append(applicable, risk.GateLiquidity)
+			deps.Logger.Info().
+				Float64("participation_cap", manualBounds.ParticipationCap).
+				Msg("manual-order liquidity gate declared applicable (participation_cap registered); ADT source not wired ⇒ not_evaluated")
+		}
 		breakerWired := false
 		if deps.Store != nil {
 			// 接管态是持久化真相：熔断门只裁决它（阈值触发归上游 Observe，生产暂无

@@ -234,7 +234,7 @@ func ManualOrderPreset() GatePreset {
 			GateBreaker:   "手工单路径没有权益曲线观测生产者（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES 补触发源）",
 			GateCooldown:  "手工单没有标的/策略冷却触发源（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES 补触发源）",
 			GateTurnover:  "手工单路径没有日度换手记账面（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES 补触发源）",
-			GateLiquidity: "手工单没有 ADT 取数口（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES 补触发源）",
+			GateLiquidity: "参与率上限未登记（parameter_bounds.participation_cap 缺键）—— 流动性门不在适用集，不阻塞下单（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES 补 ADT 取数口）",
 		},
 	}
 }

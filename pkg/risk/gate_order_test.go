@@ -224,6 +224,8 @@ func freshStrategyChain(t *testing.T) (*OrderChain, OrderChainRequest) {
 		Price:        10,
 		Equity:       1e7,
 		ADT:          1e9,
+		// 流动性门记 pass 必须说得出「哪一天的 ADT」：fixture 显式给基准日。
+		ADTAsOf: day(2026, 12, 1),
 		Freshness: FreshnessObservation{
 			PredictionAsOf: day(2026, 12, 1).Add(9 * time.Hour),
 			MarketDataAsOf: day(2026, 12, 1).Add(9*time.Hour + 25*time.Minute),

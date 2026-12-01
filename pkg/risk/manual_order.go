@@ -35,8 +35,10 @@ const ManualOrderLeverage = 1.0
 //     没有快照 hash，用固定标签 `manual-order-builtin-default` —— 数值仍由
 //     `Bounds.VersionHash()` 的内容摘要兜底，原地改常数会被发现；
 //   - 杠杆：`ManualOrderLeverage`（结构性事实）；
-//   - 参与率：**不填**。流动性门在手工单上不适用（没有 ADT 取数口），
-//     这里留 0 表示「本链没有流动性门」，不是「参与率无限」。
+//   - 参与率：`policy.ParameterBounds.ParticipationCap`（契约 `v0.22.0` 的
+//     `participation_cap`）。**未登记（nil）就不填**（留 0 = 本链没有流动性门），
+//     不拿任何别的上限顶替 —— 换手占的是自己的净值、参与率占的是市场成交量，
+//     量纲不同，拿前者当后者就是编上限。显式非法值（0/负/NaN/Inf/>1）在装配期拒。
 func ManualOrderBounds(policy Policy) (Bounds, error) {
 	if !positive(policy.Config.MaxPositionWeight) || policy.Config.MaxPositionWeight > 1 {
 		return Bounds{}, fmt.Errorf(
@@ -49,11 +51,23 @@ func ManualOrderBounds(policy Policy) (Bounds, error) {
 		// Bounds 校验当成「没有版本号的口径」直接拒。
 		version = "manual-order-builtin-default"
 	}
-	return Bounds{
+	bounds := Bounds{
 		MaxPositionWeight: policy.Config.MaxPositionWeight,
 		MaxLeverage:       ManualOrderLeverage,
 		BoundsVersion:     version,
-	}, nil
+	}
+	// 参与率是可选登记：契约的 `Validate` 已挡非法值，这里再挡一次是因为 `Policy`
+	// 也可能被装配层手工构造 —— 显式给的非法上限必须在装配期失败，不得流进门。
+	if pb := policy.ParameterBounds; pb != nil && pb.ParticipationCap != nil {
+		cap := *pb.ParticipationCap
+		if !positive(cap) || !finite(cap) || cap > 1 {
+			return Bounds{}, fmt.Errorf(
+				"risk: 手工单的参与率上限必须落在 (0,1]，得到 %v（来源 %s；未登记请省略 participation_cap，不要写 0）",
+				cap, policy.Source)
+		}
+		bounds.ParticipationCap = cap
+	}
+	return bounds, nil
 }
 
 // AccountFacts 是把一张订单折成「目标权重」所需的最小事实面。

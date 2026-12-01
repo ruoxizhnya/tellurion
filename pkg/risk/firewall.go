@@ -27,6 +27,7 @@ package risk
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // FirewallConfig 是策略 run 的整链配置；每一项都必填。
@@ -98,7 +99,12 @@ type FirewallRequest struct {
 	Price        float64
 	Equity       float64
 	ADT          float64
-	Freshness    FreshnessObservation
+	// ADTAsOf 是 ADT 读数的基准日（取数口 `ADTReading.AsOf`）。
+	//
+	// 流动性门记 `pass` 必须说得出「哪个参与率、哪个 ADT、哪一天」：零值时门记
+	// `not_evaluated` 并点名缺 as-of（裁剪仍按已知 ADT 执行）。见 `OrderChainRequest.ADTAsOf`。
+	ADTAsOf   time.Time
+	Freshness FreshnessObservation
 }
 
 // FirewallDecision 是防火墙结论。
@@ -132,6 +138,7 @@ func (f *Firewall) Admit(req FirewallRequest) (FirewallDecision, error) {
 		Price:        req.Price,
 		Equity:       req.Equity,
 		ADT:          req.ADT,
+		ADTAsOf:      req.ADTAsOf,
 		Freshness:    req.Freshness,
 	})
 	if err != nil {
