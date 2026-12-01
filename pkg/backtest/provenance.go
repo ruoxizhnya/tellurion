@@ -200,6 +200,70 @@ func StrategyAssetIdentityFrom(ctx context.Context) (StrategyAssetIdentity, bool
 	return id, ok
 }
 
+// ─── V-35.P6：冷静期判据身份 ─────────────────────────────────────
+
+// verifyCooldownIdentity 核对冷静期的**两侧**（配置值 / 实际生效值），
+// 并通过时返回写进 run 身份的规范串。
+//
+// 为什么必须两侧：
+//   - 只记配置侧 = 记「打算怎么判」，而真正决定冷却的是 run 实际装配出来的控制器；
+//   - 只记生效侧 = 记「跑起来碰巧是什么」，配置写错了没人知道。
+//
+// 三种不一致都必须**红**，而不是降级：
+//   - 只有配置侧：装配期声明了判据，本 run 却没造出控制器（典型原因：状态机窗口
+//     与判据窗口不一致、判据非法）。今天这类情况会静默退回「任何一笔止损都无条件
+//     冷却」——「看起来有判据、其实没有」正是这单要治的病。
+//   - 只有生效侧：控制器从别处来（持久化 / 注入）而装配期没有声明，run 身份无法归因。
+//   - 两侧都有但身份串不同：换了判据。
+//
+// 两侧都为空是**合法**的（没接判据的旧口径路径）：返回空串，RunSpecInput 不写帧，
+// 历史 run_spec_hash 逐字节不变。
+func verifyCooldownIdentity(configured, effective *risk.CooldownTriggerPolicy) (string, error) {
+	if configured == nil && effective == nil {
+		return "", nil
+	}
+	if configured == nil {
+		return "", fmt.Errorf("run provenance: 冷静期判据只有生效侧（%s）没有配置侧 —— 判据不是装配期声明出来的，run 身份无法归因", effective.String())
+	}
+	if effective == nil {
+		return "", fmt.Errorf("run provenance: 冷静期判据已配置（%s）但本 run 没有生效判据 —— 止损会退回「任何一笔都无条件冷却」，与声明的判据不一致", configured.String())
+	}
+
+	configuredID, err := configured.Identity()
+	if err != nil {
+		return "", fmt.Errorf("run provenance: 冷静期判据（配置值）不可用: %w", err)
+	}
+	effectiveID, err := effective.Identity()
+	if err != nil {
+		return "", fmt.Errorf("run provenance: 冷静期判据（实际生效值）不可用: %w", err)
+	}
+	if configuredID != effectiveID {
+		return "", fmt.Errorf("run provenance: 冷静期判据两侧不一致 —— 配置值 %s / 实际生效值 %s", configuredID, effectiveID)
+	}
+	return effectiveID, nil
+}
+
+// resolveRunCooldownIdentity 取本引擎的两侧判据并核对。
+//
+// 生效侧取 **run 自己的**控制器（`rc.cooldownCtl.Policy()`），不是引擎上的种子：
+// 种子是「装配期打算用的」，控制器才是日循环里真正判定的那个。种子与控制器之间
+// 正好隔着 `NewCooldownController` 的校验，而那一步失败今天只写一条日志。
+//
+// rc == nil（直接调 recordRunProvenance 的夹具）⇒ 生效侧缺位：若装配期确实声明了
+// 判据，那就是「无法证明生效侧」，按不一致处理（fail-closed）。
+func (e *Engine) resolveRunCooldownIdentity(rc *runContext) (string, error) {
+	var configured *risk.CooldownTriggerPolicy
+	if p, ok := e.CooldownTriggerPolicy(); ok {
+		configured = &p
+	}
+	var effective *risk.CooldownTriggerPolicy
+	if rc != nil && rc.cooldownCtl != nil {
+		p := rc.cooldownCtl.Policy()
+		effective = &p
+	}
+	return verifyCooldownIdentity(configured, effective)
+}
+
 // recordRunProvenance 计算并写入一次 run 的输入身份。
 //
 // 调用点：日循环之前（tradingDays 与复权锚点都已就位）。失败 = run 失败：
@@ -210,8 +274,19 @@ func (e *Engine) recordRunProvenance(
 	tradingDays []time.Time,
 	runUniverse []string,
 	adj *adjustmentRun,
+	rc *runContext,
 	logger zerolog.Logger,
 ) error {
+	// V-35.P6：冷静期判据身份**先算**。它决定「止损后该不该冷却」，而冷却发生在
+	// 日循环之内 —— 必须是执行前的身份，不是结果里的注脚。这一步刻意放在 sink
+	// 判定之前：判据配错的 run 不该因为「这个部署没接库」而安静地跑完。
+	cooldownIdentity, err := e.resolveRunCooldownIdentity(rc)
+	if err != nil {
+		logger.Error().Err(err).Str("cooldown_identity_status", "rejected").
+			Msg("risk cooldown identity rejected — refusing to run without an agreed trigger criteria")
+		return err
+	}
+
 	sink := e.provenanceSink()
 	if sink == nil {
 		return nil
@@ -269,7 +344,7 @@ func (e *Engine) recordRunProvenance(
 	adjustmentBasis := e.datasetAdjustmentBasis(adj, datasetIdentity.AdjustmentBasis)
 
 	rec, err := e.buildRunProvenance(state, tradingDays, runUniverse, adj,
-		riskRules.Hash, datasetIdentity.DataVersion, adjustmentBasis, identityPtr)
+		riskRules.Hash, datasetIdentity.DataVersion, adjustmentBasis, cooldownIdentity, identityPtr)
 	if err != nil {
 		return err
 	}
@@ -286,6 +361,7 @@ func (e *Engine) recordRunProvenance(
 		Str("data_version", datasetIdentity.DataVersion).
 		Str("data_version_status", dataVersionStatus).
 		Str("adjustment_basis", adjustmentBasis).
+		Str("risk_cooldown_identity", cooldownIdentity).
 		Str("kernel", rec.Kernel).
 		Msg("Run provenance recorded")
 	return nil
@@ -302,6 +378,7 @@ func (e *Engine) buildRunProvenance(
 	riskRulesHash string,
 	dataVersion string,
 	adjustmentBasis string,
+	cooldownIdentity string,
 	identity *StrategyAssetIdentity,
 ) (*persistence.RunProvenanceRecord, error) {
 	params := state.Params
@@ -415,6 +492,11 @@ func (e *Engine) buildRunProvenance(
 		DatasetSnapshotHash: datasetHash,
 
 		AdjustmentAnchorDigests: digests,
+
+		// V-35.P6：冷静期判据身份（空 = 本 run 没接判据，不写帧）。它必须在这里
+		// 而不是结果面：判据决定日循环里「止损后该不该冷却」，写进 run_spec_hash
+		// 才是「执行前就定了」，写进结果表只是「跑完才知道按什么跑」。
+		RiskCooldownIdentity: cooldownIdentity,
 
 		// seed 是**显式身份位**，缺省 0，不回退到墙钟（2026-11-30 订正，
 		// 见 docs/SPEC.md「随机性只来自显式 seed」）。引擎当前没有随机撮合

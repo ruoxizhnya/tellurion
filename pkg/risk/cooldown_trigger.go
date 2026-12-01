@@ -45,14 +45,19 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
 // CooldownTriggerPolicy 是触发判据的参数（全部显式登记，缺版本即拒绝）。
 type CooldownTriggerPolicy struct {
-	// Version 是判据版本（如 `cooldown-loss-window-v1`）。改阈值或窗口必须换版本：
-	// 同一条冷却记录必须能说清「按哪一版判据触发的」。
+	// Version 是**判据公式**的版本（如 `cooldown-loss-window-v1`）。
+	//
+	// V-35.P6 起口径订正：窗口 / 统计窗 / 阈值 / 权益口径都成了可配置项，并且
+	// 每一项都进 `Identity()`（→ `run_spec_hash`），所以不再要求「换一个数就换
+	// 一个版本」；Version 只标识**判据怎么算**（累计已实现亏损相对权益越线）。
+	// 一条冷却记录的归因 = Version（公式）+ Identity（参数），缺一不可。
 	Version string
 	// WindowDays 是冷却窗口（交易日，>=1）。
 	WindowDays int
@@ -63,7 +68,21 @@ type CooldownTriggerPolicy struct {
 	// 取 bps 而不是金额：同一个策略在 1 亿和 10 亿权益上，「亏 50 万」的含义不同；
 	// 相对权益也让它与硬边界的其它阈值（单票权重、回撤）同一量纲。
 	LossThresholdBps float64
+	// EquityBasis 是权益口径 —— bps 阈值折成金额时按哪一份权益算（V-35.P6）。
+	//
+	// 必填：没有口径的 bps 阈值不是一个数，是「随便拿一个数当分母」。今天只有
+	// 一种实现（`CooldownEquityBasisMarkToMarket`：现金 + 持仓按当日收盘价重估），
+	// 所以 Validate 拒绝未登记的值 —— 口径是「引擎真算得出来的东西」，不是标签。
+	EquityBasis string
 }
+
+// CooldownEquityBasisMarkToMarket 是今天唯一实现的权益口径：总市值
+// （现金 + 持仓按当日收盘价重估），与净值 / 回撤同一个观察量。
+//
+// 为什么与净值同源：bps 阈值要把亏损折算成权益的百分比，如果这里另取一个「成本口径」
+// 的权益，同一个 3% 在两处指的是不同东西，冷却与熔断就会各按各的分母判断。
+// 换口径 = 换判据 ⇒ 换 run 身份（`Identity()` 已登记），不是换一个字段注释。
+const CooldownEquityBasisMarkToMarket = "mark_to_market_total_value"
 
 // Validate 校验判据可用；不可用的判据不得装配（判定入口缺失 ≠ 永不冷却）。
 func (p CooldownTriggerPolicy) Validate() error {
@@ -79,13 +98,42 @@ func (p CooldownTriggerPolicy) Validate() error {
 	if math.IsNaN(p.LossThresholdBps) || math.IsInf(p.LossThresholdBps, 0) || p.LossThresholdBps <= 0 {
 		return fmt.Errorf("risk: 亏损阈值必须是正的有限 bps，得到 %v（0 会退化成「任何亏损都冷却」）", p.LossThresholdBps)
 	}
+	if strings.TrimSpace(p.EquityBasis) == "" {
+		return fmt.Errorf("risk: 冷静期判据缺权益口径 —— bps 阈值折成金额必须说清按哪一份权益（今天只登记了 %q）", CooldownEquityBasisMarkToMarket)
+	}
+	if p.EquityBasis != CooldownEquityBasisMarkToMarket {
+		// 不是「以后再说」的宽松校验：登记一个没有计算实现的口径，等于让 bps
+		// 阈值除以一个不存在的量。新增口径必须先有实现与用例，再加常量。
+		return fmt.Errorf("risk: 冷静期判据的权益口径 %q 没有实现 —— 已登记口径只有 %q",
+			p.EquityBasis, CooldownEquityBasisMarkToMarket)
+	}
 	return nil
+}
+
+// Identity 给出判据的**规范身份串**（V-35.P6：进 `run_spec_hash`，执行前就固定）。
+//
+// 三条规矩：
+//   - 每一个决定「该不该冷却」的参数都必须出现在串里（漏一个 = 换了判据而 run
+//     身份不变，那正是这单要治的病）；
+//   - 阈值用最短往返表示（`FormatFloat(-1)`），不用 `%.2f`：300.001 与 300.002
+//     被四舍五入成同一个串，就是两个判据一个身份；
+//   - 字符串项用 `%q` 引起来，避免「版本里塞分号」把后面的字段顶掉。
+//
+// 前缀 `cooldown-trigger/v1` 是**编码域版本**：改串格式 = 所有历史身份作废，
+// 必须升版本并走双标签过渡（与 `DomainRunSpecHash` 同一条纪律）。
+func (p CooldownTriggerPolicy) Identity() (string, error) {
+	if err := p.Validate(); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("cooldown-trigger/v1;version=%q;window=%d;loss_window=%d;threshold_bps=%s;equity_basis=%q",
+		p.Version, p.WindowDays, p.LossWindowDays,
+		strconv.FormatFloat(p.LossThresholdBps, 'f', -1, 64), p.EquityBasis), nil
 }
 
 // String 给出一行可进日志/审计的判据身份。
 func (p CooldownTriggerPolicy) String() string {
-	return fmt.Sprintf("CooldownTriggerPolicy{%s window=%dd loss_window=%dd threshold=%.2fbps}",
-		p.Version, p.WindowDays, p.LossWindowDays, p.LossThresholdBps)
+	return fmt.Sprintf("CooldownTriggerPolicy{%s window=%dd loss_window=%dd threshold=%.2fbps equity_basis=%s}",
+		p.Version, p.WindowDays, p.LossWindowDays, p.LossThresholdBps, p.EquityBasis)
 }
 
 // RealizedPnL 是一笔**已实现**平仓（触发判定的唯一输入）。

@@ -105,7 +105,7 @@ func TestDatasetIdentity_DataVersion(t *testing.T) {
 		)
 		require.True(t, eng.HasDatasetVersionResolver(), "注入后取数口必须可见（装配自证）")
 
-		require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop()))
+		require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, nil, zerolog.Nop()))
 		rec := capture.last(t)
 
 		want := wantDatasetHash(pool, state.Params.StartDate, state.Params.EndDate, days, version)
@@ -137,7 +137,7 @@ func TestDatasetIdentity_DataVersion(t *testing.T) {
 		assert.Empty(t, id.DataVersion)
 		assert.Equal(t, datasetVersionStatusUnregistered, status)
 
-		require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop()),
+		require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, nil, zerolog.Nop()),
 			"缺数据版本是留痕缺口，不是 run 的失败闸门")
 		assert.Equal(t, wantDatasetHash(pool, state.Params.StartDate, state.Params.EndDate, days, ""),
 			capture.last(t).DatasetSnapshotHash, "空版本必须原样进 hash（DataVersion 保持空串）")
@@ -160,7 +160,7 @@ func TestDatasetIdentity_DataVersion(t *testing.T) {
 		assert.Empty(t, id.DataVersion)
 		assert.NotEqual(t, datasetVersionStatusUnregistered, status, "失败不是「未登记」这种合法状态")
 
-		err = eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop())
+		err = eng.recordRunProvenance(context.Background(), state, days, pool, nil, nil, zerolog.Nop())
 		require.Error(t, err, "取不到版本身份时 run 必须失败")
 		assert.ErrorIs(t, err, ErrDatasetVersionUnavailable)
 		assert.Zero(t, capture.calls, "失败的 run 不得写出一份「版本未登记」的留痕")
@@ -176,7 +176,7 @@ func TestDatasetIdentity_DataVersion(t *testing.T) {
 		assert.Empty(t, id.DataVersion)
 		assert.Equal(t, datasetVersionStatusNotConfigured, status)
 
-		require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop()))
+		require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, nil, zerolog.Nop()))
 		assert.Equal(t, wantDatasetHash(pool, state.Params.StartDate, state.Params.EndDate, days, ""),
 			capture.last(t).DatasetSnapshotHash)
 	})
@@ -201,7 +201,7 @@ func TestDatasetIdentity_AuthFailureIsNotUnregistered(t *testing.T) {
 	assert.NotEqual(t, datasetVersionStatusUnregistered, status, "401 不是「data 没登记版本」")
 	assert.NotEqual(t, datasetVersionStatusNotConfigured, status, "也不是「本部署没接线」")
 
-	require.ErrorIs(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop()),
+	require.ErrorIs(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, nil, zerolog.Nop()),
 		ErrDatasetVersionUnavailable, "鉴权失败必须让 run 失败")
 	assert.Zero(t, capture.calls, "失败的 run 不得留痕")
 }

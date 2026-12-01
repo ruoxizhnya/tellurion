@@ -116,6 +116,10 @@ var engineFieldWhitelist = []string{
 	// 冷却状态挂引擎上会让 A run 的止损挡掉 B run 的开仓 —— 那是假的「一致」），
 	// 所以 Engine 只留不可变配置 + 观察点，与 riskRulesProvider / wasmArtifacts 同型。
 	"cooldownCfg", "cooldownObserver",
+	// V-35.P1/P6：判据是**装配期一次性**声明（SetCooldownTriggerPolicy），run 期间
+	// 只读：真正的判定器是 runContext.cooldownCtl，它的身份在日循环前进 run_spec_hash。
+	// 挂在 Engine 上的是「声明」，不是任何 run 的状态。
+	"cooldownPolicy",
 	// 种子（run 各拷一份）
 	"cache", "factor", "fundamentals", "dailyBasic", "listing", "intraday",
 	// 进程级

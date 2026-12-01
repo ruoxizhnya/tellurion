@@ -134,6 +134,7 @@ func TestCooldownController(t *testing.T) {
 		state := controllerTestState(t, 3)
 		if _, err := NewCooldownController(state, CooldownTriggerPolicy{
 			Version: "v", WindowDays: 5, LossWindowDays: 3, LossThresholdBps: 300,
+			EquityBasis: CooldownEquityBasisMarkToMarket,
 		}); err == nil {
 			t.Fatal("窗口不一致必须拒绝")
 		}

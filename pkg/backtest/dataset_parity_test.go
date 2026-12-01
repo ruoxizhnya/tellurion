@@ -58,7 +58,7 @@ func TestDatasetHashParity_CrossRepo(t *testing.T) {
 		CalendarHash:    contracts.CalendarHash(days),
 	}})
 
-	require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop()))
+	require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, nil, zerolog.Nop()))
 	rec := capture.last(t)
 
 	want := dataSideDatasetHash(pool, state.Params.StartDate, state.Params.EndDate, days, version, basis)
@@ -88,7 +88,7 @@ func TestDatasetHashParity_CalendarMismatchIsLoud(t *testing.T) {
 		CalendarHash:    contracts.CalendarHash(days[:len(days)-1]),
 	}})
 
-	err := eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop())
+	err := eng.recordRunProvenance(context.Background(), state, days, pool, nil, nil, zerolog.Nop())
 	require.ErrorIs(t, err, ErrDatasetCalendarMismatch,
 		"日历不一致必须响，而不是靠某一侧改写口径蒙一个相等")
 	assert.Zero(t, capture.calls, "核对失败的 run 不得写留痕")
@@ -101,7 +101,7 @@ func TestDatasetHashParity_LegacyRunUntouched(t *testing.T) {
 	eng, state, days, pool := datasetIdentityFixture(t, WithRunProvenanceWriter(capture))
 
 	// ① 旧口径（未接线取数口）：qfq+unpinned，与历史 run 同形。
-	require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop()))
+	require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, nil, zerolog.Nop()))
 	require.Len(t, capture.recs, 1)
 	legacyHash := capture.recs[0].DatasetSnapshotHash
 
@@ -111,7 +111,7 @@ func TestDatasetHashParity_LegacyRunUntouched(t *testing.T) {
 		AdjustmentBasis: "qfq",
 		CalendarHash:    contracts.CalendarHash(days),
 	}})
-	require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, zerolog.Nop()))
+	require.NoError(t, eng.recordRunProvenance(context.Background(), state, days, pool, nil, nil, zerolog.Nop()))
 	require.Len(t, capture.recs, 2)
 
 	assert.Equal(t, legacyHash, capture.recs[0].DatasetSnapshotHash,

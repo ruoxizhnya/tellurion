@@ -1279,7 +1279,7 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 	// 身份并落库。留痕的是**输入**，所以失败/无效 run 同样落（status 的权威
 	// 是编排的 run.backtest_jobs 与结果面 run.backtest_results，provenance
 	// 表不存状态）。没有 sink 时是 no-op。
-	if err := e.recordRunProvenance(ctx, state, tradingDays, runUniverse, adj, logger); err != nil {
+	if err := e.recordRunProvenance(ctx, state, tradingDays, runUniverse, adj, rc, logger); err != nil {
 		return nil, apperrors.Wrap(err, apperrors.ErrCodeInternal,
 			"failed to record run provenance", "RunBacktest")
 	}

@@ -41,33 +41,80 @@ func BuildBacktestEngine(v *viper.Viper, fundamentals marketdata.FundamentalQuer
 	// 走 `pkg/risk` 的同一处状态机。回测不接冷静期等于系统性高估收益，所以这里
 	// 是**默认接线**而不是可选开关；配置不可用即装配失败，不退化成「没有冷静期」。
 	//
-	// 参数来源今天是内置默认值（symbol 范围 / 3 个交易日）。缺口如实记账：
-	// 冷静期参数尚未进 run spec / provenance（参数版本化），见 V-35.P6 台账。
+	// V-35.P6：判据参数从配置读（见 cooldownWiring），并且**进 run_spec_hash** ——
+	// 不再是「内置常数 + 事后才想起来的缺口」。
+	cooldown, err := cooldownWiring(v)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve risk cooldown policy (V-35.P6): %w", err)
+	}
+	// 冷却窗口只有一个来源：状态机的 Window 与判据的 WindowDays 必须同值
+	// （`risk.NewCooldownController` 拒不一致）。两者都取 cooldown.WindowDays。
 	if err := engine.SetCooldownConfig(risk.CooldownConfig{
 		Scope:  risk.CooldownScopeSymbol,
-		Window: cooldownWindowTradingDays,
+		Window: cooldown.WindowDays,
 	}); err != nil {
 		return nil, nil, fmt.Errorf("wire risk cooldown (V-35.P5): %w", err)
 	}
 	// I-V35.P1：止损成交的**触发判据**（越线才冷却，而不是任何一笔止损都冷却）。
-	// 参数同样是内置默认值（窗口 3 个交易日、窗口内累计亏损 ≥ 3% 权益），
-	// 未进 run spec / provenance —— 与上面那条同一缺口，见 V-35.P6 台账。
-	if err := engine.SetCooldownTriggerPolicy(risk.CooldownTriggerPolicy{
-		Version:          "cooldown-loss-window-v1",
-		WindowDays:       cooldownWindowTradingDays,
-		LossWindowDays:   cooldownLossWindowTradingDays,
-		LossThresholdBps: cooldownLossThresholdBps,
-	}); err != nil {
+	// 装配期这是一次**声明**；run 开始时 `pkg/backtest` 会核对「声明 vs 实际生效」
+	// 两侧一致才继续（V-35.P6）。
+	if err := engine.SetCooldownTriggerPolicy(cooldown); err != nil {
 		return nil, nil, fmt.Errorf("wire risk cooldown trigger policy (V-35.P1): %w", err)
 	}
 	logger.Info().
 		Str("scope", string(risk.CooldownScopeSymbol)).
-		Int("window_trading_days", cooldownWindowTradingDays).
-		Str("source", "builtin default (not yet versioned into run spec)").
-		Msg("risk cooldown wired into backtest engine (V-35.P5) — stop-loss triggers symbol cooldown, opens gated")
+		Int("window_trading_days", cooldown.WindowDays).
+		Int("loss_window_trading_days", cooldown.LossWindowDays).
+		Float64("loss_threshold_bps", cooldown.LossThresholdBps).
+		Str("equity_basis", cooldown.EquityBasis).
+		Str("source", "config (defaults when unset); identity enters run_spec_hash").
+		Msg("risk cooldown wired into backtest engine (V-35.P5/P6) — stop-loss triggers symbol cooldown, opens gated")
 
 	return engine, provider, nil
 }
+
+// cooldownWiring 解析冷静期判据（V-35.P6）。
+//
+// 三个参数各有配置键，缺省 = 下面三个内置默认值（与 V-35.P5/P1 落地时的取值一致，
+// 所以不配任何东西的部署行为**逐字节不变**）：
+//
+//	backtest.cooldown.window_trading_days        冷却窗口（交易日）
+//	backtest.cooldown.loss_window_trading_days   亏损统计窗口（交易日）
+//	backtest.cooldown.loss_threshold_bps         触发阈值（bps of equity）
+//
+// 用 `IsSet` 而不是「读到 0 就用默认」：显式写 0 是**配错**，必须由 `Validate`
+// 拒掉并让装配失败 —— 「写了 0，结果悄悄按默认跑」正是留痕最怕的那种假绿。
+//
+// 权益口径**不可配**：今天只有一种实现（现金 + 持仓按收盘价重估），给一个没有
+// 计算实现的键让人填，等于允许声明一个引擎算不出来的分母。
+func cooldownWiring(v *viper.Viper) (risk.CooldownTriggerPolicy, error) {
+	p := risk.CooldownTriggerPolicy{
+		Version:          "cooldown-loss-window-v1",
+		WindowDays:       cooldownWindowTradingDays,
+		LossWindowDays:   cooldownLossWindowTradingDays,
+		LossThresholdBps: cooldownLossThresholdBps,
+		EquityBasis:      risk.CooldownEquityBasisMarkToMarket,
+	}
+	if v.IsSet(cooldownKeyWindowTradingDays) {
+		p.WindowDays = v.GetInt(cooldownKeyWindowTradingDays)
+	}
+	if v.IsSet(cooldownKeyLossWindowTradingDays) {
+		p.LossWindowDays = v.GetInt(cooldownKeyLossWindowTradingDays)
+	}
+	if v.IsSet(cooldownKeyLossThresholdBps) {
+		p.LossThresholdBps = v.GetFloat64(cooldownKeyLossThresholdBps)
+	}
+	if err := p.Validate(); err != nil {
+		return risk.CooldownTriggerPolicy{}, err
+	}
+	return p, nil
+}
+
+const (
+	cooldownKeyWindowTradingDays     = "backtest.cooldown.window_trading_days"
+	cooldownKeyLossWindowTradingDays = "backtest.cooldown.loss_window_trading_days"
+	cooldownKeyLossThresholdBps      = "backtest.cooldown.loss_threshold_bps"
+)
 
 // cooldownWindowTradingDays 是冷静期默认窗口（交易日）。
 //
@@ -76,12 +123,13 @@ func BuildBacktestEngine(v *viper.Viper, fundamentals marketdata.FundamentalQuer
 // 更新 V-35 的证据（E-V35-3 的到期边界用例按 tick 断言）。
 const cooldownWindowTradingDays = 3
 
-// cooldownLossWindowTradingDays / cooldownLossThresholdBps 是冷静期触发判据的默认参数
+// cooldownLossWindowTradingDays / cooldownLossThresholdBps 是冷静期触发判据的**默认**参数
 // （I-V35.P1）：最近 3 个有平仓的交易日内已实现亏损累计 ≥ 3% 权益 ⇒ 冷却。
 //
 // 取值理由：3 个交易日与冷却窗口同长（「这一轮连续性亏损」而不是「很久以前的旧账」）；
 // 3% 权益约等于一次满仓单票 10% 止损的 1/3，既能被单笔大亏触发，也不会被一次正常
-// 波动触发。与窗口一样是**内置默认值**，尚未进 run spec / provenance（V-35.P6）。
+// 波动触发。V-35.P6 起它们可被 `backtest.cooldown.*` 覆盖，覆盖后的生效值进
+// run_spec_hash（`RunSpecInput.RiskCooldownIdentity`），不再是「跑的是 A、记的是 B」。
 const (
 	cooldownLossWindowTradingDays = 3
 	cooldownLossThresholdBps      = 300

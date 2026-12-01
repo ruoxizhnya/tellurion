@@ -374,6 +374,7 @@ func TestCooldownPersistence(t *testing.T) {
 		}
 		if _, err := NewPersistentCooldown(state, newFakeCooldownStore(), cooldownTestScope, CooldownTriggerPolicy{
 			Version: "v", WindowDays: 5, LossWindowDays: 3, LossThresholdBps: 300,
+			EquityBasis: CooldownEquityBasisMarkToMarket,
 		}); err == nil {
 			t.Fatal("内存窗口与判据窗口不一致必须拒绝装配")
 		}

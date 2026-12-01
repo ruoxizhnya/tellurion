@@ -22,6 +22,7 @@ func testCooldownPolicy() CooldownTriggerPolicy {
 		WindowDays:       3,
 		LossWindowDays:   3,
 		LossThresholdBps: 300, // 3%
+		EquityBasis:      CooldownEquityBasisMarkToMarket,
 	}
 }
 
@@ -150,10 +151,13 @@ func TestCooldownTriggerPolicy(t *testing.T) {
 			asOf   time.Time
 			equity float64
 		}{
-			{"缺版本", CooldownTriggerPolicy{WindowDays: 3, LossWindowDays: 3, LossThresholdBps: 300}, asOf, equity},
-			{"阈值为 0", CooldownTriggerPolicy{Version: "v", WindowDays: 3, LossWindowDays: 3}, asOf, equity},
-			{"窗口为 0", CooldownTriggerPolicy{Version: "v", LossWindowDays: 3, LossThresholdBps: 300}, asOf, equity},
-			{"统计窗口为 0", CooldownTriggerPolicy{Version: "v", WindowDays: 3, LossThresholdBps: 300}, asOf, equity},
+			{"缺版本", CooldownTriggerPolicy{WindowDays: 3, LossWindowDays: 3, LossThresholdBps: 300, EquityBasis: CooldownEquityBasisMarkToMarket}, asOf, equity},
+			{"阈值为 0", CooldownTriggerPolicy{Version: "v", WindowDays: 3, LossWindowDays: 3, EquityBasis: CooldownEquityBasisMarkToMarket}, asOf, equity},
+			{"窗口为 0", CooldownTriggerPolicy{Version: "v", LossWindowDays: 3, LossThresholdBps: 300, EquityBasis: CooldownEquityBasisMarkToMarket}, asOf, equity},
+			{"统计窗口为 0", CooldownTriggerPolicy{Version: "v", WindowDays: 3, LossThresholdBps: 300, EquityBasis: CooldownEquityBasisMarkToMarket}, asOf, equity},
+			// V-35.P6：权益口径是判据的一部分，缺了它 bps 阈值没有分母。
+			{"缺权益口径", CooldownTriggerPolicy{Version: "v", WindowDays: 3, LossWindowDays: 3, LossThresholdBps: 300}, asOf, equity},
+			{"未登记的权益口径", CooldownTriggerPolicy{Version: "v", WindowDays: 3, LossWindowDays: 3, LossThresholdBps: 300, EquityBasis: "avg_cost"}, asOf, equity},
 			{"asOf 零值", policy, time.Time{}, equity},
 			{"权益为 0", policy, asOf, 0},
 			{"权益非有限", policy, asOf, math.Inf(1)},
@@ -195,4 +199,87 @@ func TestCooldownTriggerPolicy(t *testing.T) {
 			t.Fatalf("理由要点名亏损 bps：%q", first.Reason)
 		}
 	})
+}
+
+// TestCooldownTriggerPolicyIdentity 钉住「判据身份」这根针（V-35.P6）。
+//
+// 身份串要进 `run_spec_hash`，所以它必须**逐项有牙**：任何一个参数改了而身份
+// 不变，就等于「换了判据、run 身份却不变」——这单要治的正是这件事。
+func TestCooldownTriggerPolicyIdentity(t *testing.T) {
+	t.Parallel()
+
+	base, err := testCooldownPolicy().Identity()
+	if err != nil {
+		t.Fatalf("Identity: %v", err)
+	}
+	if again, err := testCooldownPolicy().Identity(); err != nil || again != base {
+		t.Fatalf("同一份判据必须同一个身份：%q vs %q（err=%v）", base, again, err)
+	}
+
+	cases := []struct {
+		name string
+		mut  func(*CooldownTriggerPolicy)
+	}{
+		{"版本", func(p *CooldownTriggerPolicy) { p.Version = "cooldown-loss-window-v2" }},
+		{"冷却窗口", func(p *CooldownTriggerPolicy) { p.WindowDays = 4 }},
+		{"统计窗口", func(p *CooldownTriggerPolicy) { p.LossWindowDays = 5 }},
+		{"阈值", func(p *CooldownTriggerPolicy) { p.LossThresholdBps = 400 }},
+		// 阈值用最短往返表示：300.001 与 300.002 必须不是同一个身份。
+		// 用 %.2f 格式化就会把它们四舍五入成同一个串（两个判据一个身份）。
+		{"阈值的小数位", func(p *CooldownTriggerPolicy) { p.LossThresholdBps = 300.001 }},
+		{"权益口径", func(p *CooldownTriggerPolicy) { p.EquityBasis = "avg_cost" }},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := testCooldownPolicy()
+			tc.mut(&p)
+			got, err := p.Identity()
+			if err == nil && got == base {
+				t.Fatalf("改了「%s」而判据身份不变 = 参数换了 run 身份不变（%q）", tc.name, got)
+			}
+			if err == nil {
+				return
+			}
+			// 权益口径换成未登记值时 Validate 会拒 —— 那也是「不能静默当成同一条判据」。
+			if !strings.Contains(err.Error(), "权益口径") {
+				t.Fatalf("「%s」的拒绝理由必须点名权益口径：%v", tc.name, err)
+			}
+		})
+	}
+
+	// 阈值的小数位单独再钉一次：两个只差 0.001bps 的判据必须是两个身份。
+	near := testCooldownPolicy()
+	near.LossThresholdBps = 300.001
+	nearer := testCooldownPolicy()
+	nearer.LossThresholdBps = 300.002
+	a, errA := near.Identity()
+	b, errB := nearer.Identity()
+	if errA != nil || errB != nil {
+		t.Fatalf("Identity: %v / %v", errA, errB)
+	}
+	if a == b {
+		t.Fatalf("300.001bps 与 300.002bps 得到同一个身份 %q —— 阈值被格式化成了同一个数", a)
+	}
+}
+
+// TestCooldownTriggerPolicyValidateRejectsUnknownEquityBasis 钉住「口径必须有实现」。
+func TestCooldownTriggerPolicyValidateRejectsUnknownEquityBasis(t *testing.T) {
+	t.Parallel()
+
+	p := testCooldownPolicy()
+	p.EquityBasis = ""
+	if err := p.Validate(); err == nil {
+		t.Fatal("缺权益口径必须拒绝 —— bps 阈值没有分母")
+	}
+	p.EquityBasis = "avg_cost"
+	if err := p.Validate(); err == nil {
+		t.Fatal("未登记的权益口径必须拒绝 —— 不能拿一个没有计算实现的标签当分母")
+	}
+	p.EquityBasis = CooldownEquityBasisMarkToMarket
+	if err := p.Validate(); err != nil {
+		t.Fatalf("登记口径必须可用：%v", err)
+	}
 }

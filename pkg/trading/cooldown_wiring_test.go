@@ -29,6 +29,7 @@ func tradingTestPolicy() risk.CooldownTriggerPolicy {
 		WindowDays:       3,
 		LossWindowDays:   3,
 		LossThresholdBps: 300,
+		EquityBasis:      risk.CooldownEquityBasisMarkToMarket,
 	}
 }
 
