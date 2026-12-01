@@ -227,7 +227,7 @@ func TestTurnoverBudgetMustBeOpened(t *testing.T) {
 		Bounds:                clipperBounds(),
 		Freshness:             FreshnessConfig{MaxAge: 48 * time.Hour},
 		Cooldown:              CooldownConfig{Scope: CooldownScopeSymbol, Window: 3},
-		Breaker:               BreakerConfig{MaxDrawdown: 0.2},
+		Breaker:               drawdownOnly(0.2),
 		TurnoverDailyFraction: 0.5,
 	})
 	require.NoError(t, err, "装配期不要求已开账：开账是每个交易日由装配层驱动的")

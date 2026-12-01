@@ -505,7 +505,30 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 	// QT-70：detect_regime 的粗粒度形状（symbol + 日期区间）需要服务端取数。
 	// SVC-CORE-DATA-RETIRE（2026-11-08）：ohlcv 明细已随数据面退役，core 不再
 	// 直查；未注入取数端口 ⇒ 该形状请求 503，内联 data 形状不受影响。
-	NewRiskHandler(deps.RiskManager, deps.Logger).RegisterRoutes(router)
+	// V-36.P3（E-V36-1）：熔断接管态的持久化读面。装配只在存储可见时发生；
+	// 未接线 ⇒ GET /api/risk/breaker 503「未接线」，读失败 ⇒ 503 status=unknown，
+	// 两者都不会返回 active=false（读不到绝不冒充未接管）。
+	//
+	// 启动时也读一次并落日志：重启后进程必须知道自己是否仍在接管态；unknown 要
+	// 响亮记录（不是「干净启动」）。
+	riskHandler := NewRiskHandler(deps.RiskManager, deps.Logger)
+	if deps.Store != nil {
+		takeoverStore := wiring.NewBreakerTakeoverStore(deps.Store)
+		riskHandler.WithBreakerTakeover(takeoverStore, risk.TakeoverScopeDefault)
+		if view, err := risk.ReadTakeover(context.Background(), takeoverStore, risk.TakeoverScopeDefault); err != nil {
+			deps.Logger.Error().Err(err).Str("breaker_takeover_status", string(risk.TakeoverUnknown)).
+				Msg("breaker takeover state unreadable at startup — unknown 不等于未接管")
+		} else {
+			deps.Logger.Info().Str("breaker_takeover_status", string(view.Status)).
+				Str("scope", view.Scope).
+				Bool("active", view.Active).
+				Msg("breaker takeover state restored from storage (V-36.P3)")
+		}
+	} else {
+		deps.Logger.Warn().Str("breaker_takeover_status", "unwired").
+			Msg("breaker takeover read face not wired (no postgres store) — 503, never reported as clear")
+	}
+	riskHandler.RegisterRoutes(router)
 	// P2-3 (ODR-026): pass the emergency-flatten bearer token
 	// through to the execution handler. Empty token disables the
 	// kill-switch endpoint (returns 503 instead of 404).

@@ -74,7 +74,10 @@ func NewOrderChain(cfg OrderChainConfig) (*OrderChain, error) {
 		chain.cooldown = cooldown
 		chain.configured[GateCooldown] = true
 	}
-	if cfg.Breaker.MaxDrawdown != 0 || cfg.Breaker.DailyLossLimit != 0 {
+	// 熔断门的装配条件是「本配置声明了至少一个维度」：登记值或显式关闭开关。
+	// 未登记（nil）不等于关闭 —— 装上来之后 `CheckOpen` 会把它判成「不可判」，
+	// 而不是悄悄当作「没超限」（2026-12-01 三态订正）。
+	if cfg.Breaker.HasAnyDimension() {
 		breaker, err := NewBreakerState(cfg.Breaker)
 		if err != nil {
 			return nil, err

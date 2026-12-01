@@ -691,6 +691,10 @@ func allMigrationStatements() []string {
 	// 与 076 同形：只前滚，存量行由列默认空串承接（读面折成 unrecorded），新写入由
 	// SaveBacktestResult 强制表态，并在覆盖写（重算）时用 RequireComparable 拦旧版本。
 	migrations = append(migrations, BacktestResultGateOrderSchemaDDL...)
+	// Migration 078（V2.0 W5 / V-36.P3）：熔断接管态的持久化标志与只增审计。
+	// 在此之前接管态只活在进程内，重启即归零；状态行 CHECK 强制 trip/release 留痕，
+	// 事件表的触发器拒绝 UPDATE/DELETE（无痕解除在库层就过不去）。
+	migrations = append(migrations, BreakerTakeoverSchemaDDL...)
 	return migrations
 }
 

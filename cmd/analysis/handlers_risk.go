@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/ruoxizhnya/tellurion-kit/httpserver"
 	"io"
 	"net/http"
@@ -37,6 +38,16 @@ type RiskHandler struct {
 	// ohlcv 是 detect_regime 粗粒度形状（symbol + 日期区间）的取数面。
 	// nil = 未接线：请求该形状时 503 fail-closed，不回退到「没有数据」。
 	ohlcv riskOHLCVStore
+	// takeover 是熔断接管态的持久化读面。nil = 未接线：GET /api/risk/breaker
+	// 返回 503，绝不把「读不到」渲染成「未接管」。
+	takeover      breakerTakeoverStore
+	takeoverScope string
+}
+
+// breakerTakeoverStore 是熔断接管只读面的最小依赖（*wiring.BreakerTakeoverStore
+// 与 *storage.PostgresStore 的适配实现满足）。
+type breakerTakeoverStore interface {
+	LoadBreakerTakeover(ctx context.Context, scope string) (risk.TakeoverRecord, error)
 }
 
 // riskOHLCVStore 是 detect_regime 粗粒度形状的最小取数接口
@@ -62,6 +73,17 @@ func (h *RiskHandler) WithOHLCVStore(store riskOHLCVStore) *RiskHandler {
 	return h
 }
 
+// WithBreakerTakeover 注入熔断接管态的持久化读面（V-36.P3）。
+// store 为 nil 时保持「未接线 ⇒ 503」；scope 为空时取默认作用域。
+func (h *RiskHandler) WithBreakerTakeover(store breakerTakeoverStore, scope string) *RiskHandler {
+	h.takeover = store
+	if strings.TrimSpace(scope) == "" {
+		scope = risk.TakeoverScopeDefault
+	}
+	h.takeoverScope = scope
+	return h
+}
+
 // RegisterRoutes wires the risk endpoints under /api/risk on the
 // supplied router group. The legacy root-level paths
 // (/calculate_position, /detect_regime, /check_stoploss, /risk_metrics)
@@ -75,6 +97,8 @@ func (h *RiskHandler) RegisterRoutes(router *gin.Engine) {
 		riskGroup.POST("/detect_regime", h.detectRegime)
 		riskGroup.POST("/check_stoploss", h.checkStopLoss)
 		riskGroup.GET("/metrics", h.riskMetrics)
+		// V-36.P3：接管态只读面（没有 legacy 根路径 —— 这是新增事实面）。
+		riskGroup.GET("/breaker", h.breakerTakeover)
 	}
 
 	// Legacy compatibility routes — original cmd/risk/main.go
@@ -281,4 +305,81 @@ func (h *RiskHandler) riskMetrics(c *gin.Context) {
 		MinPositionWeight:   cfg.MinPositionWeight,
 		Timestamp:           time.Now().UTC(),
 	})
+}
+
+// breakerTakeoverResponse 是 `GET /api/risk/breaker` 的响应（V-36.P3 读面）。
+//
+// `Active` 刻意是指针：unknown / unwired 时**连键都不出现**，避免调用方把
+// 「读不到」读成 `active=false`（未接管）。
+type breakerTakeoverResponse struct {
+	Scope         string     `json:"scope"`
+	Status        string     `json:"status"`
+	Active        *bool      `json:"active,omitempty"`
+	TrippedAt     *time.Time `json:"tripped_at,omitempty"`
+	TrippedBy     string     `json:"tripped_by,omitempty"`
+	ReleasedAt    *time.Time `json:"released_at,omitempty"`
+	ReleasedBy    string     `json:"released_by,omitempty"`
+	ReleaseReason string     `json:"release_reason,omitempty"`
+	Persisted     bool       `json:"persisted"`
+}
+
+// breakerTakeover 返回熔断接管态。
+//
+// 三态必须分得开：200 active / 200 clear / 503（unwired 或 unknown）。后两种
+// 都不带 `active` 键 —— 读不到绝不冒充「未接管」。
+func (h *RiskHandler) breakerTakeover(c *gin.Context) {
+	scope := h.takeoverScope
+	if strings.TrimSpace(scope) == "" {
+		scope = risk.TakeoverScopeDefault
+	}
+	if h.takeover == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"scope":     scope,
+			"status":    "unwired",
+			"persisted": false,
+			"error":     "熔断接管状态未接线（没有接管存储）—— 未接线不等于未接管",
+		})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	rec, err := h.takeover.LoadBreakerTakeover(ctx, scope)
+	if err != nil {
+		h.logger.Error().Err(err).Str("scope", scope).Msg("breaker takeover state unreadable")
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"scope":     scope,
+			"status":    string(risk.TakeoverUnknown),
+			"persisted": false,
+			"error":     fmt.Sprintf("熔断接管状态不可读：%v —— 未知不等于未接管", err),
+		})
+		return
+	}
+
+	if strings.TrimSpace(rec.Scope) != "" {
+		scope = rec.Scope
+	}
+	active := rec.Active
+	status := risk.TakeoverClear
+	if rec.Active {
+		status = risk.TakeoverActive
+	}
+	resp := breakerTakeoverResponse{
+		Scope:         scope,
+		Status:        string(status),
+		Active:        &active,
+		TrippedBy:     rec.TrippedBy,
+		ReleasedBy:    rec.ReleasedBy,
+		ReleaseReason: rec.ReleaseReason,
+		Persisted:     true,
+	}
+	if !rec.TrippedAt.IsZero() {
+		at := rec.TrippedAt
+		resp.TrippedAt = &at
+	}
+	if !rec.ReleasedAt.IsZero() {
+		at := rec.ReleasedAt
+		resp.ReleasedAt = &at
+	}
+	c.JSON(http.StatusOK, resp)
 }

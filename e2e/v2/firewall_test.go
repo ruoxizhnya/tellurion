@@ -1,4 +1,4 @@
-﻿package v2
+package v2
 
 // E-V44-1 · 风控防火墙腿（I-V44.P4）：**四闸门可失败用例**。
 //
@@ -33,6 +33,11 @@ func firewallBounds() risk.Bounds {
 	}
 }
 
+// breakerDrawdownOnly 只登记回撤阈值，日亏维度用显式开关关闭（关不等于 0）。
+func breakerDrawdownOnly(v float64) risk.BreakerConfig {
+	return risk.BreakerConfig{MaxDrawdown: &v, DisableDailyLoss: true}
+}
+
 // newFirewall 装配一个六道闸门齐全的防火墙。
 func newFirewall(t *testing.T) *risk.Firewall {
 	t.Helper()
@@ -40,7 +45,7 @@ func newFirewall(t *testing.T) *risk.Firewall {
 		Bounds:                firewallBounds(),
 		Freshness:             risk.FreshnessConfig{MaxAge: 48 * time.Hour},
 		Cooldown:              risk.CooldownConfig{Scope: risk.CooldownScopeSymbol, Window: 3},
-		Breaker:               risk.BreakerConfig{MaxDrawdown: 0.1},
+		Breaker:               breakerDrawdownOnly(0.1),
 		TurnoverDailyFraction: 1,
 	})
 	require.NoError(t, err)
@@ -115,7 +120,7 @@ func TestFirewallChain(t *testing.T) {
 			Bounds:                b,
 			Freshness:             risk.FreshnessConfig{MaxAge: 48 * time.Hour},
 			Cooldown:              risk.CooldownConfig{Scope: risk.CooldownScopeSymbol, Window: 3},
-			Breaker:               risk.BreakerConfig{MaxDrawdown: 0.1},
+			Breaker:               breakerDrawdownOnly(0.1),
 			TurnoverDailyFraction: 1,
 		})
 		require.Error(t, err, "没有版本号的边界不允许装配（改边界必须换版本）")
@@ -212,7 +217,7 @@ func TestFirewallChain(t *testing.T) {
 			"同日两个观测点会让「单日亏损」无定义")
 	})
 
-	t.Run("闸门四 · 熔断：阈值全 0 的熔断器不允许装配", func(t *testing.T) {
+	t.Run("闸门四 · 熔断：阈值全未登记且无关闭开关不允许装配", func(t *testing.T) {
 		_, err := risk.NewFirewall(risk.FirewallConfig{
 			Bounds:                firewallBounds(),
 			Freshness:             risk.FreshnessConfig{MaxAge: 48 * time.Hour},
@@ -220,7 +225,7 @@ func TestFirewallChain(t *testing.T) {
 			Breaker:               risk.BreakerConfig{},
 			TurnoverDailyFraction: 1,
 		})
-		require.Error(t, err, "一个什么都拦不住的熔断器不该被装配进来充数")
+		require.Error(t, err, "一个什么都不判的熔断器不该被装配进来充数（未登记 ≠ 关闭）")
 	})
 
 	t.Run("闸门三 · 冷静期：窗口 0 不允许装配", func(t *testing.T) {
@@ -228,7 +233,7 @@ func TestFirewallChain(t *testing.T) {
 			Bounds:                firewallBounds(),
 			Freshness:             risk.FreshnessConfig{MaxAge: 48 * time.Hour},
 			Cooldown:              risk.CooldownConfig{Scope: risk.CooldownScopeSymbol, Window: 0},
-			Breaker:               risk.BreakerConfig{MaxDrawdown: 0.1},
+			Breaker:               breakerDrawdownOnly(0.1),
 			TurnoverDailyFraction: 1,
 		})
 		require.Error(t, err)

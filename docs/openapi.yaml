@@ -2660,6 +2660,73 @@ paths:
               schema:
                 $ref: '#/components/schemas/RiskMetricsResponse'
 
+  /api/risk/breaker:
+    get:
+      tags: [Risk]
+      summary: Read the circuit-breaker takeover state
+      description: |
+        V-36.P3 persistent takeover state. The flag lives in
+        `quant.risk_breaker_state` (core-owned) and survives restarts;
+        trip/release are appended to `quant.risk_breaker_events`.
+
+        Three outcomes, deliberately distinguishable:
+          * `200` + `status=active`  — in takeover (restored from storage);
+          * `200` + `status=clear`   — judged, not in takeover;
+          * `503` + `status=unwired` — read face not wired;
+          * `503` + `status=unknown` — storage unreadable.
+
+        The two `503` bodies **never** carry an `active` key: an unreadable
+        state must not be rendered as `active=false` ("not in takeover").
+      operationId: getRiskBreakerTakeover
+      responses:
+        '200':
+          description: Takeover state read from storage
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [scope, status, active, persisted]
+                properties:
+                  scope:
+                    type: string
+                    example: account:default
+                  status:
+                    type: string
+                    enum: [active, clear]
+                  active:
+                    type: boolean
+                  tripped_at:
+                    type: string
+                    format: date-time
+                  tripped_by:
+                    type: string
+                  released_at:
+                    type: string
+                    format: date-time
+                  released_by:
+                    type: string
+                  release_reason:
+                    type: string
+        '503':
+          description: |
+            `status=unwired`（未接线）或 `status=unknown`（存储不可读）。
+            两种都不带 `active` 键 —— 读不到不等于未接管。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [scope, status, persisted, error]
+                properties:
+                  scope:
+                    type: string
+                  status:
+                    type: string
+                    enum: [unwired, unknown]
+                  persisted:
+                    type: boolean
+                  error:
+                    type: string
+
   # ============================================================
   # Execution
   # ============================================================

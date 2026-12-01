@@ -210,7 +210,7 @@ func freshStrategyChain(t *testing.T) (*OrderChain, OrderChainRequest) {
 		Bounds:                clipperBounds(),
 		Freshness:             FreshnessConfig{MaxAge: 48 * time.Hour},
 		Cooldown:              CooldownConfig{Scope: CooldownScopeSymbol, Window: 3},
-		Breaker:               BreakerConfig{MaxDrawdown: 0.2},
+		Breaker:               drawdownOnly(0.2),
 		TurnoverDailyFraction: 0.5,
 	})
 	require.NoError(t, err)

@@ -24,6 +24,14 @@ import (
 // takeoverDay 是熔断观测点的基准日。
 var takeoverDay = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
+// f64 取指针（BreakerConfig 的阈值是指针三态：nil = 未登记）。
+func f64(v float64) *float64 { return &v }
+
+// drawdownOnly 只登记回撤阈值，并显式关闭日亏维度（关闭走开关，不借 0）。
+func drawdownOnly(v float64) BreakerConfig {
+	return BreakerConfig{MaxDrawdown: f64(v), DisableDailyLoss: true}
+}
+
 // tripBreaker 把注入到 manager 的熔断状态机推到接管态（回撤 12% > 阈值 10%）。
 func tripBreaker(t *testing.T, rm *RiskManager) {
 	t.Helper()
@@ -37,7 +45,7 @@ func tripBreaker(t *testing.T, rm *RiskManager) {
 func newManagerWithBreaker(t *testing.T) *RiskManager {
 	t.Helper()
 	rm := newRiskManager(t)
-	breaker, err := NewBreakerState(BreakerConfig{MaxDrawdown: 0.1})
+	breaker, err := NewBreakerState(drawdownOnly(0.1))
 	require.NoError(t, err)
 	rm.SetBreaker(breaker)
 	return rm
