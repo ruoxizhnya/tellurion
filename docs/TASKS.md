@@ -56,17 +56,27 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **⑥ 边界**：触发源归属由各自的产出方决定（权益曲线归组合状态机，ADT 归 `pkg/backtest` 口径，时戳归行情面）；`pkg/risk` 只消费，不生产。
 - **重开条件**：① 任一门出现**真实生产者**（例如权益曲线观测开始喂进生产风控、或行情面提供带时戳的快照）；或 ② 出现第一个生产 `Blend` 生产者（与 `CORE-V2-W5-V42-ROUTER-PROD-WIRING` 的重开条件②同源）；或 ③ 实盘通道开启前的门禁评审要求手工单必须逐门可评。三条任一成立即重开。
 
-### CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE · 门序身份未落 run provenance（14 列冻结 + 零生产写入点）[P1] ⏸ 2026-12-01
+### CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE · 门序身份落结果面（写入门径强制表态 + 重算不可比即拒）[P0] ✅ 2026-12-01
 
 > 档 5（v2 门禁）· 来源：2026-12-01 独立复核 Q2「`RequireComparable` 与 `NewClipProvenance` 全仓零生产调用点，`RunProvenanceRecord` 那 14 列里也没有门序字段——『门序进 provenance、旧版本重算一律拒』现在还只是声明」· 关联：`docs/design/adr-046-amendment-gate-order.md` §3「落库现状」
 
 - **① 目标**：让「一次 run 用哪一版闸门顺序」成为 **run 级持久化事实**，并且旧版本记录在重算时真的被拒（`risk.ErrGateOrderIncomparable`），而不是只在 HTTP 响应/日志里可查。
 - **② 上下文（2026-12-01 实测）**：`persistence.RunProvenanceRecord` 14 列（`run_id`…`created_at`）无门序字段；`quant.run_provenance` 由 core 迁移维护，加列需迁移 + 写入/读回改造，且 `pkg/storage/*` 当前是跨会话共享改动面；`pkg/backtest.ClipProvenance` 已有 `GateOrderVersion/GateOrderHash` 与 `RequireComparable`，但**零生产写入点**（守卫用例 `TestClipProvenanceHasNoProductionWriter` 钉住这一事实）。
-- **③ 要求（重开后）**：① 迁移新增门序列（版本字符串 + 64 位 hex 摘要），写入期缺失即拒（与 `risk_rules_hash` 的 not_configured 口径对齐但不得混用空串表示「未接线」）；② 读回路径（`run.backtest_results` 或 provenance 读面）能给出该 run 的顺序身份；③ 重算入口在版本不一致时返回 `ErrGateOrderIncomparable` 并标注「不可比」，不得静默按新顺序重跑；④ 同批删掉「暂无写入点」守卫或改为「必须已接线」。
+- **③ 要求（已按此施工）**：① 迁移新增门序列（版本字符串 + 64 位 hex 摘要），写入期缺失即拒（与 `risk_rules_hash` 的 not_configured 口径对齐但不得混用空串表示「未接线」）；② 读回路径（`run.backtest_results` 或 provenance 读面）能给出该 run 的顺序身份；③ 重算入口在版本不一致时返回 `ErrGateOrderIncomparable` 并标注「不可比」，不得静默按新顺序重跑；④ 同批删掉「暂无写入点」守卫或改为「必须已接线」。
 - **④ 约束与非目标**：不改 `risk.GateOrderSteps()` 顺序语义（那是另一条已落地的契约）；不为过表而把门序塞进既有 hash 字段（会把两种身份混成一种，破坏可回查性）；不复制 risk 侧渲染规则。
-- **⑤ 验收（重开后）**：`go test ./pkg/backtest -run 'TestClipProvenance'` 与 `./pkg/storage` 的 provenance 用例覆盖「写入即留痕 + 旧版本读回拒重算」；把门序列从 INSERT/SELECT 摘掉 ⇒ 对应用例红。
+- **⑤ 验收（已施工）**：`go test ./pkg/backtest -run 'TestClipProvenance'`（含把守卫翻成「必须已接线」的那条）、`go test ./pkg/storage -run 'TestBacktestResultGateOrderDDL|TestSaveBacktestResultRequiresGateOrder|TestSaveBacktestResultRejectsIncomparableRecompute|TestBacktestResultLegacyRowIsUnrecorded' -v`（后两条需 `TEST_DATABASE_DSN`）、`go test ./cmd/analysis -run 'TestGateOrderPersistence|TestLockedParams' -v`；把门序列从 INSERT/SELECT 摘掉、把写入期表态放宽、把重算校验摘掉、把存量行回落成当前版本 ⇒ 对应用例红（四条破坏验证见施工记录）。
 - **⑥ 边界**：表与迁移归 core；`pkg/risk` 只提供版本/摘要（唯一来源），不感知存储。
-- **重开条件**：① 出现第一个**生产** `ClipProvenance` 写入点（守卫用例会先红）；或 ② 任何需要按 run 比对「顺序是否可比」的审计/对拍需求落地；或 ③ `quant.run_provenance` 因其他原因开列（届时同批加入门序列，避免二次迁移）。
+- **施工记录（2026-12-01）**：
+  - **落点裁决（为什么不是 `quant.run_provenance`）**：那 14 列冻结不动。门序身份落到 core 自己的结果面 `run.backtest_results`，照同周 `locked_params_verification` 的先例：结果面单一写者、写入门径能强制表态、存量行能被显式标成「没记」。
+  - **为什么身份原语放 `pkg/persistence`（不是 `pkg/backtest`）**：重算守卫在结果面写入期（`pkg/storage.SaveBacktestResult`），而 `pkg/storage` **不能** import `pkg/backtest` —— 后者的测试是内部测试包（`package backtest`）且 import `pkg/storage`，反向导入即测试期成环。可比性规则只有一份实现：`persistence.GateOrderIdentity.RequireComparable()`，`backtest.ClipProvenance.RequireComparable()` 委托给它。裁决已写进 ADR-046 §3。
+  - **迁移 077**（`BacktestResultGateOrderSchemaDDL`）：`gate_order_version VARCHAR(64) NOT NULL DEFAULT ''` + `gate_order_hash VARCHAR(64) NOT NULL DEFAULT ''`，CHECK「两列同空 或 版本非空且摘要长度 64」。只前滚，不改 063 的 CREATE TABLE（账本指纹）。默认空串只承接存量行与旁路 SQL：**写入口径拒绝空值、读面口径回落 `unrecorded`**，两条都不因 DEFAULT 放宽。
+  - **写入门径强制表态**：`job.ResultFaceWriter` / `orchestrationworker.ResultFaceStore` 的 `SaveBacktestResult` 增加 `gateOrder persistence.GateOrderIdentity` 参数 —— 漏传即编译不过；三个调用点（同步车道 `SaveSyncResult`、worker 的 `ResultStoreSink.Save` 与 `recordFailure`）都传 `persistence.CurrentGateOrderIdentity()`（来源 `risk` 唯一来源）。
+  - **重算入口 = 同 run_id 覆盖写**：`SaveBacktestResult` 在 INSERT 前读旧行的门序身份并调 `RequireComparable()`；不一致或存量未登记 ⇒ `SaveBacktestResult: 门序版本不可比，拒绝重算 run …`（`errors.Is(err, risk.ErrGateOrderIncomparable)` 成立），旧行逐字不变。**这是有意的取舍**：同一条 run 换口径重跑必须开新 run_id，不能覆盖 —— 否则新旧两份数字挤在同一个 id 上，「哪一版顺序算的」永久丢失。因此这条守卫在需要「同 id 换口径」的场景下**会**拒绝，那不是 bug（并发说明：写前读判定不加锁，拦的是跨版本覆盖，不是写写竞争）。
+  - **读面三态**：`GetBacktestResult` / `ListBacktestResults` 读回两列并派生 `GateOrderStatus`（`registered` / `unrecorded`）；`jobMapFromResult` 原样透传、`job.mapToJobRecord` 缺键回落 `unrecorded`（**不回落 `risk.GateOrderVersion`**）；`backtest.Job` 出 `gate_order_version/hash/status` 三键。
+  - **守卫翻转**：`TestClipProvenanceHasNoProductionWriter` 改为 `TestClipProvenanceRequireComparableIsWiredToRecomputeEntry` —— 生产代码必须出现 `RequireComparable` 调用点，且 `pkg/storage/backtest_results.go` 必须在其中；扫描自证（`scan.RequireScanned`，本次实测 419 个生产 `.go`）保留，因为反向要求下「扫到 0 个文件」同样会假绿。
+  - **判据与真库口径**：真库腿跑在**专用库** `tellurion_gate_order_test`（宿主 PG 16.15 `127.0.0.1:5432`，一次性建库 + 迁移），不碰 `tellurion-next` 活栈（`127.0.0.1:15432`）。
+  - **破坏验证（三条真做真还原，还原后四包全绿）**：① 写入口放宽成「空即放行」⇒ `TestSaveBacktestResultRequiresGateOrder` 红；② 摘掉 `requireRecomputable` 调用 ⇒ `TestSaveBacktestResultRejectsIncomparableRecompute` 两条子用例红（`An error is expected but got nil`）；③ 存量行回落成当前版本（storage 读面与 `mapToJobRecord` 各改一次）⇒ `TestBacktestResultLegacyRowIsUnrecorded` 与 `TestGateOrderPersistence_LegacyRowIsUnrecorded` / `_TaskFaceIsUnrecorded` 红。证据：`reports/v2/E-V42-5/mutation.log`。
+  - **未做/边界**：`NewClipProvenance` 仍无生产调用点（它需要边界 + 规则版本，结果面写入点拿不到）；本单只让**可比性**判定进生产，不伪造 provenance 构造。`quant.run_provenance` 十四个列一字未动。
 
 ### CORE-E2E-STACK-PRECONDITIONS · e2e 两条环境红的判定、订正与「未验证」口径 [P2] ✅ 2026-12-01
 
@@ -1243,20 +1253,12 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **⑤ 验收**：`go test ./internal/champion -run TestStageGate -v` 真跑，7 组子用例：逐级晋级放行、**跳级被拒**（证据齐全也拒）、**回退走中间态**（`production→draft` 必拒并点名 shadow）、**证据缺失被拒**（影子/OOS/回退记录/身份/`run_spec_hash` 逐项点名）、版本不符、对照未做完·样本内·指标未达标、同阶段与词表外阶段。
   **`I-V43.P1` 的「五要素逐项」补记（2026-12-01）**：设计该行写的是「五要素逐项 + OOS + 可复现」，此前 ⑤ 只覆盖 OOS/可复现，五要素在代码里没有落点。已补 `V1Elements`（文件湖 / 宽表 / 事件引擎 / 风控防火墙 / OOS+身份）与 `checkV1Elements`，进入 production 时逐项点名 `v1_elements.<name>`；设计点名的入口 `go test ./internal/champion -run TestV1Gate -v` 现由 5 组子用例承载：五要素齐备才放行、五项逐项缺失各点名、五项全缺恰好五条不折叠、**OOS 缺席走拒绝分支（`Allowed=false` + `missing_evidence`，不是默认通过）**、draft→shadow 不受 V1 门禁影响（研究阶段不承担上线风险）。
 - **⑥ 边界**：判定是纯函数（无 IO/无状态），证据坐标由调用方从账本/登记面读出后传入；`Allowed=false` 时 `Missing` 与 `Rejections` 同时给出，不早退。**破坏验证**：① 删掉晋级/回退跳级检查 ⇒ 「跳级被拒」「回退走中间态」红；② `missing()` 只记录不拒绝 ⇒ 「证据缺失被拒」红；两次均逐字节还原后绿（文件哈希不变）。
-- **已知边界：真实 HTTP 读面不放行任何晋级（2026-12-01；B3 已把「证据包恒为零值」改掉，见下方补记）**：`factorStageSource.Snapshot`（`cmd/analysis/champion_stage_source.go`）只把账本六态投影成阶段，**证据包恒为零值** —— 它不猜影子/OOS/V1 的坐标。因此 `/api/champion/strategies/{id}/transitions/{to}` 在真实读面上必然 `allowed=false` + `missing_evidence`，并逐项点名。缺的四个证据源：
+- **已知边界：真实 HTTP 读面不放行任何晋级（2026-12-01）**：`factorStageSource.Snapshot`（`cmd/analysis/champion_stage_source.go`）只把账本六态投影成阶段，**证据包恒为零值** —— 它不猜影子/OOS/V1 的坐标。因此 `/api/champion/strategies/{id}/transitions/{to}` 在真实读面上必然 `allowed=false` + `missing_evidence`，并逐项点名。缺的四个证据源：
   1. **strategy 登记面**：`identity` 七项里账本只有 name / version_hash / dataset_snapshot_hash，缺 `run_spec_hash`、`seed`、比较窗口；
   2. **analytics**：影子对照报告正文（`shadow_comparison` 需要指标总条数与未达标条数，账本没有该坐标）；
   3. **orchestration**：OOS 结论正文（账本只有 `oos_report_ref` 坐标，不含「已完成/通过/样本外」结论）；
   4. **E-V44**：V1 五要素验收报告（目前不存在，五要素只能被拦、不能凭空生成）。
   判据：`TestProductionStageSource_DoesNotFabricateEvidence` 钉「读面不造证据 + 闸门逐项点名拒绝」；`TestChampionHandlers` 的放行子用例已改名为「（假 source 造证据；生产读面不放行）」，假 source 类型也改名 `championFabricatingStageSource` 并写明不代表生产通路。**接上任一项证据源后，这条判据里的缺失清单会缩短，必须同步改；不许反过来让读面造证据把它喂绿。** 证据面调查件：`reports/v2/E-V43-1/evidence-surface-survey.md`（只查不改；含四类证据的产出/存储/读面、12 仓扫描、方案 A/B 与代价、`present|absent|unavailable` 失败语义；本单**未裁决**方案，裁决前不施工）。
-- **B3 补记（2026-12-01，`E-V43-1` 的 core 消费腿；contracts 升 `v0.18.0`）**：上面那段「证据包恒为零值」已被改掉。`factorStageSource.Snapshot(ctx, strategy, runID)` 现在合并四类证据、逐类给三态（`present` / `absent` / `unavailable`）：
-  - `strategy_identity`：来源是因子登记面（`CatalogEntry`）。七项里登记面只有 name / version_hash，缺 `run_spec_hash` / `data_version` / `seed` / `comparison` 起止 ⇒ 如实 `absent` 并在 reason 点名缺项，**不合成半份身份**。
-  - `shadow_comparison` / `oos_conclusion`：来源是 orchestration 的 `GET /api/runs/{id}/evidence-pack`（B2）。端点 503 / 超时 / 404 全部传导成 `unavailable`（**读不到 ≠ 没有**）；**`present` 在 core 这一层也只能报 `unavailable`** —— B2 的包只携带 `ref` + `hash`，不携带结论字段（`complete` / `basis` / `metrics_total` / `metrics_failed` / `passed`）与版本绑定，拿 ref 拼半结构会让闸门说出「尚未做完 / 未通过」这种账本并未断言的话。补齐它要扩证据包载荷（另立一条，不在 B3 里「凑」）。
-  - `v1_elements`：E-V44 只有 `reports/v2/E-V44-1/k3-authority-firewall.md`（事件引擎 + 风控两腿），E-V44-2/3 不存在、无机器可读读面 ⇒ `absent` + 原因。
-  - 失败语义：任一类 `unavailable` ⇒ `/transitions/{to}` **503 `evidence_unavailable`** 并逐类带出 `evidence`，**不返回 `allowed`**；`absent` 才进闸门 `missing`，且逐类逐条点名（`missing` 与 `rejections` 等长，不合并成一句）。缺 run 坐标不报 400，而是 `unavailable`（账本按 run 存证据，core 没有「策略→候选 run」的持久登记；坐标由调用方可选 `?run_id=` 给出，openapi 已登记）。
-  - 判据：`go test ./cmd/analysis -run "TestOrchestrationEvidencePackReader|TestLedgerClassOf|TestFactorStageSource|TestProductionStageSource|TestChampionHandlers" -v`。
-  - **破坏验证（独立 worktree，逐条还原后复绿）**：① 把 503 当 `absent` ⇒ `TestOrchestrationEvidencePackReader/503` 红；② 把缺席类别补成零值结构 ⇒ `TestFactorStageSource_EvidenceClasses` 三个子用例 + `TestProductionStageSource_DoesNotFabricateEvidence` 红；③ 把闸门的缺失清单合并成一条（五要素折成 `v1_elements`）⇒ `TestProductionStageSource_DoesNotFabricateEvidence` 与 `TestChampionHandlers/四类缺席` 红。
-  - **仍然不得声称 E-V43-1 通过**：四类里没有一类能诚实喂进闸门（原因见上），生产读面今天到不了「放行」；唯一 `allowed=true` 的用例走的是假 source `championFabricatingStageSource`，注释已写明它不代表生产通路。
 - **给 strategy 仓（`STRATEGY-V2-W5-V43-STAGE-GATE`）**：core 已有 `internal/champion/stage_gate.go`，`I-V43.P1` 的 core 腿落地，重开条件①的 `stage_gate.go` 一半已满足；**另一半 `pkg/router/gate.go` 由 `pkg/router/enable.go` 满足**（2026-12-01，`c5295c0`）：`Gate` 判三条硬判据——OOS 增益成立、训练/评估不重叠、权重摘要可复算，任一不成立即 `ErrNotEnabled`（不是警告后继续），且「算出来」与「生效」分层（`Active` 只能由 `Activate` 用门禁凭证换出，凭证按权重摘要 + 评估段指纹双向绑定，拿 A 的凭证启 B 直接拒）。判据 `go test ./pkg/router -run TestEnablement -v`，证据见 `reports/v2/E-V42-4/blend-oos.md` §5 与同目录 `mutation.log` M4（改回「无增益仍启用」⇒ 红）。**重开条件①至此两半齐备。**
 - **对 strategy 侧两条缺口的判读（2026-12-01，读设计原文后的裁决）**：台账旧句「缺 V2 参数包 + V1 五要素，所以 E-V43-1/E-V43-2 不能声称通过」把两件不同性质的事捆在了一起：
   - **V1 五要素**：设计 `I-V43.P1` 明确要「五要素逐项」，落点在 core `stage_gate.go` —— **该做没做**，本次已补（见 ⑤ 补记与 `TestV1Gate`）。

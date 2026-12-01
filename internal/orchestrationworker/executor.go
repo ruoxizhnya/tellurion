@@ -171,7 +171,7 @@ func (e *Executor) recordFailure(ctx context.Context, runID, msg string) {
 		return
 	}
 	if err := e.Face.SaveBacktestResult(ctx, runID, string(contracts.StatusFailed), nil,
-		persistence.LockedParamsUnverifiable); err != nil {
+		persistence.LockedParamsUnverifiable, persistence.CurrentGateOrderIdentity()); err != nil {
 		e.Log.Warn().Str("run_id", runID).Err(err).
 			Msg("failed result row not written; this run's provenance will read as not-ready")
 	}
@@ -191,8 +191,9 @@ func ResultURI(backtestID string) string {
 type ResultFaceStore interface {
 	// SaveBacktestResult 写结果面。lockedParamsVerification 是必填表态，见
 	// job.ResultFaceWriter 的同名参数 —— worker 只可能是异步车道，所以这里
-	// 恒传 persistence.LockedParamsUnverifiable。
-	SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string) error
+	// 恒传 persistence.LockedParamsUnverifiable。gateOrder 是这条结论实际
+	// 用到的闸门顺序身份（V-42.P4）：执行在本进程，身份就是当前实现。
+	SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string, gateOrder persistence.GateOrderIdentity) error
 }
 
 // ResultStoreSink 把 completed / invalid 的载荷写进 core 的结果面。
@@ -224,7 +225,7 @@ func (s *ResultStoreSink) Save(ctx context.Context, resp *contracts.BacktestResp
 		return fmt.Errorf("marshal result: %w", err)
 	}
 	if err := s.Store.SaveBacktestResult(ctx, resp.ID, resp.Status, raw,
-		persistence.LockedParamsUnverifiable); err != nil {
+		persistence.LockedParamsUnverifiable, persistence.CurrentGateOrderIdentity()); err != nil {
 		return fmt.Errorf("write result face: %w", err)
 	}
 	return nil

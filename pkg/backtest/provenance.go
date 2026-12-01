@@ -899,18 +899,23 @@ func (p ClipProvenance) Validate() error {
 	return validateClipRulesVersionHash(p.RulesVersionHash)
 }
 
+// GateOrder 取出本条 provenance 的闸门顺序身份（与结果面同一类型）。
+func (p ClipProvenance) GateOrder() persistence.GateOrderIdentity {
+	return persistence.GateOrderIdentity{Version: p.GateOrderVersion, Hash: p.GateOrderHash}
+}
+
 // RequireComparable 判定本条 provenance 能否作为「按当前实现重算」的基准。
 //
 // 顺序版本不一致 ⇒ `risk.ErrGateOrderIncomparable`：**拒绝重算**，不是「按新顺序
 // 再跑一遍」。两份顺序不同的数字不可直接比较，静默重跑会把不可比洗成可比。
+//
+// 可比性规则只有一份实现（`persistence.GateOrderIdentity.RequireComparable`）：
+// 结果面的写入期重算守卫走的是同一条，两个入口不会各自漂移。
 func (p ClipProvenance) RequireComparable() error {
 	if p.Empty() {
 		return errors.New("backtest: 空 provenance 没有顺序身份，不能作为重算基准")
 	}
-	if err := risk.RequireGateOrder(p.GateOrderVersion, p.GateOrderHash); err != nil {
-		return err
-	}
-	return nil
+	return p.GateOrder().RequireComparable()
 }
 
 // VerifyAgainst 用边界重新派生内容摘要并比对：provenance 与边界必须是同一份口径。

@@ -1,0 +1,130 @@
+# CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE · 破坏验证日志（2026-12-01）
+
+判据（还原后全绿，命令与结果见每段末尾）：
+
+```
+$ go test ./pkg/storage -run "TestBacktestResultGateOrderDDL|TestSaveBacktestResultRequiresGateOrder" -count=1
+ok  	tellurion/pkg/storage
+$ TEST_DATABASE_DSN='postgres://postgres:postgres@127.0.0.1:5432/tellurion_gate_order_test?sslmode=disable' \
+  go test ./pkg/storage -count=1
+ok  	tellurion/pkg/storage	6.183s
+$ go test ./pkg/backtest -run "TestClipProvenance" -count=1
+ok  	tellurion/pkg/backtest
+$ go test ./cmd/analysis -run "TestGateOrderPersistence|TestLockedParams" -count=1
+ok  	tellurion/cmd/analysis
+$ go test ./pkg/backtest/job ./internal/orchestrationworker ./cmd/worker -count=1
+ok  	（三包全绿）
+```
+
+真库口径：专用库 `tellurion_gate_order_test`（宿主 PG 16.15 `127.0.0.1:5432`，
+一次性建库 + `storage.NewPostgresStore` 跑全量迁移）。**没有**连 `tellurion-next`
+活栈（`127.0.0.1:15432`）或 `:55432`。
+
+---
+
+## M1 写入口不强制表态（验收要求①）
+
+改动（`pkg/storage/backtest_results.go`）：`validateGateOrder` 开头插入
+`if id.Empty() { return nil }`，即「空身份放行」。
+
+```
+$ go test ./pkg/storage -run "TestSaveBacktestResultRequiresGateOrder" -count=1
+--- FAIL: TestSaveBacktestResultRequiresGateOrder/两列都空（存量行默认值不是写入借口）
+panic: runtime error: invalid memory address or nil pointer dereference
+  pkg/storage.(*PostgresStore).requireRecomputable(...)
+  pkg/storage.(*PostgresStore).SaveBacktestResult(...)
+  pkg/storage/backtest_gate_order_test.go:80
+FAIL	tellurion/pkg/storage	0.060s
+```
+
+读法：空身份不再被校验拦下，写入直接走到 SQL —— 用例红（nil pool 让失败更显著）。
+**还原**：删掉那三行，复跑绿。
+
+## M2 重算入口去掉校验（验收要求③）
+
+改动（`pkg/storage/backtest_results.go`）：把
+
+```go
+if err := s.requireRecomputable(ctx, rec.RunID); err != nil { return nil, err }
+```
+
+整段摘掉。
+
+```
+$ TEST_DATABASE_DSN=… go test ./pkg/storage -run "TestSaveBacktestResultRejectsIncomparableRecompute" -count=1
+--- FAIL: TestSaveBacktestResultRejectsIncomparableRecompute/旧版本（gate-order-v0）
+    An error is expected but got nil.
+    旧版本/摘要不符时重算必须被拒
+--- FAIL: TestSaveBacktestResultRejectsIncomparableRecompute/版本没换但摘要被改过
+    An error is expected but got nil.
+FAIL	tellurion/pkg/storage	0.137s
+```
+
+**还原**：恢复那一段，复跑绿。
+
+## M3 存量行回落成当前版本（验收要求②）
+
+两处各改一次，分别打两层读面：
+
+### M3a 结果面读（`pkg/storage/backtest_results.go`）
+
+改动：`GetBacktestResult` 与 `ListBacktestResults` 在派生状态后加
+
+```go
+if out.GateOrderVersion == "" {
+    out.GateOrderVersion, out.GateOrderHash = risk.GateOrderVersion, risk.GateOrderHash()
+    out.GateOrderStatus = persistence.GateOrderRegistered
+}
+```
+
+```
+$ TEST_DATABASE_DSN=… go test ./pkg/storage -run "TestBacktestResultLegacyRowIsUnrecorded" -count=1
+        	            	actual  : "registered"
+        	            	-unrecorded
+        	            	+registered
+    backtest_gate_order_test.go:191: Error: Should be empty, but was gate-order-v1
+FAIL	tellurion/pkg/storage	0.140s
+```
+
+### M3b job 读面（`pkg/backtest/job/job.go`）
+
+改动：`mapToJobRecord` 在最后加
+
+```go
+if j.GateOrderVersion == "" {
+    j.GateOrderVersion, j.GateOrderStatus = "gate-order-v1", persistence.GateOrderRegistered
+}
+```
+
+```
+$ go test ./cmd/analysis -run "TestGateOrderPersistence_LegacyRowIsUnrecorded|TestGateOrderPersistence_TaskFaceIsUnrecorded" -count=1
+--- FAIL: TestGateOrderPersistence_LegacyRowIsUnrecorded
+    版本必须原样为空；回落成 "gate-order-v1" 等于替存量行编造顺序身份
+--- FAIL: TestGateOrderPersistence_TaskFaceIsUnrecorded
+    expected: "unrecorded"
+    actual  : "registered"
+FAIL	tellurion/cmd/analysis	0.087s
+```
+
+**还原**：两处均删掉，复跑 `pkg/storage`（含真库）+ `cmd/analysis` 全绿。
+
+---
+
+## 守卫自证（反向要求下的假绿防线）
+
+```
+$ go test ./pkg/backtest -run "TestClipProvenanceRequireComparableIsWiredToRecomputeEntry" -v
+    clip_provenance_wiring_test.go:125: 已扫描 419 个生产 .go 文件：`RequireComparable` 的调用点 =
+      pkg/storage/backtest_results.go（含重算入口 pkg/storage/backtest_results.go）
+--- PASS
+```
+
+`scan.RequireScanned` 与 `minScannedGoFiles=100` 保留：改成「必须至少有一个命中」
+之后，若扫描因剪枝写错而扫到 0 个文件，这条守卫会安静地绿 —— 自证就是防这个。
+
+## 临时件清理
+
+建库迁移用过仓根的一次性程序 `_tmp_migrate/main.go`（会让 `internal/repoguard`
+的生产调用点门禁变红），已删；`go test ./internal/repoguard -run
+'TestMigratingStoreConstructorProductionCallersAreNamed|TestEveryPackageHasAConsumer'
+-count=1` 绿。

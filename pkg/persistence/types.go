@@ -6,9 +6,17 @@
 // （外部 API 与旧调用方不变），`pkg/backtest` 直接引用——于是
 // `*storage.PostgresStore` 能**结构化满足** `backtest.Storage`，不需要转换层，
 // 也不会为了一个签名把整张表类型复制两份。
+//
+// 除了行形状，本包还承载**两侧必须同源**的少量身份规则（`GateOrderIdentity`
+// 的可比性判定）：规则复制两份就等于两份真相，而这份规则恰好卡在一个
+// 反向导入会成环的位置上（`pkg/storage` ⇸ `pkg/backtest`）。
 package persistence
 
-import "time"
+import (
+	"time"
+
+	"tellurion/pkg/risk"
+)
 
 // RunProvenanceRecord 是 quant.run_provenance 的一行。
 //
@@ -50,6 +58,62 @@ const (
 	// verified（回落就是替存量行编造一个结论）。
 	LockedParamsUnrecorded = "unrecorded"
 )
+
+// GateOrderIdentity 是一条 run 所用**闸门顺序**的身份（V-42.P4）。
+//
+// 为什么放在这个共用叶子包，而不是留在 `pkg/backtest`：结果面的写入门径
+// （`pkg/storage`）与回测侧的 provenance 必须用**同一条**可比性规则，而
+// `pkg/storage` 不能 import `pkg/backtest` —— 后者的测试是内部测试包
+// （`package backtest`）且 import `pkg/storage`，反向导入即测试期成环。
+// 所以身份与规则各留一份实现放在两侧都能用的包里；裁决见
+// `docs/design/adr-046-amendment-gate-order.md` §3。
+type GateOrderIdentity struct {
+	Version string
+	Hash    string
+}
+
+// Empty 报告身份是否两列皆缺（存量行 / 从未登记）。
+func (g GateOrderIdentity) Empty() bool {
+	return g.Version == "" && g.Hash == ""
+}
+
+// RequireComparable 判定「按当前实现重算」是否可比。
+//
+// 版本或摘要任何一处与当前实现不一致（含身份缺失）⇒ `risk.ErrGateOrderIncomparable`。
+// 拒绝重算，不是「按新顺序再跑一遍」：两份顺序不同的数字不可直接比较，静默重跑
+// 会把不可比洗成可比。
+func (g GateOrderIdentity) RequireComparable() error {
+	return risk.RequireGateOrder(g.Version, g.Hash)
+}
+
+// CurrentGateOrderIdentity 是**本进程当前实现**的闸门顺序身份。
+//
+// 写入一条新结论时，它给出的就是这份结论真实的身份（唯一来源 `pkg/risk`，
+// 不手抄字串）。它不是「没想清楚时的默认值」：签名仍然强制每条写入路径
+// 显式传参，这里只是把「当前实现」这件事收敛到一处。
+func CurrentGateOrderIdentity() GateOrderIdentity {
+	return GateOrderIdentity{Version: risk.GateOrderVersion, Hash: risk.GateOrderHash()}
+}
+
+// 结果面上门序身份的可读状态（读面口径）。
+const (
+	// GateOrderRegistered：结果行带着完整的门序版本 + 摘要。
+	GateOrderRegistered = "registered"
+	// GateOrderUnrecorded：本列引入之前落库的存量行。它既不是「当前版本」也
+	// 不是「旧版本」，而是「没记」——读面必须原样给出它。
+	GateOrderUnrecorded = "unrecorded"
+)
+
+// GateOrderStatusOf 把结果面两列折成读面状态。
+//
+// 两列皆空 = 未登记。**不得**回落成当前实现版本：那是替一条从没记过顺序的
+// run 编造一个身份，正是这一轮在杀的那个失败模式。
+func GateOrderStatusOf(version, hash string) string {
+	if version == "" && hash == "" {
+		return GateOrderUnrecorded
+	}
+	return GateOrderRegistered
+}
 
 // AdjustmentAnchor 是一个 symbol 在某段回测区间起点的复权基准。
 //

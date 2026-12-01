@@ -66,11 +66,13 @@ type fakeResultFace struct {
 	status       string
 	payload      []byte
 	verification string
+	gateOrder    persistence.GateOrderIdentity
 	err          error
 }
 
-func (f *fakeResultFace) SaveBacktestResult(_ context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string) error {
+func (f *fakeResultFace) SaveBacktestResult(_ context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string, gateOrder persistence.GateOrderIdentity) error {
 	f.id, f.status, f.payload, f.verification = runID, resultStatus, result, lockedParamsVerification
+	f.gateOrder = gateOrder
 	return f.err
 }
 

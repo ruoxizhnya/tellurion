@@ -39,7 +39,7 @@ func TestResultFaceStoreWritesRunBacktestResults(t *testing.T) {
 
 	face := resultFaceStore{store: store}
 	payload := []byte(`{"id":"` + runID + `","status":"completed","strategy":"momentum"}`)
-	if err := face.SaveBacktestResult(ctx, runID, "completed", payload, persistence.LockedParamsUnverifiable); err != nil {
+	if err := face.SaveBacktestResult(ctx, runID, "completed", payload, persistence.LockedParamsUnverifiable, persistence.CurrentGateOrderIdentity()); err != nil {
 		t.Fatalf("SaveBacktestResult: %v", err)
 	}
 

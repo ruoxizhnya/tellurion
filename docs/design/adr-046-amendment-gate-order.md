@@ -39,13 +39,15 @@
 
 **旧版本处置：拒绝、不兼容。** `risk.RequireGateOrder(version, hash)` 与 `ClipProvenance.RequireComparable()` 在版本或摘要不一致时返回 `risk.ErrGateOrderIncomparable`（文案含「不可比」），禁止按新顺序重算出数。两份顺序不同的数字不可直接比较，静默重跑会把不可比洗成可比。
 
-**落库现状（2026-12-01 独立复核 Q2 判定后订正，不得再声称「已进 run provenance」）**：
+**落库现状（2026-12-01 `CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE` 收口后订正）**：
 
-- `pkg/backtest.ClipProvenance` **有** `GateOrderVersion`/`GateOrderHash` 字段、构造器从 `risk` 派生、`Fingerprint()` 含 `|gate:<version>@<hash>`；但全仓**没有生产写入点**（`NewClipProvenance` / `RequireComparable` 只被测试调用）。
-- 落不进 `quant.run_provenance`：`persistence.RunProvenanceRecord` 是 14 列冻结形状（`run_id`…`created_at`），没有门序字段；加列需要 core 迁移 + 写入/读回路径改造，且该表是跨会话共享面。
-- 因此今天门序身份的真实载体只有：**HTTP 响应 `risk_chain.gate_order_version/hash`** 与**启动/裁决日志**。它们可回查「这次用了哪一版顺序」，但不是 run 级持久化证据。
-- 台账：`docs/TASKS.md` 的 `CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE`（⏸，重开条件写死）。
-- 守卫：`pkg/backtest/TestClipProvenanceHasNoProductionWriter` —— 一旦有人把这两个符号接进生产代码，用例立刻红，逼他同批完成「落库 + 改台账」，而不是只接线不改文档。
+- 门序身份已落 core 的**结果面** `run.backtest_results`（Migration 077）：`gate_order_version` + `gate_order_hash` 两列，写入期强制表态（空即拒），存量行两列为空。
+- **不落 `quant.run_provenance`**：`persistence.RunProvenanceRecord` 是 14 列冻结形状，本单不动它。结果面是 core 单一写者、有 `locked_params_verification` 的同类先例（写入门径表态 + 存量行回落 `unrecorded`），所以门序照这条路走。
+- **身份原语为什么在 `pkg/persistence`**（不是 `pkg/backtest`）：重算守卫在结果面写入期（`pkg/storage.SaveBacktestResult`），而 `pkg/storage` 不能 import `pkg/backtest` —— 后者的测试是内部测试包（`package backtest`）且 import `pkg/storage`，反向导入即测试期成环。于是可比性规则只留一份实现 `persistence.GateOrderIdentity.RequireComparable()`，`ClipProvenance.RequireComparable()` 委托给它。这不是「纯度洁癖」：规则复制两份就等于两份真相，而这份规则恰好卡在一个反向导入会成环的位置上。
+- **重算入口 = 同 `run_id` 覆盖写**（worker 重试 / 重跑）：`SaveBacktestResult` 在 INSERT 前读旧行的门序身份并调 `RequireComparable()`；旧版本、摘要不符、或存量行未登记 ⇒ 拒绝覆盖，错误为 `risk.ErrGateOrderIncomparable` 的包装，文案含「门序版本不可比」，旧行逐字不变。**有意的取舍**：同一条 run 换口径重跑必须开新 `run_id`；覆盖同一条会把新旧两份数字挤在一个 id 上，「哪一版顺序算的」永久丢失。需要「同 id 换口径」的场景被这条拒绝时，那不是 bug。
+- 读面：`run.backtest_results` 读回两列并派生 `gate_order_status`（`registered` / `unrecorded`）；存量行必须是 `unrecorded`，**不得**回落成当前实现版本。HTTP 响应 `risk_chain.gate_order_version/hash` 与启动/裁决日志仍然保留，但它们不是 run 级持久化证据，结果面才是。
+- 台账：`docs/TASKS.md` 的 `CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE`（✅ 2026-12-01，含四条破坏验证与真库口径）。
+- 守卫：`pkg/backtest/TestClipProvenanceRequireComparableIsWiredToRecomputeEntry`（原 `…HasNoProductionWriter` 翻转）—— 生产代码必须出现 `RequireComparable` 的真实调用点，且 `pkg/storage/backtest_results.go` 必须在其中；扫描自证保留，防止「零文件扫描」的假绿。
 
 ## 4. 单点归属
 

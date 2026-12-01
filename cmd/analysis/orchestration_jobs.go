@@ -65,11 +65,13 @@ type analysisResultFace struct {
 	store *storage.PostgresStore
 }
 
-func (a analysisResultFace) SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string) error {
+func (a analysisResultFace) SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string, gateOrder persistence.GateOrderIdentity) error {
 	rec := &storage.BacktestResultRecord{
 		RunID:                    runID,
 		ResultStatus:             resultStatus,
 		LockedParamsVerification: lockedParamsVerification,
+		GateOrderVersion:         gateOrder.Version,
+		GateOrderHash:            gateOrder.Hash,
 	}
 	if len(result) > 0 {
 		rec.Result = json.RawMessage(result)
@@ -198,6 +200,10 @@ func jobMapFromResult(rec *storage.BacktestResultRecord) map[string]any {
 		// 结果面自带这一列的结论（同步/技能 = verified，worker = unverifiable）；
 		// 空值只可能来自本列引入前的存量行 ⇒ unrecorded，由 job 读面回落。
 		"locked_params_verification": rec.LockedParamsVerification,
+		// 门序身份：原样透传，**不在这里补当前版本**。存量行两列为空由
+		// job 读面折成 unrecorded（persistence.GateOrderStatusOf 是唯一判定处）。
+		"gate_order_version": rec.GateOrderVersion,
+		"gate_order_hash":    rec.GateOrderHash,
 	}
 	// 明细按保留期清理后才有该字段；从未有过明细的 run 不出现，读路径据此
 	// 区分「没有明细」与「明细被清理」。

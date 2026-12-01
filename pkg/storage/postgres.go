@@ -687,6 +687,10 @@ func allMigrationStatements() []string {
 	// 只前滚：063 的 CREATE TABLE 文本不动（账本指纹），存量行由列默认值
 	// unrecorded 显式承接；新写入由 SaveBacktestResult 强制表态。
 	migrations = append(migrations, BacktestResultLockVerificationSchemaDDL...)
+	// Migration 077（V2.0 W5 / I-V42.P4）：结果面记「这条 run 用的是哪一版闸门顺序」。
+	// 与 076 同形：只前滚，存量行由列默认空串承接（读面折成 unrecorded），新写入由
+	// SaveBacktestResult 强制表态，并在覆盖写（重算）时用 RequireComparable 拦旧版本。
+	migrations = append(migrations, BacktestResultGateOrderSchemaDDL...)
 	return migrations
 }
 

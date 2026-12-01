@@ -57,6 +57,11 @@ type JobRecord struct {
 	// LockedParamsVerification 见 Job 的同名字段（空 = 结果面还没这一列，
 	// 由读面回落成 unrecorded）。
 	LockedParamsVerification string
+	// GateOrderVersion / GateOrderHash / GateOrderStatus 见 Job 的同名字段。
+	// 缺键（存量读面）一律回落 unrecorded，不回落成当前版本。
+	GateOrderVersion string
+	GateOrderHash    string
+	GateOrderStatus  string
 }
 
 // mapToJobRecord converts a map back to JobRecord.
@@ -100,6 +105,17 @@ func mapToJobRecord(m map[string]any) *JobRecord {
 	} else {
 		j.LockedParamsVerification = persistence.LockedParamsUnrecorded
 	}
+	// 门序身份同理：缺键 = 本列引入前的读面，只能读成「未登记」。回落成当前
+	// 版本（risk.GateOrderVersion）等于给一条从没记过顺序的 run 编造身份。
+	for key, dst := range map[string]*string{
+		"gate_order_version": &j.GateOrderVersion,
+		"gate_order_hash":    &j.GateOrderHash,
+	} {
+		if v, ok := m[key].(string); ok {
+			*dst = v
+		}
+	}
+	j.GateOrderStatus = persistence.GateOrderStatusOf(j.GateOrderVersion, j.GateOrderHash)
 	return j
 }
 
@@ -136,7 +152,11 @@ type ResultFaceWriter interface {
 	// 请求里，锁定值比的就是马上要跑的口径。异步车道的写入在 worker 侧，那条
 	// 路径传 persistence.LockedParamsUnverifiable。签名里带这个参数，是为了让
 	// 「哪条车道写进来」在编译期就必须被想一次。
-	SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string) error
+	//
+	// gateOrder 同理（V-42.P4）：这条结论是哪一版闸门顺序算出来的。签名强制
+	// 每条写入路径表态 —— 漏掉即编译不过，而不是留空由默认值兜底。结果面在
+	// 覆盖写（重算）时用它判定旧结论是否可比。
+	SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string, gateOrder persistence.GateOrderIdentity) error
 }
 
 // WithResultFace 注入 core 结果面写口（同步回测结论的唯一归属）。
@@ -168,6 +188,13 @@ type Job struct {
 	// 永远出现（含存量行）：verified / unverifiable / unrecorded。刻意不加
 	// omitempty —— 「没这个键」与「不可验证」在消费侧会被读成同一件事。
 	LockedParamsVerification string `json:"locked_params_verification"`
+	// GateOrderVersion / GateOrderHash 是这条 run 所用闸门顺序的身份（V-42.P4）；
+	// 存量行两列为空，GateOrderStatus 显式给 unrecorded。
+	GateOrderVersion string `json:"gate_order_version"`
+	GateOrderHash    string `json:"gate_order_hash"`
+	// GateOrderStatus 永远出现：registered / unrecorded。不加 omitempty，
+	// 理由同 LockedParamsVerification。
+	GateOrderStatus string `json:"gate_order_status"`
 }
 
 // GetJob retrieves the current state of a job.
@@ -218,7 +245,7 @@ func (s *JobService) SaveSyncResult(ctx context.Context, resp *contracts.Backtes
 		return fmt.Errorf("failed to marshal result: %w", err)
 	}
 	if err := s.resultFace.SaveBacktestResult(ctx, resp.ID, resultStatusOf(resp.Status), resultJSON,
-		persistence.LockedParamsVerified); err != nil {
+		persistence.LockedParamsVerified, persistence.CurrentGateOrderIdentity()); err != nil {
 		return fmt.Errorf("failed to persist result face: %w", err)
 	}
 	return nil
@@ -243,6 +270,10 @@ func recordToJob(r *JobRecord) *Job {
 		DetailPurgedAt: r.DetailPurgedAt,
 
 		LockedParamsVerification: r.LockedParamsVerification,
+
+		GateOrderVersion: r.GateOrderVersion,
+		GateOrderHash:    r.GateOrderHash,
+		GateOrderStatus:  r.GateOrderStatus,
 	}
 }
 

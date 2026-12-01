@@ -368,10 +368,11 @@ type fakeResultFace struct {
 	status        []string
 	bodies        [][]byte
 	verifications []string
+	gateOrders    []persistence.GateOrderIdentity
 	failOn        string
 }
 
-func (f *fakeResultFace) SaveBacktestResult(_ context.Context, runID, status string, result []byte, lockedParamsVerification string) error {
+func (f *fakeResultFace) SaveBacktestResult(_ context.Context, runID, status string, result []byte, lockedParamsVerification string, gateOrder persistence.GateOrderIdentity) error {
 	if f.failOn != "" && f.failOn == runID {
 		return errors.New("result face unavailable")
 	}
@@ -379,6 +380,7 @@ func (f *fakeResultFace) SaveBacktestResult(_ context.Context, runID, status str
 	f.status = append(f.status, status)
 	f.bodies = append(f.bodies, result)
 	f.verifications = append(f.verifications, lockedParamsVerification)
+	f.gateOrders = append(f.gateOrders, gateOrder)
 	return nil
 }
 

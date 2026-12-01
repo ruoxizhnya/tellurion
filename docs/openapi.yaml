@@ -5967,6 +5967,24 @@ components:
             锁定块可复验（异步回测车道 —— 内部状态名 `locked_params_unverifiable`）；
             `unrecorded` = 本字段引入之前落库的存量行，**不等于已验证**。
             该字段永远出现：缺键与「不可验证」在消费侧会被读成同一件事。
+        gate_order_version:
+          type: string
+          description: >-
+            这条 run 所用**闸门顺序**的版本（V-42.P4 · GATE-ORDER-PERSISTENCE，
+            来源 `pkg/risk.GateOrderVersion`，唯一来源）。存量行为空串 ——
+            空串不是「当前版本」，见 `gate_order_status`。
+        gate_order_hash:
+          type: string
+          description: >-
+            闸门顺序内容摘要（`sha256(version + "\n" + render)`，hex，64 位）。
+            版本号没换但顺序被改过时，只靠它才能发现（V-42.P4）。存量行为空串。
+        gate_order_status:
+          type: string
+          enum: [registered, unrecorded]
+          description: >-
+            门序身份的可读状态（V-42.P4）。`registered` = 结果行带着完整的版本 +
+            摘要；`unrecorded` = Migration 077 之前落库的存量行（**不得**读成
+            「当前版本」，否则旧版本重算再也拦不住）。该字段永远出现。
 
     PortfolioValue:
       type: object

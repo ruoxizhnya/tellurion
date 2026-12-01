@@ -28,6 +28,7 @@ import (
 	"tellurion/internal/orchestrationworker"
 	"tellurion/pkg/backtest"
 	"tellurion/pkg/bootstrap"
+	"tellurion/pkg/persistence"
 	"tellurion/pkg/storage"
 
 	// 策略注册表：worker 必须与 analysis 注册同一批内置策略，否则
@@ -242,12 +243,14 @@ type resultFaceStore struct{ store *storage.PostgresStore }
 // lockedParamsVerification 由执行器传进来（异步车道 = unverifiable）：worker
 // 是执行期的另一个进程，创建期比对过的锁定块到不了这里，所以不能替这条 run
 // 声称「锁定值就是这次执行的口径」。
-func (s resultFaceStore) SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string) error {
+func (s resultFaceStore) SaveBacktestResult(ctx context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string, gateOrder persistence.GateOrderIdentity) error {
 	_, err := s.store.SaveBacktestResult(ctx, &storage.BacktestResultRecord{
 		RunID:                    runID,
 		ResultStatus:             resultStatus,
 		Result:                   json.RawMessage(result),
 		LockedParamsVerification: lockedParamsVerification,
+		GateOrderVersion:         gateOrder.Version,
+		GateOrderHash:            gateOrder.Hash,
 	})
 	return err
 }

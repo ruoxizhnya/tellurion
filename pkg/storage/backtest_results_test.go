@@ -13,6 +13,13 @@ import (
 	"tellurion/pkg/testenv"
 )
 
+// 结果面的门序身份是必填表态（Migration 077）：库侧用例统一填「当前实现」，
+// 身份来源仍是 pkg/risk 的唯一来源，不在测试里手抄字串。
+var (
+	testGateOrderVersion = persistence.CurrentGateOrderIdentity().Version
+	testGateOrderHash    = persistence.CurrentGateOrderIdentity().Hash
+)
+
 // TestBacktestResultsDDLSyncedWithMigrate 钉住「migrate() 实际执行的语句 ≡ 包级
 // BacktestResultsSchemaDDL」——本测试不需要真库。
 //
@@ -149,6 +156,8 @@ func TestBacktestResultRoundTripAndUpsert(t *testing.T) {
 		ResultStatus:             "completed",
 		Result:                   json.RawMessage(`{"metrics":{"total_return":0.12,"sharpe":1.4},"trades":[]}`),
 		LockedParamsVerification: persistence.LockedParamsVerified,
+		GateOrderVersion:         testGateOrderVersion,
+		GateOrderHash:            testGateOrderHash,
 	}
 	saved, err := store.SaveBacktestResult(ctx, first)
 	if err != nil {
@@ -180,6 +189,8 @@ func TestBacktestResultRoundTripAndUpsert(t *testing.T) {
 		ResultStatus:             "invalid",
 		Result:                   json.RawMessage(`{"reason":"price limit gap"}`),
 		LockedParamsVerification: persistence.LockedParamsUnverifiable,
+		GateOrderVersion:         testGateOrderVersion,
+		GateOrderHash:            testGateOrderHash,
 	}
 	updated, err := store.SaveBacktestResult(ctx, second)
 	if err != nil {
@@ -213,6 +224,8 @@ func TestBacktestResultFailedWithoutPayload(t *testing.T) {
 		ResultStatus:             "failed",
 		ErrorMessage:             "engine panic: out of memory",
 		LockedParamsVerification: persistence.LockedParamsUnverifiable,
+		GateOrderVersion:         testGateOrderVersion,
+		GateOrderHash:            testGateOrderHash,
 	})
 	if err != nil {
 		t.Fatalf("SaveBacktestResult(failed): %v", err)

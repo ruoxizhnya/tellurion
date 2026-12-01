@@ -264,6 +264,8 @@ func TestRunRetention_SaveSetsFinishedAt(t *testing.T) {
 		ResultStatus:             "completed",
 		Result:                   raw,
 		LockedParamsVerification: persistence.LockedParamsVerified,
+		GateOrderVersion:         testGateOrderVersion,
+		GateOrderHash:            testGateOrderHash,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, saved.FinishedAt, "SaveBacktestResult 必须写 finished_at")

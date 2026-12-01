@@ -54,6 +54,8 @@ func TestIntegration_RunProvenance_RoundTripAndJoin(t *testing.T) {
 		ResultStatus:             "completed",
 		Result:                   []byte(`{"strategy":"momentum","start_date":"2024-01-02","end_date":"2024-06-28"}`),
 		LockedParamsVerification: persistence.LockedParamsVerified,
+		GateOrderVersion:         testGateOrderVersion,
+		GateOrderHash:            testGateOrderHash,
 	})
 	require.NoError(t, err)
 
@@ -116,6 +118,8 @@ func TestIntegration_RunProvenance_RiskRulesHashRoundTrip(t *testing.T) {
 			ResultStatus:             "completed",
 			Result:                   []byte(`{"strategy":"momentum"}`),
 			LockedParamsVerification: persistence.LockedParamsVerified,
+			GateOrderVersion:         testGateOrderVersion,
+			GateOrderHash:            testGateOrderHash,
 		})
 		require.NoError(t, err)
 	}
@@ -166,6 +170,8 @@ func TestIntegration_BacktestJobProvenance_Join(t *testing.T) {
 		ResultStatus:             "invalid",
 		Result:                   []byte(`{"status":"invalid"}`),
 		LockedParamsVerification: persistence.LockedParamsVerified,
+		GateOrderVersion:         testGateOrderVersion,
+		GateOrderHash:            testGateOrderHash,
 	})
 	require.NoError(t, err)
 	require.NoError(t, store.SaveRunProvenance(ctx, qt63Record(runID)))
@@ -198,6 +204,8 @@ func TestIntegration_BacktestJobProvenance_AbsentRow(t *testing.T) {
 		ResultStatus:             "completed",
 		Result:                   []byte(`{"strategy":"momentum"}`),
 		LockedParamsVerification: persistence.LockedParamsVerified,
+		GateOrderVersion:         testGateOrderVersion,
+		GateOrderHash:            testGateOrderHash,
 	})
 	require.NoError(t, err)
 

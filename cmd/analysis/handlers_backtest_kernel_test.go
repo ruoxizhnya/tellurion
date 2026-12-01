@@ -33,6 +33,7 @@ import (
 
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
 	"tellurion/pkg/backtest"
+	"tellurion/pkg/persistence"
 )
 
 // kernelFakeRunner 带 marker 的 EngineRunner stub —— 产物响应写 marker，
@@ -141,7 +142,7 @@ func (m *memJobStore) count() int {
 // 让「同步回测经 SaveSyncResult 落库」这条断言在内存里仍可观测。
 type memResultFace struct{ store *memJobStore }
 
-func (f memResultFace) SaveBacktestResult(_ context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string) error {
+func (f memResultFace) SaveBacktestResult(_ context.Context, runID, resultStatus string, result []byte, lockedParamsVerification string, gateOrder persistence.GateOrderIdentity) error {
 	status := "completed"
 	if resultStatus == "failed" {
 		status = "failed"
@@ -158,6 +159,10 @@ func (f memResultFace) SaveBacktestResult(_ context.Context, runID, resultStatus
 		"result":        result,
 		// 与真实现同一条纪律：写入口径原样落进读面（同步车道 = verified）。
 		"locked_params_verification": lockedParamsVerification,
+		// 门序身份同理：写入口径带什么，读面就读什么（读面的 unrecorded 回落
+		// 发生在 job.mapToJobRecord，不在这里补值）。
+		"gate_order_version": gateOrder.Version,
+		"gate_order_hash":    gateOrder.Hash,
 	})
 	return nil
 }
