@@ -25,7 +25,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
+	"time"
 
 	"tellurion/pkg/marketdata"
 	"tellurion/pkg/risk"
@@ -102,3 +104,122 @@ func (r *LivePortfolioReader) ReferencePrice(ctx context.Context, symbol string)
 
 // 编译期断言：适配器满足裁决侧的端口。
 var _ risk.PortfolioReader = (*LivePortfolioReader)(nil)
+
+// ─── 带 as-of 的参考价（V-42.P4 输入新鲜度，E-V42-7） ─────────────────
+//
+// 缺陷现场：`ReferencePrice` 只返回 `float64`，于是「这个价是多少分钟前的」无从判断 ——
+// 新鲜度门缺的不是接线，是**输入**。`risk.ReferenceQuoteReader` 补的就是这条腿。
+//
+// 同源纪律（`risk.ReferenceQuote` 头部）：**价与时戳必须出自同一次取数**。三档优先级与
+// `ReferencePrice` 一致（先持仓、后行情），但每一档只从**同一个对象**里同时取价与时刻：
+//
+//	持仓行     → `CurrentPrice` + **零 as-of**（`PositionInfo` 结构上无时间字段）
+//	行情快照   → `Quote.Close` + `Quote.Timestamp`（同一个 Quote）
+//	K 线       → bar `Close` + bar `VisibleAt`（同一根 bar）
+//
+// **绝不跨源拼接**：不拿持仓价配行情时戳，也不拿 `GetLatestPrice` 的价配 `GetLatestQuote`
+// 的时刻。两个源不一致时，以**产出被采纳价格的那个源**为准，另一个源不参与判定 ——
+// 事后「取更晚的那个」等于用一个从未与这份价同时成立的事实给它背书。
+//
+// 拿不到时戳时**返回零 `AsOf` 而不是编一个「现在」**：旧实现不许默认成当前，
+// 由 `risk.ReferenceQuote.Validate` 判成「不可判」。今天生产链恰好就落在这一档：
+// `trading.PositionInfo` 无时戳，`marketdata.Provider.GetLatestPrice` 也不返回时刻。
+
+// latestQuoteProvider 是「自带时戳的实时快照」这条取数口。
+//
+// 它**不进** `marketdata.Provider` 接口：只有 `*marketdata.RealtimeProvider` 实现它，而分析栈
+// 今天装的是 `DataAdapter`（无 quote）。用窄接口 + 类型断言取值，缺这条口子时如实退到 K 线档，
+// 不为了「让新鲜度可判」给 `Provider` 加一个没人实现的方法。
+type latestQuoteProvider interface {
+	GetLatestQuote(symbol string) (marketdata.Quote, error)
+}
+
+// barLookback 是回看 K 线的窗口长度。
+//
+// 取 30 天而不是「几个交易日」：节假日连休（春节/国庆）最长可跨两周，窗口太短会让
+// 「最近一根 bar」取不到，把可判的输入误算成不可判。取到之后仍按 `VisibleAt` 选最晚的一根，
+// 长窗口不改变判定口径。
+const barLookback = 30 * 24 * time.Hour
+
+// ReferenceQuote 实现 risk.ReferenceQuoteReader。
+//
+// `decision` 由调用方显式给出（不读墙钟）：它是「as-of 不得在未来」的上界，也是 K 线窗口的右端。
+func (r *LivePortfolioReader) ReferenceQuote(ctx context.Context, symbol string, decision time.Time) (risk.ReferenceQuote, error) {
+	if decision.IsZero() {
+		return risk.ReferenceQuote{}, fmt.Errorf("risk gate: %s 的参考价需要显式决策时刻 —— 零值会被读成 0001-01-01", symbol)
+	}
+	if r == nil || r.trader == nil {
+		return risk.ReferenceQuote{}, errors.New("risk gate: broker channel not attached — 无法读取持仓以取参考价")
+	}
+
+	positions, err := r.trader.GetPositions(ctx)
+	if err == nil {
+		for _, p := range positions {
+			if p.Symbol == symbol && p.CurrentPrice > 0 {
+				// 同一行持仓给出价格；它**没有** as-of，故 AsOf 留零值（不可判，不编时戳）。
+				return risk.ReferenceQuote{Price: p.CurrentPrice, Source: risk.SourceBrokerPosition}, nil
+			}
+		}
+	}
+
+	if r.provider == nil {
+		return risk.ReferenceQuote{}, fmt.Errorf("risk gate: no market data provider for %s reference quote", symbol)
+	}
+
+	var quoteErr error
+	if timed, ok := r.provider.(latestQuoteProvider); ok {
+		quote, err := timed.GetLatestQuote(symbol)
+		if err != nil {
+			quoteErr = err
+		} else if quote.Close > 0 && !math.IsInf(quote.Close, 0) {
+			// 价与时刻都来自这同一个 Quote（同源）；Timestamp 为空时照样如实返回零 AsOf。
+			return risk.ReferenceQuote{
+				Price:  quote.Close,
+				AsOf:   quote.Timestamp,
+				Source: risk.SourceRealtimeQuote,
+			}, nil
+		}
+	}
+
+	bars, err := r.provider.GetOHLCV(ctx, symbol, decision.Add(-barLookback), decision)
+	if err != nil {
+		if quoteErr != nil {
+			return risk.ReferenceQuote{}, fmt.Errorf(
+				"risk gate: %s 的参考价取不到 —— 实时快照失败（%v），K 线也失败（%w）", symbol, quoteErr, err)
+		}
+		return risk.ReferenceQuote{}, fmt.Errorf("risk gate: OHLCV for %s: %w", symbol, err)
+	}
+
+	var (
+		picked   bool
+		barPrice float64
+		barAsOf  time.Time
+	)
+	for _, bar := range bars {
+		if !(bar.Close > 0) || math.IsInf(bar.Close, 0) {
+			continue
+		}
+		if !bar.VisibleAt.IsZero() && bar.VisibleAt.After(decision) {
+			// 未来可见的 bar 不可用（前视泄漏），既不能定价也不能定时。
+			continue
+		}
+		// 只保留「可见时刻最晚」的一根；零 VisibleAt 视为未声明（不比任何已声明时刻更新）。
+		if picked && !bar.VisibleAt.After(barAsOf) {
+			continue
+		}
+		picked, barPrice, barAsOf = true, bar.Close, bar.VisibleAt
+	}
+	if !picked {
+		if quoteErr != nil {
+			return risk.ReferenceQuote{}, fmt.Errorf("risk gate: %s 既无实时快照（%v）也无可用 K 线", symbol, quoteErr)
+		}
+		return risk.ReferenceQuote{}, fmt.Errorf("risk gate: %s 在 [%s, %s] 窗口内没有可用的 K 线 —— 无法给出参考价",
+			symbol, decision.Add(-barLookback).Format(time.RFC3339), decision.Format(time.RFC3339))
+	}
+	// 价与 as-of 都取自这一根 bar；VisibleAt 未声明时如实留零（不可判）。
+	return risk.ReferenceQuote{Price: barPrice, AsOf: barAsOf, Source: risk.SourceMarketBar}, nil
+}
+
+// 编译期断言：适配器满足新鲜度判据的取数口。
+var _ risk.ReferenceQuoteReader = (*LivePortfolioReader)(nil)
+
