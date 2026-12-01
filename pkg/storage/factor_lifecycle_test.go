@@ -287,10 +287,7 @@ func TestFactorSignOff_ClosedStoreFailsClosed(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	store, err := NewPostgresStoreConnected(ctx, dsn)
-	if err != nil {
-		t.Fatalf("[testdb] TEST_DATABASE_DSN 已设置但连不上（fail-loud）: %v", err)
-	}
+	store := openStorageTestStore(t, ctx, dsn)
 	store.Close()
 
 	// 事务开不出来：必须报错，绝不能把「没落库」当成落库成功。

@@ -60,10 +60,7 @@ func newCooldownTestStore(t *testing.T) *PostgresStore {
 			"这条用例钉的是冷静期的库层留痕（状态行 provenance CHECK、只增事件、续期取较大解冻日），" +
 			"跳过等于没验。无库环境请显式设 SKIP_DB_TESTS=1（会打印「未验证」横幅）。")
 	}
-	store, err := NewPostgresStoreConnected(ctx, dsn)
-	if err != nil {
-		t.Fatalf("[testdb] TEST_DATABASE_DSN 已设置但连不上（fail-loud）: %v", err)
-	}
+	store := openStorageTestStore(t, ctx, dsn)
 	if _, err := store.pool.Exec(ctx, `SELECT 1 FROM quant.risk_cooldown_state LIMIT 1`); err != nil {
 		t.Fatalf("[testdb] 本套件未验证任何数据库语义：quant.risk_cooldown_state 不可用（先跑迁移 080）: %v", err)
 	}

@@ -78,6 +78,17 @@ func NewPostgresStoreConnected(ctx context.Context, connString string) (*Postgre
 // connectPostgresStore builds and verifies the pool. Neither migrating nor
 // seeding happens here — that is what distinguishes the two public entries.
 func connectPostgresStore(ctx context.Context, connString string) (*PostgresStore, error) {
+	return connectPostgresStoreWithLimits(ctx, connString, PostgresMaxConns, PostgresMinConns)
+}
+
+// connectPostgresStoreWithLimits 是**唯一**的池构造点：生产入口用常量
+// （`PostgresMaxConns` / `PostgresMinConns`），同包测试用它把池压到有界
+// （见 `testdb_pool_test.go` 的根因与预算）。
+//
+// 为什么把上限做成参数而不是让测试改常量：`pgxpool` 在**构造时**就同步建满
+// `MinConns`，77 个测试各开一个 `MinConns=5` 的池 = 385 条连接瞬时需求，
+// 直接顶穿宿主的 `max_connections=100`。测试侧要能压这个数，生产侧不能被改。
+func connectPostgresStoreWithLimits(ctx context.Context, connString string, maxConns, minConns int32) (*PostgresStore, error) {
 	logger := logging.WithContext(map[string]any{"component": "postgres_store"})
 
 	poolConfig, err := pgxpool.ParseConfig(connString)
@@ -85,8 +96,8 @@ func connectPostgresStore(ctx context.Context, connString string) (*PostgresStor
 		return nil, fmt.Errorf("failed to parse connection string: %w", err)
 	}
 
-	poolConfig.MaxConns = PostgresMaxConns
-	poolConfig.MinConns = PostgresMinConns
+	poolConfig.MaxConns = maxConns
+	poolConfig.MinConns = minConns
 	poolConfig.MaxConnLifetime = PostgresConnMaxLifetime
 	poolConfig.MaxConnIdleTime = PostgresConnMaxIdleTime
 

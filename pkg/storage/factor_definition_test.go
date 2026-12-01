@@ -23,10 +23,7 @@ func newFactorDefTestStore(t *testing.T) *PostgresStore {
 	if dsn == "" {
 		testenv.SkipNoDB(t)
 	}
-	store, err := NewPostgresStoreConnected(ctx, dsn)
-	if err != nil {
-		t.Fatalf("[testdb] TEST_DATABASE_DSN 已设置但连不上（fail-loud）: %v", err)
-	}
+	store := openStorageTestStore(t, ctx, dsn)
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanupCancel()

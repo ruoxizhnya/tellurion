@@ -40,10 +40,7 @@ func scNewStore(t *testing.T) *PostgresStore {
 	if dsn == "" {
 		testenv.SkipNoDB(t)
 	}
-	store, err := NewPostgresStoreConnected(context.Background(), dsn)
-	if err != nil {
-		t.Fatalf("[testdb] TEST_DATABASE_DSN 已设置但连不上（fail-loud）: %v", err)
-	}
+	store := openStorageTestStore(t, context.Background(), dsn)
 	t.Cleanup(store.Close)
 	return store
 }

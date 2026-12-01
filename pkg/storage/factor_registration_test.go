@@ -24,10 +24,7 @@ func newFactorRegistrationTestStore(t *testing.T) *PostgresStore {
 	if dsn == "" {
 		testenv.SkipNoDB(t)
 	}
-	store, err := NewPostgresStoreConnected(ctx, dsn)
-	if err != nil {
-		t.Fatalf("[testdb] TEST_DATABASE_DSN 已设置但连不上（fail-loud）: %v", err)
-	}
+	store := openStorageTestStore(t, ctx, dsn)
 	clean := func(c context.Context) {
 		_, _ = store.pool.Exec(c, `DELETE FROM factor_registration_audit`)
 		_, _ = store.pool.Exec(c, `DELETE FROM factor_registrations`)

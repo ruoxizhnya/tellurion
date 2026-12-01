@@ -26,10 +26,7 @@ func testStore(t *testing.T) *PostgresStore {
 	if dsn == "" {
 		testenv.SkipNoDB(t)
 	}
-	store, err := NewPostgresStoreConnected(ctx, dsn)
-	if err != nil {
-		t.Fatalf("[testdb] TEST_DATABASE_DSN 已设置但连不上（fail-loud）: %v", err)
-	}
+	store := openStorageTestStore(t, ctx, dsn)
 	// CORE-CI-DB-LEGS-SKIPPED：`market.stocks` 的 owner 是 tellurion-data，
 	// core 迁移不再建它；ScreenFundamentals 仍显式 JOIN 它。测试库按列形状
 	// 镜像补空表（夹具见 pkg/testenv/market_tables.go）。
@@ -38,9 +35,17 @@ func testStore(t *testing.T) *PostgresStore {
 }
 
 func TestNewPostgresStoreConnected_Connects(t *testing.T) {
-	// SkipIfNoDB convention — if the local Postgres is not running,
-	// skip the test rather than fail. Matches testStore() helper pattern.
-	store := testStore(t)
+	// 这条用例的被测对象就是「不迁移入口」本身，所以它**刻意**绕开
+	// openStorageTestStore（有界池 + 槽位限流）：其余 DB 用例都走那条路，
+	// 这里直连生产入口，兼作 DATA-09 护栏的自检腿
+	// （`internal/repoguard/store_migration_isolation_test.go` 要求默认构建的
+	// 测试确实在用这个入口，否则「生产侧零调用方」那条绿不可信）。
+	dsn := testenv.DatabaseDSN()
+	if dsn == "" {
+		testenv.SkipNoDB(t)
+	}
+	store, err := NewPostgresStoreConnected(context.Background(), dsn)
+	require.NoError(t, err, "[testdb] TEST_DATABASE_DSN 已设置但连不上（fail-loud）")
 	require.NotNil(t, store)
 	store.Close()
 }

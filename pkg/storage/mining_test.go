@@ -46,10 +46,7 @@ func newMiningRecordTestStore(t *testing.T) *PostgresStore {
 	}
 	// 库侧测试必须走不迁移入口（DATA-09）：默认构建的测试跑 migrate() 会真的
 	// 改共享开发库，护栏在 internal/repoguard/store_migration_isolation_test.go。
-	store, err := NewPostgresStoreConnected(ctx, dsn)
-	if err != nil {
-		t.Fatalf("[testdb] TEST_DATABASE_DSN 已设置但连不上（fail-loud）: %v", err)
-	}
+	store := openStorageTestStore(t, ctx, dsn)
 	t.Cleanup(store.Close)
 
 	anchor := func(c context.Context) {
