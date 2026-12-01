@@ -40,10 +40,24 @@ func (f *fakeFactorAnalyticsStore) GetICEntries(ctx context.Context, factor cdom
 	return f.ics, f.err
 }
 
+// defaultFactorLedger 造一份「三条口径均已签核」的账本，供既有读面用例使用。
+func defaultFactorLedger() *factorLedger {
+	loader := &fakeFactorRegistrationLoader{regs: []domain.FactorRegistration{
+		testFactorRegistration(cdom.FactorMomentum, domain.RegistrationApproved),
+		testFactorRegistration(cdom.FactorValue, domain.RegistrationApproved),
+		testFactorRegistration(cdom.FactorQuality, domain.RegistrationApproved),
+	}}
+	return newFactorLedger(loader)
+}
+
 func newFactorAnalyticsRouter(store factorAnalyticsStore, computer *factoranalytics.Computer) *gin.Engine {
+	return newFactorAnalyticsRouterWithLedger(store, computer, defaultFactorLedger())
+}
+
+func newFactorAnalyticsRouterWithLedger(store factorAnalyticsStore, computer *factoranalytics.Computer, ledger *factorLedger) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	NewFactorAnalyticsHandler(store, computer, zerolog.Nop()).RegisterRoutes(r)
+	NewFactorAnalyticsHandler(store, computer, ledger, zerolog.Nop()).RegisterRoutes(r)
 	return r
 }
 

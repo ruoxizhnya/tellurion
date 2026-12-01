@@ -7,10 +7,10 @@ package main
 // 端点，几个最可能被误加的转正路径一律 404。海选面自身「只有 Screen 一个
 // 方法、账本最远到 screened」在 `pkg/mining.TestScreenSurfaceEliminationOnly`。
 //
-// 为什么不用反射去查 mining 类型：`internal/repoguard` 的未接线包白名单要求
-// `pkg/mining` 在「无导入者」状态（它的生产入口随 SVC-CORE-DATA-RETIRE 退役），
-// 在 cmd/analysis 的测试里导入它会让白名单立刻变陈旧。所以这边只测本进程
-// 对外暴露面，两处合起来覆盖「转正接口不存在」。
+// 为什么不用反射去查 mining 类型：本用例只测本进程对外暴露面；海选面
+// 「只有 Screen 一个方法、账本最远到 screened」由 pkg/mining 自己的用例覆盖。
+// （I-V13.P3 起 pkg/mining 已接入本进程的登记读入口与分析计算闸门，但那是
+// 发现/解析，不是转正——转正仍只走库侧签核入口。）
 
 import (
 	"net/http"

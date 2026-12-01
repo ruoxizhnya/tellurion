@@ -15,6 +15,7 @@ import (
 
 	"tellurion/internal/factoranalytics"
 	"tellurion/pkg/domain"
+	"tellurion/pkg/mining"
 	"tellurion/pkg/storage"
 )
 
@@ -42,15 +43,21 @@ type factorAnalyticsStore interface {
 type FactorAnalyticsHandler struct {
 	store    factorAnalyticsStore
 	computer *factoranalytics.Computer
-	logger   zerolog.Logger
+	// ledger 是因子登记/签核账本的只读入口（I-V13.P3）。发现与计算都必须
+	// 经过它：未登记不可发现、未批准不对外、草稿参与计算硬失败。
+	ledger *factorLedger
+	logger zerolog.Logger
 }
 
 // NewFactorAnalyticsHandler 构造读面。store 可为 nil（零值 ServerDeps 下路由
-// 照常注册、请求时 503）；computer 可为 nil（只读模式，触发计算返回 503）。
-func NewFactorAnalyticsHandler(store factorAnalyticsStore, computer *factoranalytics.Computer, logger zerolog.Logger) *FactorAnalyticsHandler {
+// 照常注册、请求时 503）；computer 可为 nil（只读模式，触发计算返回 503）；
+// ledger 可为 nil（未接账本，发现/计算/按名读面返回 503 —— fail-closed，
+// 不以「内置种子」冒充「已批准登记」）。
+func NewFactorAnalyticsHandler(store factorAnalyticsStore, computer *factoranalytics.Computer, ledger *factorLedger, logger zerolog.Logger) *FactorAnalyticsHandler {
 	return &FactorAnalyticsHandler{
 		store:    store,
 		computer: computer,
+		ledger:   ledger,
 		logger:   logger.With().Str("component", "factor_analytics_handler").Logger(),
 	}
 }
@@ -77,6 +84,25 @@ func (h *FactorAnalyticsHandler) listFactors(c *gin.Context) {
 		httpserver.Fail(c, http.StatusServiceUnavailable, "factor analytics store is not configured")
 		return
 	}
+	if h.ledger == nil {
+		httpserver.Fail(c, http.StatusServiceUnavailable, "factor registration ledger is not wired")
+		return
+	}
+	book, err := h.ledger.snapshot(c.Request.Context())
+	if err != nil {
+		h.logger.Error().Err(err).Msg("load factor registration ledger failed")
+		httpserver.Fail(c, http.StatusServiceUnavailable, "factor registration ledger unavailable")
+		return
+	}
+
+	// 未批准不对外：目录与观测覆盖都只保留账本当前可发现的因子。
+	// 发现规则不在这里复制（唯一实现在 pkg/mining：approved/production
+	// 可发现、rolled_back 标 deprecated、其余不可见）。
+	discoverable := make(map[cdom.FactorType]bool)
+	for _, e := range book.Discoverable() {
+		discoverable[e.Name] = true
+	}
+
 	rows, err := h.store.ListFactorAnalyticsSummaries(c.Request.Context())
 	if err != nil {
 		h.logger.Error().Err(err).Msg("list factor analytics summaries")
@@ -85,6 +111,9 @@ func (h *FactorAnalyticsHandler) listFactors(c *gin.Context) {
 	}
 	out := make([]factorAnalyticsSummaryResponse, 0, len(rows))
 	for _, r := range rows {
+		if !discoverable[r.FactorName] {
+			continue
+		}
 		out = append(out, factorAnalyticsSummaryResponse{
 			FactorName:   r.FactorName,
 			Observations: r.Observations,
@@ -95,8 +124,10 @@ func (h *FactorAnalyticsHandler) listFactors(c *gin.Context) {
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"factors":   out,
-		"supported": supportedFactorNames(),
+		"factors": out,
+		// supported 是「本部署能算且账本已批准」的交集：只列本计算器实现了
+		// 口径、且当前可解析的因子名（未登记/未批准一律不广告）。
+		"supported": supportedDiscoverableFactors(discoverable),
 	})
 }
 
@@ -190,9 +221,9 @@ func (h *FactorAnalyticsHandler) compute(c *gin.Context) {
 		return
 	}
 
-	factors := make([]cdom.FactorType, 0, len(req.Factors))
-	for _, raw := range req.Factors {
-		factors = append(factors, cdom.FactorType(raw))
+	factors, ok := h.resolveComputeFactors(c, req.Factors)
+	if !ok {
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), factorAnalyticsComputeBudget)
@@ -241,13 +272,117 @@ func (h *FactorAnalyticsHandler) parseFactor(c *gin.Context) (cdom.FactorType, b
 		return "", false
 	}
 	factor := cdom.FactorType(c.Param("factor"))
-	switch factor {
-	case cdom.FactorMomentum, cdom.FactorValue, cdom.FactorQuality:
-		return factor, true
-	default:
+	if !isSupportedAnalyticsFactor(factor) {
 		httpserver.Fail(c, http.StatusBadRequest, "unsupported factor: "+string(factor))
 		return "", false
 	}
+	if h.ledger == nil {
+		httpserver.Fail(c, http.StatusServiceUnavailable, "factor registration ledger is not wired")
+		return "", false
+	}
+	book, err := h.ledger.snapshot(c.Request.Context())
+	if err != nil {
+		h.logger.Error().Err(err).Str("factor", string(factor)).Msg("load factor registration ledger failed")
+		httpserver.Fail(c, http.StatusServiceUnavailable, "factor registration ledger unavailable")
+		return "", false
+	}
+	entry, ok := book.Lookup(factor)
+	if !ok || !entry.Discoverable {
+		// 未登记不可发现 / 未批准不对外：对外读面按「不存在」处理，
+		// 不回显「它正卡在 draft」——那会把未批准因子的存在性泄露出去。
+		httpserver.Fail(c, http.StatusNotFound, "factor not discoverable: "+string(factor))
+		return "", false
+	}
+	return factor, true
+}
+
+// resolveComputeFactors 把请求里的因子名解析成「本次实际参与计算」的列表，
+// 并按登记账本做 fail-closed 裁决（I-V13.P3）。
+//
+// 三条不可退让的口径：
+//   - 未登记 → 拒（未登记不可发现，不拿内置种子顶上）；
+//   - 已登记但当前没有可解析版本（draft/screened/validated/rolled_back/
+//     retired）→ 整单拒，**不跳过该因子继续算其它因子**；
+//   - 不回退到 `pkg/domain.BuiltinFactorDefinitions`：登记了草稿就说明这一版
+//     还没过签核，旧定义不是「等价替代」，拿它算等于绕过审批。
+//
+// 请求不带 factors 时，默认集合 = 账本可发现 ∩ 本计算器实现了口径的因子；
+// 交集为空即拒（422），不回落到硬编码的三条名字 —— 那正是「未批准也对外」。
+func (h *FactorAnalyticsHandler) resolveComputeFactors(c *gin.Context, requested []string) ([]cdom.FactorType, bool) {
+	if h.ledger == nil {
+		httpserver.Fail(c, http.StatusServiceUnavailable, "factor registration ledger is not wired")
+		return nil, false
+	}
+	book, err := h.ledger.snapshot(c.Request.Context())
+	if err != nil {
+		h.logger.Error().Err(err).Msg("load factor registration ledger failed")
+		httpserver.Fail(c, http.StatusServiceUnavailable, "factor registration ledger unavailable")
+		return nil, false
+	}
+
+	if len(requested) == 0 {
+		out := discoverableAnalyticsFactors(book)
+		if len(out) == 0 {
+			httpserver.Fail(c, http.StatusUnprocessableEntity,
+				"no approved factor is registered for computation — register and sign off a factor first")
+			return nil, false
+		}
+		return out, true
+	}
+
+	out := make([]cdom.FactorType, 0, len(requested))
+	for _, raw := range requested {
+		factor := cdom.FactorType(raw)
+		if !isSupportedAnalyticsFactor(factor) {
+			httpserver.Fail(c, http.StatusBadRequest, "unsupported factor: "+string(factor))
+			return nil, false
+		}
+		entry, ok := book.Lookup(factor)
+		if !ok {
+			httpserver.Fail(c, http.StatusBadRequest,
+				fmt.Sprintf("factor %q is not registered (未登记不可发现); refusing to compute", factor))
+			return nil, false
+		}
+		if _, _, resolvable := book.ResolveEffective(factor); !resolvable {
+			httpserver.Fail(c, http.StatusBadRequest,
+				fmt.Sprintf("factor %q status=%s: 未批准版本不得参与计算（不跳过、不回退到内置定义）", factor, entry.Status))
+			return nil, false
+		}
+		out = append(out, factor)
+	}
+	return out, true
+}
+
+// isSupportedAnalyticsFactor 报告本计算器是否实现了该因子的口径。
+func isSupportedAnalyticsFactor(f cdom.FactorType) bool {
+	for _, s := range factoranalytics.SupportedFactors() {
+		if s == f {
+			return true
+		}
+	}
+	return false
+}
+
+// discoverableAnalyticsFactors 返回「账本可发现 ∩ 本计算器实现了口径」的因子。
+func discoverableAnalyticsFactors(book *mining.RegistrationBook) []cdom.FactorType {
+	var out []cdom.FactorType
+	for _, e := range book.Discoverable() {
+		if isSupportedAnalyticsFactor(e.Name) {
+			out = append(out, e.Name)
+		}
+	}
+	return out
+}
+
+// supportedDiscoverableFactors 是发现列表与观测覆盖的交集投影（保持声明序）。
+func supportedDiscoverableFactors(discoverable map[cdom.FactorType]bool) []string {
+	out := make([]string, 0, len(discoverable))
+	for _, f := range factoranalytics.SupportedFactors() {
+		if discoverable[f] {
+			out = append(out, string(f))
+		}
+	}
+	return out
 }
 
 func parseAnalyticsWindow(c *gin.Context) (time.Time, time.Time, bool) {

@@ -109,11 +109,10 @@ var unwiredPackages = map[string]string{
 	// 生产消费者是 P1d-b（填冻结值 + 读面），前置 = P1b 通过 + strategy 两单。
 	// 保留理由与重开条件在此登记，不代表它「可以一直没有消费者」。
 	"tellurion/internal/champion": "V1 champion 身份口径（编码 / 校验 / hash）；ODR-076 D2 的 a 段机制，生产消费者待 P1d-b（等 P1b + strategy 两单）",
-	// 2026-11-08（SVC-CORE-DATA-RETIRE）：pkg/mining 回到本表——它唯一的生产
-	// 导入者是 cmd/data 的 `mining` 子命令，该目录已随数据面退役整删；挖掘
-	// 流水线本体与登记账本保留（治理语义仍由 pkg/mining 自己的用例覆盖），
-	// 生产接线待 AI 线的执行入口（`SVC-CORE-AI-RETIRE` 的邻域）落地。
-	"tellurion/pkg/mining": "挖掘流水线；唯一生产入口 cmd/data 已随 SVC-CORE-DATA-RETIRE 退役，等待 AI 线新的执行入口接线",
+	// pkg/mining 已于 V2.0 W3（I-V13.P3）接线：消费者 = cmd/analysis 的因子
+	// 登记/签核只读入口（GET /api/factor/registrations）与因子分析计算闸门
+	// （发现/解析走账本，草稿参与计算硬失败）。按本护栏的规矩（白名单只列
+	// 「当前无人用」的包）删掉条目，2026-12-01。
 	// 2026-11-08（SVC-CORE-DATA-RETIRE）：pkg/sync 的生产导入者是 cmd/data
 	// 的同步 handler（NewSyncHandler 注册 workerPool.Cancel），该目录已整删。
 	// 包本体与用例保留（AUD-49 的 SetRunningCanceller 语义仍成立），但当前

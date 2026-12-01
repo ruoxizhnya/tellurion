@@ -86,6 +86,7 @@ var apiIndexDescByRoute = map[string]string{
 	"GET /api/factor-analytics/factors/:factor/ic":      "因子 IC",
 	"POST /api/factor-analytics/compute":                "触发因子分析计算",
 	"POST /api/factor/registrations":                    "注册因子",
+	"GET /api/factor/registrations":                     "因子登记目录（仅可发现版本）",
 	"GET /api/plugins":                                  "插件列表",
 	"GET /api/plugins/active":                           "已加载插件",
 	"GET /api/plugins/:name":                            "单个插件详情",

@@ -441,14 +441,22 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 	// 接口——nil *PostgresStore 装进接口会变成「非 nil 接口 + nil 指针」，
 	// 到 handler 里才 panic。
 	var factorRegStore factorRegistrationStore
+	var factorRegLoader factorRegistrationLoader
 	if deps.Store != nil && deps.Store.DB() != nil {
 		factorRegStore = deps.Store
+		factorRegLoader = deps.Store
 	}
 	NewFactorRegistrationHandler(factorRegStore, deps.AuthSvc, deps.Logger).RegisterRoutes(router)
+	// I-V13.P3：登记/签核的只读入口。账本每次请求从库重建（ADR-045 D1），
+	// 已批准的版本无需重启即可被发现（ADR-045 D3 / E-V13-2）。
+	factorLedger := newFactorLedger(factorRegLoader)
+	NewFactorLedgerHandler(factorLedger, deps.Logger).RegisterRoutes(router)
 	// B-05（2026-11-12）：因子分析读面（因子列表 / 分位收益 / IC）与计算触发。
 	// 读面只依赖 store；计算触发额外需要取数面（沿用引擎的 provider）与
 	// PIT 基本面快照（同一个 *PostgresStore）。任一缺失时路由照常注册、
 	// 触发端点返回 503，不把「没接线」伪装成「没数据」。
+	// I-V13.P3：发现/计算还必须经过登记账本 —— 未登记不可发现、未批准不
+	// 对外、草稿参与计算硬失败（不跳过、不回退内置种子定义）。
 	var factorAnalyticsStoreImpl factorAnalyticsStore
 	var factorComputer *factoranalytics.Computer
 	if deps.Store != nil && deps.Store.DB() != nil {
@@ -457,7 +465,7 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 			factorComputer = factoranalytics.NewComputer(provider, deps.Store, deps.Store)
 		}
 	}
-	NewFactorAnalyticsHandler(factorAnalyticsStoreImpl, factorComputer, deps.Logger).RegisterRoutes(router)
+	NewFactorAnalyticsHandler(factorAnalyticsStoreImpl, factorComputer, factorLedger, deps.Logger).RegisterRoutes(router)
 	// SVC-CORE-DATA-RETIRE（2026-11-08）：QT-67 的交易日历 / 上市窗口只读端点
 	// 读 trading_calendar / stocks，两表已随数据面退役；该读面回归数据服务的
 	// 已登记路由（G3 逐条处置），本进程不再注册。

@@ -201,6 +201,7 @@ func TestRegisterRoutes_RegistersCoreEndpoints(t *testing.T) {
 		"GET /api/signals",                  // SignalsHandler (A-09 feed)
 		"GET /api/review/pending",           // ReviewPendingHandler (A-04 / G1)
 		"GET /api/industry/tree",            // IndustryHandler (P2-2)
+		"GET /api/factor/registrations",     // FactorLedgerHandler (I-V13.P3 读入口)
 	}
 	for _, route := range handlerGroupSamples {
 		assert.True(t, seen[route],

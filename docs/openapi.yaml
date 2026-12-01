@@ -1313,6 +1313,61 @@ paths:
   # Factor (QT-50 coarse action: registration)
   # ============================================================
   /api/factor/registrations:
+    get:
+      tags: [Factor]
+      summary: List discoverable factor registrations (sign-off read entry)
+      description: |
+        I-V13.P3 的登记/签核只读入口。目录来自因子登记账本
+        （`pkg/mining.RegistrationBook.Discoverable`），每次请求从库重建
+        （approved 后无需重启/发版即可被发现）：
+
+        - 未登记的名字不出现（未登记不可发现）；
+        - `draft` / `screened` / `validated` 不对外（未批准不对外）；
+        - `approved` / `production` 可发现（`lifecycle: active`）；
+        - `rolled_back` 可发现但标 `lifecycle: deprecated`；
+        - `retired` 不可发现（仅治理审计可见）。
+
+        账本未接线或库不可读时返回 `503`，不返回空列表 —— 「查不到」与
+        「一个已批准因子都没有」是两件事。
+      operationId: listFactorRegistrations
+      responses:
+        '200':
+          description: Discoverable factor registrations
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count:
+                    type: integer
+                  factors:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        version_hash:
+                          type: string
+                        status:
+                          type: string
+                        lifecycle:
+                          type: string
+                        effective_from:
+                          type: string
+                          format: date
+                        input_fields:
+                          type: array
+                          items:
+                            type: string
+                        discoverable:
+                          type: boolean
+        '503':
+          description: Factor registration ledger unavailable (service started without a database or the ledger is inconsistent).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
     post:
       tags: [Factor]
       summary: Register a factor definition version
