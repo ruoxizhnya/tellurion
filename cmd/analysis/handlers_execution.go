@@ -64,7 +64,10 @@ type ExecutionHandler struct {
 	// 全部落第三态（not_evaluated）并逐条写原因 —— 未评估**不得**显示成通过，
 	// 也不因缺输入把整单拒掉（2026-12-01 裁决）。补触发源的 P0 前置单：
 	// CORE-V2-W5-V42-MANUAL-ORDER-SOURCES。
-	orderChain *risk.OrderChain
+	//
+	// 类型是接口而非 `*risk.OrderChain`：入口必须能被证明「未知状态映射成 503」，
+	// 而真实链不会产出词表外状态（它自己就守着），所以留一个可在测试里注入的缝。
+	orderChain OrderChainEvaluator
 
 	mu     sync.RWMutex
 	orders map[string]*trading.OrderResult
@@ -102,6 +105,14 @@ func WithExecutionRiskGate(gate risk.RiskEngine) ExecutionHandlerOption {
 	return func(h *ExecutionHandler) { h.riskGate = gate }
 }
 
+// OrderChainEvaluator 是闸门链的执行面（生产实现是 `*risk.OrderChain`）。
+//
+// 抽成接口只为一件事：让「入口把未知闸门状态映射成 503」这条路径可以从 HTTP 入口
+// 验到（真实链不会产出词表外状态，它自己就守着）。
+type OrderChainEvaluator interface {
+	Evaluate(risk.OrderChainRequest) (risk.OrderChainDecision, error)
+}
+
 // WithExecutionOrderChain 注入 V-42.P4 闸门链（顺序单点在 `pkg/risk`）。
 //
 // 与 `WithExecutionRiskGate` 是两个层次：`CheckOrder` 裁**订单**（数量/停牌/单票
@@ -109,7 +120,7 @@ func WithExecutionRiskGate(gate risk.RiskEngine) ExecutionHandlerOption {
 // 二者不得互相替代（ADR-046 §5.4）。
 //
 // nil = 未接线：行为与接线前一致，但启动日志必须点名（不静默）。
-func WithExecutionOrderChain(chain *risk.OrderChain) ExecutionHandlerOption {
+func WithExecutionOrderChain(chain OrderChainEvaluator) ExecutionHandlerOption {
 	return func(h *ExecutionHandler) { h.orderChain = chain }
 }
 

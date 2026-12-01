@@ -13,8 +13,13 @@ package backtest
 //     逼他同时做两件事：把 `gate_order_version`/`gate_order_hash` 落进持久化，
 //     并把 `docs/TASKS.md` 的 `CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE` 一起改掉。
 //
-// 这是与 `e2e/v2/TestManualOrderChain_RealStack` 同一种形状：不证明现在对，
-// 只保证「悄悄接线、文档不动」不会发生。
+// 扫描纪律（2026-12-01 修过一次事故，四条都是硬要求）：
+//  1. root 用**绝对路径**：相对路径 `..` 的 `Name()` 是 `..`，会被「点前缀剪枝」直接剪掉；
+//  2. 点前缀剪枝**只对 path != root 生效**，根 entry 不剪；
+//  3. 只匹配**调用形态**（`= NewClipProvenance(` 等），并把定义文件排除 —— 否则
+//     `func NewClipProvenance(` 的函数签名会被误报成接线（恒红假阳性）；
+//  4. **自证**：扫描前统计生产 `.go` 文件数，低于下限直接 `t.Fatal("扫描未生效")`。
+//     目录扫描类判据没有这一条，就会在「剪枝写错、扫到 0 个文件」时安静地永远绿灯。
 
 import (
 	"io/fs"
@@ -27,25 +32,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// clipProvenanceWiringRegistry 记录「当前认定没有生产写入点」的符号。
-var clipProvenanceWiringRegistry = []string{
-	"NewClipProvenance(",
-	"ClipProvenance.RequireComparable(",
+// minScannedGoFiles 是扫描量下限。仓库实际 400+，这里取一个明显低于实际、但
+// 又明显不是 0 的数：只挡「扫描没生效」，不挡正常的文件增减。
+const minScannedGoFiles = 100
+
+// clipProvenanceCallPatterns 只收**调用形态**，不收函数签名。
+var clipProvenanceCallPatterns = []string{
+	"= NewClipProvenance(",
+	":= NewClipProvenance(",
+	"return NewClipProvenance(",
 	".RequireComparable()",
 }
 
 func TestClipProvenanceHasNoProductionWriter(t *testing.T) {
-	root := filepath.Join("..", "..")
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	require.NoError(t, err)
 	require.DirExists(t, root)
 
-	var hits []string
-	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
+	// 定义处：这里的 `func NewClipProvenance(` / `func (p ClipProvenance) RequireComparable()`
+	// 是定义，不是接线。
+	definitionFile := filepath.Clean(filepath.Join(root, "pkg", "backtest", "provenance.go"))
+
+	var (
+		goFiles int
+		hits    []string
+	)
+	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
 			return nil
 		}
 		if entry.IsDir() {
-			base := entry.Name()
-			if base == ".git" || base == "node_modules" || base == "vendor" || strings.HasPrefix(base, ".") {
+			// 根目录本身可能就是点开头的绝对路径，不能剪。
+			if path != root && strings.HasPrefix(entry.Name(), ".") {
 				return fs.SkipDir
 			}
 			return nil
@@ -53,20 +71,36 @@ func TestClipProvenanceHasNoProductionWriter(t *testing.T) {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
+		goFiles++
+
 		content, readErr := os.ReadFile(path)
 		if readErr != nil {
 			return nil
 		}
 		text := string(content)
-		for _, symbol := range clipProvenanceWiringRegistry {
-			if strings.Contains(text, symbol) {
-				hits = append(hits, filepath.ToSlash(path)+" → "+symbol)
-				break
+		for _, pattern := range clipProvenanceCallPatterns {
+			if !strings.Contains(text, pattern) {
+				continue
 			}
+			if filepath.Clean(path) == definitionFile {
+				break // 定义处守卫：签名与自引用不算接线。
+			}
+			rel, relErr := filepath.Rel(root, path)
+			if relErr != nil {
+				rel = path
+			}
+			hits = append(hits, filepath.ToSlash(rel)+" → "+pattern)
+			break
 		}
 		return nil
 	})
 	require.NoError(t, walkErr)
+
+	// 自证：扫描确实生效（这是「剪枝把根剪掉、扫描恒为 0」那次事故的直接解药）。
+	if goFiles < minScannedGoFiles {
+		t.Fatalf("扫描未生效：只扫到 %d 个生产 .go 文件（下限 %d，root=%s）——"+
+			"先修扫描，再谈结论", goFiles, minScannedGoFiles, root)
+	}
 
 	if len(hits) > 0 {
 		t.Fatalf("ClipProvenance 已被接进生产代码：%s\n"+
@@ -77,7 +111,7 @@ func TestClipProvenanceHasNoProductionWriter(t *testing.T) {
 	}
 
 	assert.Empty(t, hits)
-	t.Log("已确认：pkg/backtest.ClipProvenance 目前没有生产写入点（门序身份只在 HTTP 响应与日志里）——" +
-		"「已进 run provenance」这句话在持久化落地前不得使用；台账见 docs/TASKS.md " +
-		"CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE")
+	t.Logf("已扫描 %d 个生产 .go 文件：pkg/backtest.ClipProvenance 目前没有生产写入点"+
+		"（门序身份只在 HTTP 响应与日志里）——「已进 run provenance」这句话在持久化落地前不得使用；"+
+		"台账见 docs/TASKS.md CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE", goFiles)
 }

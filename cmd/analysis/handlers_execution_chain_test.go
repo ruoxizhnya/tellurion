@@ -56,6 +56,40 @@ func TestCountGateAssessments(t *testing.T) {
 	})
 }
 
+// stubOrderChain 返回固定裁决，用来把「入口 → 503」这条映射路径验到。
+type stubOrderChain struct {
+	decision risk.OrderChainDecision
+	err      error
+}
+
+func (s stubOrderChain) Evaluate(risk.OrderChainRequest) (risk.OrderChainDecision, error) {
+	return s.decision, s.err
+}
+
+// TestExecution_UnknownGateStatusIs503：词表外状态经 createOrder 必须映射成 503，
+// 且 broker 一次都不许被调 —— 响应不产出，因为「未知状态」既不是已评估也不是未评估。
+func TestExecution_UnknownGateStatusIs503(t *testing.T) {
+	t.Parallel()
+
+	trader := &countingTrader{}
+	h := NewExecutionHandler(trader, zerolog.Nop(), "",
+		WithExecutionRiskGate(newTestRiskGate(t)),
+		WithExecutionOrderChain(stubOrderChain{decision: risk.OrderChainDecision{
+			Allowed:          true,
+			Preset:           risk.SourceManualOrder,
+			GateOrderVersion: risk.GateOrderVersion,
+			GateOrderHash:    risk.GateOrderHash(),
+			Gates: []risk.GateAssessment{
+				{Gate: risk.GateFreshness, Class: risk.GateClassVeto, Position: 0, Status: ""},
+			},
+		}}))
+
+	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	assert.Equal(t, 0, trader.calls(), "状态词表坏了就不许报送，也不许回一个可能被读成「已裁决」的响应")
+	assert.NotContains(t, w.Body.String(), `"verdict"`, "503 不得携带链结论")
+}
+
 // TestExecution_OrderChainReachedFromHTTP：合规订单经 HTTP 打到链上，响应逐门给出状态。
 func TestExecution_OrderChainReachedFromHTTP(t *testing.T) {
 	t.Parallel()
