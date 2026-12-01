@@ -177,7 +177,10 @@ func runWalkForwardHandler(
 		// 落在引擎侧，而不只是本层自查。
 		req.TestWindowLock = issued.lock
 
-		report, err := wfEngine.RunWalkForward(c.Request.Context(), req)
+		// 本入口是样本外证据路径：上面已强制显式 purge_embargo（合计 ≥1）并由
+		// 服务端签发锁，因此按 OOSevidenceRun 表态。直调方必须在
+		// ResearchRun() / OOSevidenceRun() 之间自己选（CORE-V2-OOS-GAP-ZERO-DIRECT-CALL）。
+		report, err := wfEngine.RunWalkForward(c.Request.Context(), walkforward.OOSevidenceRun(), req)
 		if err != nil {
 			// 本次没有产出报告 ⇒ 撤销刚签发的锁，否则「参数本身不合法」的
 			// 失败会把该身份钉死，连修正后的重试都跑不了。

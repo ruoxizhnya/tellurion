@@ -10,7 +10,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 >
 > 状态：`⬜ 待做` / `🔶 进行中` / `⛔ 阻塞（有未解除前置）` / `⏸ 挂起（外部依赖或已裁决暂不实施；**不计入开放项**，重开须另立单并满足该条「重开条件」）` / `❌ 作废（主任裁决不做或前提证伪；**不计完成、不计入开放项**，留裁决记录）` / `✅ 完成（附日期，随即移入归档）`
 
-> **挂起计数（判据维护，勿手改）**：§一 9 · §二 0 · §三 0 · §四 0 · §五 0 · §六 6 · 合计 15
+> **挂起计数（判据维护，勿手改）**：§一 9 · §二 0 · §三 0 · §四 0 · §五 0 · §六 5 · 合计 14
 > 口径 = 各分区内 `### ` 条目标题含 `⏸` 的条数；判据 = `internal/repoguard/tasks_census_test.go`，手改数字一位即红并点名差在哪几条。下方 2026-11-12 的「18 条」是历史审计快照，不作现状读。
 
 > **台账口径订正（2026-11-12 复核查出）**：
@@ -1449,7 +1449,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **V2 参数包**：设计 `I-V43.P2` 的落点**在 strategy `internal/asset/v2_gate.go`**，语义是「**无参数包 ⇒ 不可判、保持原级**」；它不是 core 阶段闸门的准入行，也不能在 core 里补一个「缺参数包就拒」的检查（那会把「不可判」错造成「缺证据拒绝」，并长成第二份真相）。该腿已由 strategy 侧落地为三态 `undecidable / rejected / passed`，`Promote()` 只认 `passed`。
   - **结论**：E-V43-1（跨仓各级门禁）现在仍**不得声称通过**，但理由不再是「缺两样东西」，而是 ① V1 五要素的**验收证据**（E-V44-1/2/3 报告）尚未产出，门禁只能拦、不能凭空生成证据；② `I-V43.P3`（V3 蒸馏）设计本身挂起。E-V43-2 仍等 strategy `I-V43.P4`（`TestStagePromotion`）。三条都写进各自台账，不再用「暂缓」含糊带过。
 
-### CORE-V2-OOS-GAP-ZERO-DIRECT-CALL · 直调 `WalkForwardRequest` 时 gap=0 仍能跑出「无隔离带」报告 [P3] ⏸
+### CORE-V2-OOS-GAP-ZERO-DIRECT-CALL · 直调 `WalkForwardRequest` 时 gap=0 仍能跑出「无隔离带」报告 [P3] ✅ 2026-12-01
 
 > 档 4（v0.17.0 迁移独立复核 F1–F5 的相邻项）· 来源：contracts v0.17.0 AD-5 复核 · 归属：core
 
@@ -1458,6 +1458,13 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **③ 约束**：本单**只登记不改**（v0.17.0 迁移单已收口，避免与在途的 `walkforward.ShadowCaliber.TurnoverCap` 改造撞同一包）；改动必须与「两条 HTTP 入口的既有 400 判据」同一 commit 交付，不得只改引擎一侧。
 - **重开条件**：① 新增任何一个进程内 `WalkForwardRequest` 调用点；或 ② `walkforward.ShadowCaliber.TurnoverCap` 三态改造合入 main 后，本包重新开工；或 ③ 有人在 issue/复核里要求「直调路径也必须 fail-closed」。三条任一成立即重开。
 - **现状更新（2026-12-01，`7f04bc0`）**：锁层那一半已收口 —— `LockTestWindows` 改为无条件 `gap.Validate()`，`OOSLock.Verify` 先对锁内 gap 过 `Validate`（0 与负数都点名「隔离带」，且不再靠改参比对顺带挡住），判据 `TestLockedOOS_GapRequired` 含「自洽 gap=0 锁」与「锁内负隔离带」两条伪造子用例。**运行路径 gap=0 仍按裁决保留**（能跑 ≠ 能锁；两条 HTTP 入口仍强制显式 gap）。本项余下只有「直调 `WalkForwardRequest` 允许 gap=0」这一半，属**已裁决的设计行为**，不再是待修缺陷；重开条件③成立时才翻案。
+- **施工记录（2026-12-01 收口，重开条件③满足）**：
+  - **直调构造点已核清**：仓内生产构造只有 4 处 —— `cmd/analysis/handlers_walkforward.go`（HTTP 证据路径，强制显式 `purge_embargo` + 服务端签锁）、`pkg/backtest/batch/batch.go`（批量，`gap.Validate()` 已拒 0，结果 `oos_valid=false`），其余 8 处是包内测试与 `e2e/v2`。其它 11 仓**不 import core 的 `walkforward` 包**（`tellurion-agent` 有自己的 HTTP 客户端 `client.WalkForwardRequest`，走 `POST /api/walkforward`，仍受两条 400 闸约束），所以绕过点只在 core 进程内。
+  - **堵在类型/校验层**：新增 `RunIntent`（`pkg/backtest/walkforward/run_intent.go`），字段不导出、只能由 `ResearchRun()` / `OOSevidenceRun()` 构造；`RunWalkForward` 签名改为 `(ctx, intent, req)`，零值（未表态）在取数与切窗前即报错 —— 直调不能再「悄悄」拿到 gap=0 报告。证据批 `gap<1`（未配置或显式 0）报错并点名 `purge_days`/`embargo_days`，明说**不代填默认 gap**；研究批未配置隔离带照旧能跑，但显式全零仍是配置错误（不静默接受）。
+  - **两条路由各自表态**：HTTP 入口 `OOSevidenceRun()`（它签发锁并写 `oos_valid=true`），批量 `ResearchRun()`（不签锁、`oos_valid=false`）。HTTP 层既有 400 判据保留（它们是 openapi 契约），与引擎侧不是同一条：前者判「请求缺字段 / 合计 0」，后者判「本次运行口径」。
+  - **判据**：`go test ./pkg/backtest/walkforward -run "TestRunWalkForwardRequiresExplicitIntent|TestOOSevidenceRunRejectsZeroGap|TestResearchRunStillRunsWithoutGap|TestResearchRunStillRejectsExplicitZeroGap|TestRunIntentIsNotConstructibleByZeroValue" -v`；`go test ./pkg/backtest/walkforward ./pkg/backtest/batch ./cmd/analysis ./e2e/v2 -count=1` 全绿。
+  - **破坏验证（独立 worktree）**：① 摘掉入口的 `intent.validate` ⇒ `TestRunWalkForwardRequiresExplicitIntent` 红（`An error is expected but got nil` —— 即直调 gap=0 静默跑通）；② 把证据批规则一刀切套到研究批 ⇒ `TestResearchRunStillRunsWithoutGap` 红。两处改坏均从主工作树逐字节还原（`walkforward.go` sha256 `27f67e2d…`、`run_intent.go` sha256 `bd76a26a…`），复绿 `exit 0`。
+  - **边界**：只堵「gap=0 却签发样本外结论」，不改「研究批允许相邻切分」的既有裁决，不引入任何默认 gap；`LockTestWindows` / `OOSLock.Verify` 的零隔离带拒绝保持不变。
 
 ### CORE-V2-V25-P2-SHADOW-CALIBER-WIRING · 影子对照口径：库层契约已立、生产接线未做 [P2] ⏸
 

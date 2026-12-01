@@ -226,7 +226,7 @@ func TestLockedOOS_GapRequired(t *testing.T) {
 		wf.SetTradingDaysSource(func(_ context.Context, _, _ time.Time) ([]time.Time, error) {
 			return days, nil
 		})
-		report, err := wf.RunWalkForward(context.Background(), WalkForwardRequest{
+		report, err := wf.RunWalkForward(context.Background(), ResearchRun(), WalkForwardRequest{
 			Strategy:          "momentum",
 			StockPool:         []string{"600000.SH"},
 			StartDate:         "2020-01-01",
@@ -287,7 +287,7 @@ func TestLockedOOS_RunWalkForwardEntry(t *testing.T) {
 	}
 
 	t.Run("锁定一致放行", func(t *testing.T) {
-		report, err := newEngine().RunWalkForward(context.Background(), baseReq)
+		report, err := newEngine().RunWalkForward(context.Background(), OOSevidenceRun(), baseReq)
 		require.NoError(t, err)
 		require.NotNil(t, report)
 		assert.NotEmpty(t, report.Windows)
@@ -299,7 +299,7 @@ func TestLockedOOS_RunWalkForwardEntry(t *testing.T) {
 		badParams.TestDays = ptrInt(*params.TestDays * 2)
 		bad.WalkForwardParams = badParams
 
-		_, err := newEngine().RunWalkForward(context.Background(), bad)
+		_, err := newEngine().RunWalkForward(context.Background(), OOSevidenceRun(), bad)
 		require.Error(t, err)
 		assert.True(t,
 			strings.Contains(err.Error(), "锁定后") && strings.Contains(err.Error(), "test_days"),
@@ -310,7 +310,7 @@ func TestLockedOOS_RunWalkForwardEntry(t *testing.T) {
 		bad := baseReq
 		bad.PurgeEmbargo = nil
 
-		_, err := newEngine().RunWalkForward(context.Background(), bad)
+		_, err := newEngine().RunWalkForward(context.Background(), OOSevidenceRun(), bad)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "purge_days")
 	})

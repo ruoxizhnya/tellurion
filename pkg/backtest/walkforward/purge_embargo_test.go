@@ -216,7 +216,7 @@ func TestPurgeEmbargo_RunWalkForwardRejectsIllegalSpec(t *testing.T) {
 		PurgeEmbargo:      &PurgeEmbargoSpec{},
 	}
 
-	_, err := wf.RunWalkForward(context.Background(), req)
+	_, err := wf.RunWalkForward(context.Background(), ResearchRun(), req)
 	require.Error(t, err)
 	assert.True(t,
 		strings.Contains(err.Error(), "隔离带配置非法"),

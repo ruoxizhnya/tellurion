@@ -567,7 +567,7 @@ func testLookaheadEmbargo(t *testing.T) {
 		return days, nil
 	})
 
-	report, err := wf.RunWalkForward(context.Background(), walkforward.WalkForwardRequest{
+	report, err := wf.RunWalkForward(context.Background(), walkforward.ResearchRun(), walkforward.WalkForwardRequest{
 		Strategy:       "la-embargo",
 		StockPool:      []string{"600000.SH"},
 		StartDate:      days[0].Format("2006-01-02"),

@@ -207,7 +207,7 @@ func TestRunWalkForward_InvalidParams(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := wf.RunWalkForward(context.Background(), tc.req)
+			_, err := wf.RunWalkForward(context.Background(), ResearchRun(), tc.req)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.field, "错误必须点名字段")
 		})

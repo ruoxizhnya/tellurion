@@ -85,7 +85,7 @@ func TestRunSingleWindow_PropagatesStrategyParamsToBothSegments(t *testing.T) {
 func TestRunWalkForward_RejectsNestedStrategyParamsBeforeTouchingStore(t *testing.T) {
 	// store 为 nil：若形状校验发生在取数之后，这里会 panic 而不是返回错误。
 	wf := &WalkForwardEngine{}
-	_, err := wf.RunWalkForward(context.Background(), WalkForwardRequest{
+	_, err := wf.RunWalkForward(context.Background(), ResearchRun(), WalkForwardRequest{
 		Strategy:  "momentum",
 		StockPool: []string{"600000.SH"},
 		StartDate: "2024-01-01",

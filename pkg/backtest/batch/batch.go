@@ -359,7 +359,10 @@ func (b *BatchEngine) runWalkForwardForTask(
 	if err := winParams.Validate(); err != nil {
 		return nil, fmt.Errorf("walk-forward 窗口参数非法：%w", err)
 	}
-	return b.wfEng.RunWalkForward(ctx, walkforward.WalkForwardRequest{
+	// 批量侧不签发测试窗锁、结果一律 oos_valid=false（见 batch/leakage.go），
+	// 因此按研究批表态：隔离带仍按配置校验（0 在这里已拒），但产出不得被当成
+	// 样本外证据（CORE-V2-OOS-GAP-ZERO-DIRECT-CALL）。
+	return b.wfEng.RunWalkForward(ctx, walkforward.ResearchRun(), walkforward.WalkForwardRequest{
 		Strategy:          task.Strategy,
 		StockPool:         task.StockPool,
 		StartDate:         task.StartDate,

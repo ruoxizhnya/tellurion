@@ -135,6 +135,13 @@ type WalkForwardRequest struct {
 // RunWalkForward runs a rolling-origin segmented backtest for a strategy
 // across consecutive time windows.
 //
+// intent 是调用方的**口径表态**（CORE-V2-OOS-GAP-ZERO-DIRECT-CALL）：
+// `ResearchRun()` = 研究批（允许 gap=0，报告不得当样本外证据）；
+// `OOSevidenceRun()` = 证据批（必须带隔离带，gap=0 直接拒）。
+// 零值 RunIntent 在入口即报错 —— 不表态的直调正是本单要堵的那条路：
+// 报告的样本外标记不在 `domain.WalkForwardReport` 上，只在入口层的自证块里，
+// 所以引擎必须自己要求调用方说清「这次要不要签发样本外结论」。
+//
 // REV-20（名实相符）：这里**没有**参数优化/校准步骤——train 与 test 两段用
 // **同一策略、同一参数**各跑一段独立回测（见 runSingleWindow：trainReq 与
 // testReq 只差日期区间）。因此本报告是「分时段稳健性概览」（rolling-origin
@@ -150,7 +157,13 @@ type WalkForwardRequest struct {
 //     then independently on segment B
 //  4. Compute oosVsTrain = segmentB_Sharpe / segmentA_Sharpe for each window
 //  5. Aggregate: avg segment-B Sharpe, avg ratio, pass rate, heuristic scores
-func (wf *WalkForwardEngine) RunWalkForward(ctx context.Context, req WalkForwardRequest) (*domain.WalkForwardReport, error) {
+func (wf *WalkForwardEngine) RunWalkForward(ctx context.Context, intent RunIntent, req WalkForwardRequest) (*domain.WalkForwardReport, error) {
+	// 口径表态先于一切取数与切窗：不表态 / 证据批 gap=0 都必须在不产生任何
+	// 副作用之前响亮失败，且理由点名到字段（见 run_intent.go）。
+	if err := intent.validate(req.PurgeEmbargo); err != nil {
+		return nil, err
+	}
+
 	// QT-68：strategy_params 的形状校验与同步回测同一道闸门（contracts 的
 	// ValidateRunSpec：只接受浅层标量）。放在任何取数之前，直接调用方也能
 	// 在启动窗口之前拿到点名错误；HTTP 侧另有 handler 的语义校验（未知键 /
