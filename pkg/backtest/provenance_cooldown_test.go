@@ -168,6 +168,33 @@ func TestRunProvenance_CooldownIdentityIsPartOfRunSpecHash(t *testing.T) {
 		"接没接判据必须是两个身份（否则「有没有判据」在留痕里看不出来）")
 }
 
+// TestRunProvenance_CooldownEffectiveDiffersFromConfigured 是「用配置侧顶替生效侧」
+// 那条改坏法的对手用例：run 里实际判定用的控制器**不是**由装配期声明的那份判据
+// 造出来的。
+//
+// 这不是假想：控制器从持久化 / 远端读回判据（`NewPersistentCooldownController`）
+// 或按 run 覆写时，就会出现「配置一个、跑另一个」。此时若只记生效值，run 身份
+// 会诚实地记下「跑的那份」，却没人发现它与声明的不是同一份 —— 那正是要红的。
+func TestRunProvenance_CooldownEffectiveDiffersFromConfigured(t *testing.T) {
+	t.Parallel()
+
+	configured := cooldownPolicyFixture(3, 3, 300)
+	other := cooldownPolicyFixture(3, 3, 500)
+
+	eng, state, days, pool, _, capture := cooldownProvenanceFixture(t, 3, &configured)
+
+	cd, err := risk.NewCooldownState(risk.CooldownConfig{Scope: risk.CooldownScopeSymbol, Window: 3})
+	require.NoError(t, err)
+	ctl, err := risk.NewCooldownController(cd, other)
+	require.NoError(t, err)
+	rc := &runContext{e: eng, cooldownCtl: ctl}
+
+	err = eng.recordRunProvenance(context.Background(), state, days, pool, nil, rc, zerolog.Nop())
+	require.Error(t, err, "run 实际判据与装配期声明不同 ⇒ 必须红（否则身份记的是「打算怎么判」）")
+	assert.Contains(t, err.Error(), "两侧不一致")
+	assert.Zero(t, capture.calls, "两侧不一致的 run 不得留痕")
+}
+
 // TestRunProvenance_CooldownConfiguredButNotEffectiveFails 钉住「静默降级 ⇒ 红」。
 //
 // 造法：只配判据、不配冷却状态机（`SetCooldownConfig` 没调）。这条路径**是通的**：
