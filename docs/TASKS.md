@@ -218,6 +218,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **strict 判据**：同日 ⇒ `Reconcile`（drift 超 1e-6 即拒）；未初始化/新交易日 ⇒ `Restore`；`|TargetWeight|×Equity > Remaining()+1e-6` ⇒ reject 并点名四项数值。全程不 `Consume`：账本是真相，重复记账会让下一笔莫名超限。
   - **装配**：`risk.turnover.account_id` + `risk.turnover.daily_fraction` 齐备且 PG/日历都在才声明适用；未配 ⇒ `ManualOrderPresetWith` 保留不适用，reason 改写为「换手账未配置」；只配一半或缺读面/日历 ⇒ `Fatal`。
   - **破坏验证（独立 worktree `%TEMP%\tellurion-turn`，五条改坏全红、逐字节还原后复绿）**：① 账本错误折成 `pass` ⇒ `/账读不到`、`/当日账未开`、`/日历不含当日` 三条红；② drift 记 `pass` ⇒ `/内存已用与库内 SUM(notional) 不一致` 红；③ 去掉超限判据 ⇒ `/超限` 红；④ 同日改用请求权益 ⇒ `/同日读账用开账时冻结的权益` 红；⑤ 摘掉「无读面 ⇒ 装配错误」⇒ `/声明适用却没有账本读面` 红。
+  - **守卫（`internal/repoguard`）**：新增三处权益站点白名单 —— `TurnoverDayRequest.Equity`、`TurnoverDayReading.Equity`、`order_chain.go` 里装配读面请求时的字面量。口径一致：三处都只是**搬运「开账时已冻结的权益」**（透传 / 身份比对 / reason 展示），本包不派生、不累计、不写第二套净值；守卫红了才补这一条，不是先加白名单再写代码。
   - **计数**：默认配置未配 `risk.turnover.*` ⇒ 真实栈仍是 `evaluated=2 / not_evaluated=4`（只有 turnover 行 reason 变成「未配置」）；配上账户与比例并重建后应变 `3/3`，届时同批改 e2e 计数与本条。
   - **已知缺口（如实）**：① 成交侧 `RecordFill` 无生产调用点 ⇒ `Used` 恒 0，这道门会稳定 `pass`（记账归 `CORE-V2-W5-LIVE-FILL-FEED`）；② **重启当天**本进程没有冻结权益，只能用请求权益读账，若与库里冻结值不同 ⇒ `ErrDayAlreadyOpened` ⇒ 门拒，当天剩余时间不可下单 —— 这是数据面「额度不得因重启变大」的直接后果，闸门不私自调和，处置属**运维决策项**（要么统一按开账权益重算，要么人工裁决），本单不做。
 
