@@ -575,7 +575,7 @@ func p1aReplayBars(symbol string, phase float64) []domain.OHLCV {
 			Low:      math.Min(open, closePx) * 0.996,
 			Close:    closePx,
 			Volume:   1_000_000,
-			Turnover: (open + closePx) / 2 * 1_000_000,
+			Turnover: ptrF64((open + closePx) / 2 * 1_000_000),
 		})
 		prevClose = closePx
 	}

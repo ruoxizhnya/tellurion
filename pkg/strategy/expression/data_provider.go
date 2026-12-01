@@ -362,6 +362,10 @@ func (p *OHLCVDataProvider) activitySeries(
 
 // extractField returns the requested field from a single OHLCV bar.
 // Caller must ensure field is one of ohlcvFields.
+//
+// `turnover` 是**可缺失**列（`DATA-OHLCV-NULLABLE-FIELDS`）：nil = 源端未披露，
+// 这里返回 NaN（与 activitySeries 对缺失列的口径一致）——**不许**当 0：
+// 0 会进均线/求和/比值，给出一串「看起来能跑」的假信号。
 func extractField(bar domain.OHLCV, field string) float64 {
 	switch field {
 	case "open":
@@ -375,7 +379,10 @@ func extractField(bar domain.OHLCV, field string) float64 {
 	case "volume":
 		return bar.Volume
 	case "turnover":
-		return bar.Turnover
+		if bar.Turnover == nil {
+			return math.NaN()
+		}
+		return *bar.Turnover
 	default:
 		return 0
 	}

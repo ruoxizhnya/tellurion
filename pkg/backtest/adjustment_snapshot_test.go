@@ -25,11 +25,12 @@ var rev18Start = time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 func rev18Bars(symbol string, closes ...float64) []domain.OHLCV {
 	out := make([]domain.OHLCV, len(closes))
 	for i, c := range closes {
+		turnover := c * 1_000_000
 		out[i] = domain.OHLCV{
 			Symbol: symbol,
 			Date:   rev18Start.AddDate(0, 0, i),
 			Open:   c, High: c * 1.01, Low: c * 0.99, Close: c,
-			Volume: 1_000_000, Turnover: c * 1_000_000,
+			Volume: 1_000_000, Turnover: &turnover,
 		}
 	}
 	return out

@@ -211,7 +211,7 @@ func probeBars(level float64) (map[string][]domain.OHLCV, []string) {
 			bars = append(bars, domain.OHLCV{
 				Symbol: sym, Date: date,
 				Open: open, High: high, Low: low, Close: close,
-				Volume: vol, Turnover: (open + close) / 2 * vol,
+				Volume: vol, Turnover: ptrF64((open + close) / 2 * vol),
 			})
 			price = close
 		}
@@ -242,7 +242,12 @@ func scaleBarsBy(bars map[string][]domain.OHLCV, factors map[string]float64) map
 			dst[i].High *= c
 			dst[i].Low *= c
 			dst[i].Close *= c
-			dst[i].Turnover *= c
+			// 成交额可缺失（nil = 未披露）：按比例缩放只作用于「已知」的值，
+			// nil 保持 nil —— 不能把「不知道」缩放成一个数。
+			if dst[i].Turnover != nil {
+				scaled := *dst[i].Turnover * c
+				dst[i].Turnover = &scaled
+			}
 		}
 		out[sym] = dst
 	}
@@ -821,7 +826,7 @@ func trendBars(n, days int) (map[string][]domain.OHLCV, []string) {
 			bars = append(bars, domain.OHLCV{
 				Symbol: sym, Date: start.AddDate(0, 0, d),
 				Open: open, High: close * 1.001, Low: open * 0.999, Close: close,
-				Volume: 5_000_000, Turnover: (open + close) / 2 * 5_000_000,
+				Volume: 5_000_000, Turnover: ptrF64((open + close) / 2 * 5_000_000),
 			})
 			price = close
 		}

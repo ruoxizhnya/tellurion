@@ -248,7 +248,7 @@ func rev18SynthOHLCV(symbols []string, days int, start time.Time) map[string][]d
 			bars = append(bars, domain.OHLCV{
 				Symbol: sym, Date: date,
 				Open: open, High: high, Low: low, Close: close,
-				Volume: vol, Turnover: turnover, LimitUp: limitUp,
+				Volume: vol, Turnover: ptrF64(turnover), LimitUp: limitUp,
 			})
 			price = close
 		}

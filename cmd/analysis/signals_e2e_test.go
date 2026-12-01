@@ -85,7 +85,7 @@ func buildSignalsE2EEngine(t *testing.T, symbols []string, days int) *backtest.E
 				Low:      open * 0.999,
 				Close:    closePx,
 				Volume:   1_000_000,
-				Turnover: (open + closePx) / 2 * 1_000_000,
+				Turnover: ptrF64((open + closePx) / 2 * 1_000_000),
 			})
 			price = closePx
 		}

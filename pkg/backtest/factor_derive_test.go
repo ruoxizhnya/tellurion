@@ -84,7 +84,7 @@ func deriveBars(symbols []string, axis []time.Time) map[string][]domain.OHLCV {
 				Low:      price * 0.99,
 				Close:    next,
 				Volume:   1_000_000,
-				Turnover: next * 1_000_000,
+				Turnover: ptrF64(next * 1_000_000),
 			})
 			price = next
 		}

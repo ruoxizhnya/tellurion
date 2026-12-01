@@ -148,15 +148,15 @@ func (r *Router) loadMinute(ctx context.Context, symbol string, start, end time.
 		var (
 			o      market.OHLCV
 			volume int64
+			// amount 可空：分钟表的 amount 若为 NULL，契约里的 Turnover 就是
+			// nil（源端未披露），**不许**折成 0（`DATA-OHLCV-NULLABLE-FIELDS`）。
 			amount *float64
 		)
 		if err := rows.Scan(&o.Symbol, &o.Date, &o.Open, &o.High, &o.Low, &o.Close, &volume, &amount); err != nil {
 			return nil, fmt.Errorf("marketdata: scan minute bar: %w", err)
 		}
 		o.Volume = float64(volume)
-		if amount != nil {
-			o.Turnover = *amount
-		}
+		o.Turnover = amount
 		o.Frequency = market.Freq1m
 		o.VisibleAt = market.IntradayVisibleAt(o.Date, 1)
 		results = append(results, o)

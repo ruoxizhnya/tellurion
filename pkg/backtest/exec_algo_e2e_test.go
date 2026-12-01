@@ -65,7 +65,7 @@ func execAlgoFlatBars(symbols []string, days int, start time.Time) map[string][]
 				Low:      close - 0.05,
 				Close:    close,
 				Volume:   1_000_000,
-				Turnover: close * 1_000_000,
+				Turnover: ptrF64(close * 1_000_000),
 			})
 		}
 		out[sym] = bars

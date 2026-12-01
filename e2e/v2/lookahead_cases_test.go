@@ -104,11 +104,12 @@ func laEngine(t *testing.T, prov marketdata.Provider, opts ...backtest.EngineOpt
 func laBars(symbol string, closes ...float64) []domain.OHLCV {
 	out := make([]domain.OHLCV, len(closes))
 	for i, c := range closes {
+		turnover := c * 1_000_000
 		out[i] = domain.OHLCV{
 			Symbol: symbol,
 			Date:   laDay(i),
 			Open:   c, High: c * 1.005, Low: c * 0.995, Close: c,
-			Volume: 1_000_000, Turnover: c * 1_000_000,
+			Volume: 1_000_000, Turnover: &turnover,
 		}
 	}
 	return out

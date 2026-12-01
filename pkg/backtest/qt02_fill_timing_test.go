@@ -60,7 +60,7 @@ func qt02BarAt(i int) domain.OHLCV {
 		Low:      open - 0.05,
 		Close:    close,
 		Volume:   1_000_000,
-		Turnover: close * 1_000_000,
+		Turnover: ptrF64(close * 1_000_000),
 	}
 }
 

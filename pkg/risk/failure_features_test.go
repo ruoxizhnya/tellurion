@@ -22,6 +22,7 @@ func failureFeatureFixture(symbols, bars int) []domain.OHLCV {
 		for i := 0; i < bars; i++ {
 			price *= 1 + 0.002*math.Sin(float64(i)/7+float64(s))
 			volume := 1e6 * (1 + 0.2*math.Cos(float64(i)+float64(s)))
+			turnover := price * volume
 			out = append(out, domain.OHLCV{
 				Symbol:   "00000" + strconv.Itoa(s),
 				Date:     start.AddDate(0, 0, i),
@@ -30,7 +31,7 @@ func failureFeatureFixture(symbols, bars int) []domain.OHLCV {
 				Low:      price * 0.99,
 				Close:    price,
 				Volume:   volume,
-				Turnover: price * volume,
+				Turnover: &turnover,
 			})
 		}
 	}
@@ -108,16 +109,32 @@ func TestFailureFeatures(t *testing.T) {
 		t.Fatalf("不可用时 Value 必须保持零值：%v", cost.Value)
 	}
 
-	// 成交额全 0：流动性标不可用。
+	// 成交额全 0：流动性标不可用（0 是「确为 0」，不是「不知道」，但均值 0 同样不可用）。
 	bars := failureFeatureFixture(3, 120)
+	zero := 0.0
 	for i := range bars {
 		bars[i].Volume = 0
-		bars[i].Turnover = 0
+		bars[i].Turnover = &zero
 	}
 	noTurnover := ExtractFailureFeatures(FailureFeatureInput{OHLCV: bars, CostBps: &costBps})
 	liquidity, _ := noTurnover.Get(FailureFeatureLiquidity)
 	if liquidity.Status != FailureFeatureStatusUnavailable ||
 		!strings.Contains(liquidity.Reason, "成交额") {
 		t.Fatalf("零成交额应标不可用：%+v", liquidity)
+	}
+
+	// 成交额**未披露**（nil）：流动性必须判为不可判，不许折 0、也不许用 close×volume 顶。
+	// 反证：liquidityFeature 把 nil 当 0 或退回 close×volume ⇒ 这里会拿到 OK 状态。
+	unknown := failureFeatureFixture(3, 120)
+	for i := range unknown {
+		unknown[i].Turnover = nil
+	}
+	undetermined := ExtractFailureFeatures(FailureFeatureInput{OHLCV: unknown, CostBps: &costBps})
+	und, _ := undetermined.Get(FailureFeatureLiquidity)
+	if und.Status != FailureFeatureStatusUnavailable {
+		t.Fatalf("缺成交额必须判不可用（不许折 0 / 不许 close×volume 顶上）：%+v", und)
+	}
+	if !strings.Contains(und.Reason, "不可判") {
+		t.Fatalf("不可用的理由必须写明「缺成交额 = 不可判」：%+v", und)
 	}
 }

@@ -213,8 +213,17 @@ func TestRouterRegressionDailyUnchanged(t *testing.T) {
 		assert.Equal(t, legacy[i].Low, routed[i].Low)
 		assert.Equal(t, legacy[i].Close, routed[i].Close)
 		assert.Equal(t, legacy[i].Volume, routed[i].Volume)
-		assert.Equal(t, legacy[i].Turnover, routed[i].Turnover)
-		assert.Equal(t, legacy[i].TradeDays, routed[i].TradeDays)
+		// 可缺失列：nil 与 0 是两个事实，先比「有没有值」再比值
+		assert.Equal(t, legacy[i].Turnover == nil, routed[i].Turnover == nil,
+			"第 %d 根 bar 的 turnover「有没有值」必须一致", i)
+		if legacy[i].Turnover != nil {
+			assert.Equal(t, *legacy[i].Turnover, *routed[i].Turnover, "第 %d 根 bar 的 turnover", i)
+		}
+		assert.Equal(t, legacy[i].TradeDays == nil, routed[i].TradeDays == nil,
+			"第 %d 根 bar 的 trade_days「有没有值」必须一致", i)
+		if legacy[i].TradeDays != nil {
+			assert.Equal(t, *legacy[i].TradeDays, *routed[i].TradeDays, "第 %d 根 bar 的 trade_days", i)
+		}
 	}
 }
 

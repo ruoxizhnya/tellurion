@@ -75,7 +75,7 @@ func synthOHLCV(symbols []string, days int, start time.Time) map[string][]domain
 				Low:      low,
 				Close:    closePrice,
 				Volume:   vol,
-				Turnover: turnover,
+				Turnover: &turnover,
 				LimitUp:  limitUp,
 			})
 			price = closePrice

@@ -69,10 +69,16 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 	})
 
 	type acc struct {
-		open, close      float64
-		high, low        float64
-		volume, turnover float64
-		count            int
+		open, close float64
+		high, low   float64
+		volume      float64
+		// turnover 只累加**已知**子 bar 的成交额；turnoverKnown 记着本 bucket 内
+		// 是否每根子 bar 都披露了成交额。任一根缺失 ⇒ 聚合结果整体 nil
+		// （`DATA-OHLCV-NULLABLE-FIELDS`）：partial sum 会把「不知道」伪装成
+		// 一个偏小的确数，而成交额常被拿去算加权均价/换手，偏差不会报警。
+		turnover      float64
+		turnoverKnown bool
+		count         int
 	}
 	type bucketKey struct {
 		symbol string
@@ -98,7 +104,13 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 		a, ok := buckets[k]
 		if !ok {
 			// sorted by ts → 首见即首笔
-			buckets[k] = &acc{open: b.Open, close: b.Close, high: b.High, low: b.Low, volume: b.Volume, turnover: b.Turnover, count: 1}
+			buckets[k] = &acc{
+				open: b.Open, close: b.Close, high: b.High, low: b.Low,
+				volume:        b.Volume,
+				turnover:      turnoverOrZero(b.Turnover),
+				turnoverKnown: b.Turnover != nil,
+				count:         1,
+			}
 			keys = append(keys, k)
 			continue
 		}
@@ -111,7 +123,11 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 			a.low = b.Low
 		}
 		a.volume += b.Volume
-		a.turnover += b.Turnover
+		if b.Turnover == nil {
+			a.turnoverKnown = false
+		} else {
+			a.turnover += *b.Turnover
+		}
 		a.count++
 	}
 
@@ -126,13 +142,17 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 			Low:      a.low,
 			Close:    a.close,
 			Volume:   a.volume,
-			Turnover: a.turnover,
-			// TradeDays 不填（0）：该字段无消费方，Tushare 日线路径同样
-			// 不填（pkg/data/tushare.go 注释 "not available from daily"），
-			// 不为聚合 bar 发明新语义。
+			Turnover: nil,
+			// TradeDays 保持 nil：该字段无消费方，Tushare 日线路径同样不填
+			// （pkg/data/tushare.go 注释 "not available from daily"），
+			// 不为聚合 bar 发明新语义（0 会被读成「上市首日」）。
 			// LimitUp/LimitDown 不推导（恒 false）：涨跌停判定需要日线
 			// 参考价，属 D6 消费侧按需计算，不在这里拍。
 			Frequency: target,
+		}
+		if a.turnoverKnown {
+			sum := a.turnover
+			bar.Turnover = &sum
 		}
 		if target == market.Freq15m {
 			bar.VisibleAt = market.IntradayVisibleAt(k.start, bucketMinutes)
@@ -148,6 +168,15 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 		return out[i].Date.Before(out[j].Date)
 	})
 	return out, nil
+}
+
+// turnoverOrZero 只用于**累加器初值**：nil 的贡献是 0，但「是否披露」由
+// turnoverKnown 单独记着，最终结果仍是 nil，不会把缺写成 0。
+func turnoverOrZero(v *float64) float64 {
+	if v == nil {
+		return 0
+	}
+	return *v
 }
 
 // bucketStart15m 返回 1m bar 所属 15m bucket 的起点（Asia/Shanghai 时刻）。

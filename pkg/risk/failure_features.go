@@ -191,12 +191,19 @@ func liquidityFeature(in FailureFeatureInput) FailureFeatureValue {
 			bars = bars[len(bars)-window:]
 		}
 		sum := 0.0
+		undetermined := false
 		for _, bar := range bars {
-			turnover := bar.Turnover
-			if turnover <= 0 {
-				turnover = bar.Close * bar.Volume
+			if bar.Turnover == nil {
+				// 缺成交额 = **不可判**（`DATA-OHLCV-NULLABLE-FIELDS`）：这只票
+				// 该窗口的流动性均值不能成立 —— 用 `close×volume` 近似或拿部分和
+				// 除以整窗长度，都是在拿「不知道」算出一个偏小的确数。
+				undetermined = true
+				break
 			}
-			sum += turnover
+			sum += *bar.Turnover
+		}
+		if undetermined {
+			continue
 		}
 		mean := sum / float64(len(bars))
 		if mean > 0 {
@@ -204,7 +211,7 @@ func liquidityFeature(in FailureFeatureInput) FailureFeatureValue {
 		}
 	}
 	if len(turnovers) == 0 {
-		feature.Reason = "没有可用成交额（成交量与成交额全为 0 或不足 5 根 bar）"
+		feature.Reason = "没有可用成交额（成交额缺失不可判、均值为 0 或不足 5 根 bar）"
 		return feature
 	}
 	feature.Status = FailureFeatureStatusOK

@@ -98,6 +98,41 @@ func TestAggregate15m_HandComputed(t *testing.T) {
 	assert.Equal(t, cst(2024, 1, 2, 15, 0), out[3].VisibleAt)
 }
 
+// TestAggregate15m_MissingChildTurnoverYieldsNil 钉住成交额的缺失传播
+// （`DATA-OHLCV-NULLABLE-FIELDS`）：bucket 内任一根子 bar 未披露成交额，
+// 聚合结果**整体**为 nil。
+//
+// 为什么不能只累加已知的几笔：partial sum 会把「不知道」伪装成一个偏小的确数，
+// 而成交额常被拿去算加权均价/换手，偏小不会报警。反证：aggregate 里把 nil 当 0
+// 累加（或初值硬写 0 且不记 turnoverKnown）⇒ 本用例红。
+func TestAggregate15m_MissingChildTurnoverYieldsNil(t *testing.T) {
+	sym := "600000.SH"
+	f64 := func(v float64) *float64 { return &v }
+	bar := func(ts time.Time, turnover *float64) market.OHLCV {
+		b := minuteBar(sym, ts, 10, 10.1, 9.9, 10, 1000)
+		b.Turnover = turnover
+		return b
+	}
+
+	out, err := Aggregate([]market.OHLCV{
+		bar(cst(2024, 1, 2, 9, 30), f64(100)),
+		bar(cst(2024, 1, 2, 9, 31), f64(200)),
+	}, market.Freq15m)
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.NotNil(t, out[0].Turnover, "子 bar 都披露 ⇒ 聚合成交额可判")
+	assert.Equal(t, 300.0, *out[0].Turnover, "可判时是合计")
+
+	out, err = Aggregate([]market.OHLCV{
+		bar(cst(2024, 1, 2, 9, 30), f64(100)),
+		bar(cst(2024, 1, 2, 9, 31), nil),
+	}, market.Freq15m)
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	assert.Nil(t, out[0].Turnover, "任一根子 bar 未披露 ⇒ 聚合成交额 nil（不许是部分和）")
+	assert.Nil(t, out[0].TradeDays, "聚合 bar 不发明交易日数语义（nil ≠ 上市首日）")
+}
+
 // TestAggregate15m_SuspendedDayAndPartialDay 停牌日三细则：
 // 全日停牌（无 bar）→ 无产出；半日停牌 → 已覆盖 bucket 产出、未覆盖缺失。
 func TestAggregate15m_SuspendedDayAndPartialDay(t *testing.T) {

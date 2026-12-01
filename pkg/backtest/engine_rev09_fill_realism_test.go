@@ -42,7 +42,7 @@ func rev09Bar(symbol, date string, volume float64) domain.OHLCV {
 		Symbol: symbol,
 		Date:   mustDate(date),
 		Open:   10, High: 10.2, Low: 9.8, Close: 10,
-		Volume: volume, Turnover: 10 * volume,
+		Volume: volume, Turnover: ptrF64(10 * volume),
 	}
 }
 
@@ -95,7 +95,7 @@ func TestProcessStockJob_CacheLimitFlagsNotMutated(t *testing.T) {
 		{
 			Symbol: symbol, Date: rev09Day2,
 			Open: 10.5, High: 11, Low: 10.5, Close: 11,
-			Volume: 1_000_000, Turnover: 11e6,
+			Volume: 1_000_000, Turnover: ptrF64(11e6),
 		},
 	}
 	prov.LoadOHLCV(symbol, bars)

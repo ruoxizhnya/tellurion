@@ -1,12 +1,38 @@
 package expression
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
 
 	"tellurion/pkg/domain"
 )
+
+// TestExtractField_MissingTurnoverIsNaN 钉住成交额缺失的表达式口径
+// （`DATA-OHLCV-NULLABLE-FIELDS`）：nil = 源端未披露 ⇒ **NaN（不可判）**，
+// 不是 0。0 会进均线/求和/比值，给出一串「看起来能跑」的假信号。
+//
+// 显式 0 仍要读成 0（那是「确为零成交额」，是合法观测）。
+// 反证：extractField 的 turnover 分支去掉 nil 判断 ⇒ 本用例红。
+func TestExtractField_MissingTurnoverIsNaN(t *testing.T) {
+	bar := domain.OHLCV{Symbol: "600000.SH"}
+	if got := extractField(bar, "turnover"); !math.IsNaN(got) {
+		t.Fatalf("缺成交额必须读成 NaN（不可判），得到 %v", got)
+	}
+
+	zero := 0.0
+	bar.Turnover = &zero
+	if got := extractField(bar, "turnover"); math.IsNaN(got) || got != 0 {
+		t.Fatalf("显式 0 必须读成 0（确为零成交额），得到 %v", got)
+	}
+
+	amount := 1234.5
+	bar.Turnover = &amount
+	if got := extractField(bar, "turnover"); got != amount {
+		t.Fatalf("已披露的成交额读成 %v，want %v", got, amount)
+	}
+}
 
 // makeBarsN builds a bars map with one symbol having n bars whose Close
 // values are 1.0, 2.0, ..., n.0 (i*1.0). Dates are ascending so the

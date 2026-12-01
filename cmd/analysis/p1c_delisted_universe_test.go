@@ -191,7 +191,7 @@ func p1cBars(symbol string, tradingDays []time.Time, until time.Time) []domain.O
 			Low:      low,
 			Close:    closePx,
 			Volume:   1_000_000,
-			Turnover: (open + closePx) / 2 * 1_000_000,
+			Turnover: ptrF64((open + closePx) / 2 * 1_000_000),
 		})
 		prevClose = closePx
 	}

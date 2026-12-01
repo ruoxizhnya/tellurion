@@ -213,6 +213,8 @@ func generateTestOHLCV(days int, basePrice float64, volatility float64) []domain
 		open_ := low + randFloat()*(high-low)
 		volume := 1000000 + randFloat()*5000000
 
+		turnover := volume * currentPrice
+		tradeDays := i + 1
 		ohlcv[i] = domain.OHLCV{
 			Symbol:    "600000.SH",
 			Date:      time.Date(2024, 1, 1+i, 0, 0, 0, 0, time.UTC),
@@ -221,8 +223,8 @@ func generateTestOHLCV(days int, basePrice float64, volatility float64) []domain
 			Low:       low,
 			Close:     currentPrice,
 			Volume:    volume,
-			Turnover:  volume * currentPrice,
-			TradeDays: i + 1,
+			Turnover:  &turnover,
+			TradeDays: &tradeDays,
 		}
 	}
 
