@@ -192,6 +192,24 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **数字**：改前 峰值 99/100、14 条用例红、7.8s、尾连接 0；改后 峰值 2、0 红、4.975s（另两条同口径复跑 5.303s / 5.677s）、尾连接 0。
   - **环境前置（如实登记）**：测试库需先 `TEST_DATABASE_DSN=… go run ./tools/ci/applymigrations` 迁到最新；否则会看到 `quant.risk_cooldown_state` 不存在、`factor_registrations.run_spec_hash` 缺失这类 **schema 漂移**红（与本单无关，CI 的 Test job 本就执行该步）。
 
+### CORE-V2-V08-P4-PACK-PROVENANCE · regime→参数包路由的**来源面**（ADR-046 §12.1） [P0] ✅ 2026-12-01
+
+> 档 5（v2 门禁）· 设计 `I-V08.P4` / 验收 `E-V08-3` · 来源：2026-12-01 上级「I-V08.P4 的 regime→参数包路由必须做到 `pack_version`/`pack_source`/`fallback_reason` 进响应与 provenance；只换权重数字而不写来源，判据必须红」
+
+- **① 目标**：把「这套参数包是哪来的、是判出来的还是兜的」变成**必填、可机械判红**的三项，堵住「抄一份权重改两个数、报告里只剩 params」这条路。
+- **② 上下文（施工前实测）**：纯映射腿**已落地** —— `afdd847` 新增 `pkg/risk/regime_routing.go`（`Route`/`RegimeRoutingTable`/`RouteDecision`，`TestRegimeRouting` 8 子用例全绿），`16f7cbf` 把「路由失败默认防守包」改成显式 `on_unknown`（不内置默认包）。缺的是**来源面**：三项只是 `RouteDecision` 上分散的三个字段，没有任何判据要求它们与参数同进同出 —— `Pack.Params` 可以被单独抄走改数，来源留在原地说不上话。
+- **③ 要求（已按此施工）**：三项进响应与 provenance；**只换权重不写来源必红**；不可判不许折成默认包（沿用 `on_unknown` 显式兜底 + 标注）；**不许临时造入口**（无生产者就不加永远 `not_evaluated` 的门）。
+- **④ 约束与非目标**：不动 `pkg/risk/regime_routing.go`（映射腿语义不变）；不动 `policy.go`/`manager.go`/`order_chain.go`（接线留后续单）；不新造 regime 生产者；回测窗口 / as-of / 状态陈旧归检测侧 `RegimeProvenance`，路由层不重复判。
+- **⑤ 验收（可机械执行）**：`go test ./pkg/risk -run "TestRegimeRouting|TestRegimePackProvenance" -count=1 -v`；四条破坏验证（不校验来源 / 不比对摘要 / 兜底不要求原因 / 跳过校验）见 `reports/v2/E-V08-3/mutation.log`；`go test ./... -count=1` 全绿。
+- **⑥ 边界**：`RoutedParameters` 只是响应载体，**今日无生产接线**（`Route` 无调用方）；能力可用但未接入，重开条件见施工记录。
+- **施工记录（2026-12-01）**：
+  - `pkg/risk/regime_pack_provenance.go`（新增）：`PackProvenance{PackVersion,PackSource,FallbackReason,ParamsDigest}` + `Validate`（版本必填；来源只接受 `routing:regime`/`fallback:on_unknown`；兜底必写原因、判定必须为空；缺摘要即拒）；`RoutedParameters{Provenance,Params}` + `Validate`（先校来源 → 再校参数非空 → 最后比对摘要）；`RouteDecision.Provenance()` / `.Routed()`。
+  - `ParamsDigest` 用稳定序 + `strconv.FormatFloat(v,'g',-1,64)` 计算，机器间可复算：**权重改一个数、来源仍挂旧包** ⇒ `ErrPackProvenanceMismatch`；**参数照用、来源空着** ⇒ `ErrPackProvenanceIncomplete`。
+  - 判据 `TestRegimePackProvenance` 八条子用例（判定/兜底/只换权重不写来源/改权重挂旧来源/错配五例/空参数/零值结论/快照隔离）。
+  - 破坏验证：独立 worktree `%TEMP%\tellurion-regime-wt` @ `d835d11`，四刀全红、逐字节还原（sha256 `e631b74f…` / git `76666da…`）后 `go test ./pkg/risk` 复绿。
+  - **未接线（如实登记，不造入口）**：今日 `pkg/risk` 没有 `Route` 的生产调用方，因此**没有**在 `order_chain` 加永远 `not_evaluated` 的 regime 门。**重开条件** = 有人把 `RegimeRoutingTable` 装配进策略选择（`Policy`/`manager`）并把 `RoutedParameters` 写进 run provenance；入口即 `RouteDecision.Routed()`。
+
+
 
 ### CORE-E2E-STACK-PRECONDITIONS · e2e 两条环境红的判定、订正与「未验证」口径 [P2] ✅ 2026-12-01
 

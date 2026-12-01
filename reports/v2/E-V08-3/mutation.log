@@ -1,0 +1,82 @@
+# E-V08-3（core 腿）· 来源面破坏验证
+
+任务单 `CORE-V2-V08-P4-PACK-PROVENANCE`；判据文件 `pkg/risk/regime_pack_provenance_test.go`。
+
+**纪律**：四条改坏全部在独立 worktree（`git worktree add %TEMP%\tellurion-regime-wt HEAD` @ `d835d11`）
+里做，共享树只承载还原后的内容。改坏与还原的对象：
+
+- `pkg/risk/regime_pack_provenance.go`：
+  **改坏前** sha256 = `e631b74f6905da478127c72bd3315b3d3fd0763bc3416595a86e861fe5ce9ad9`，
+  `git hash-object` = `76666daaf3ce1d797d3176337d80fe3ebc7ee459`；
+  **还原后** sha256 = `e631b74f6905da478127c72bd3315b3d3fd0763bc3416595a86e861fe5ce9ad9`，
+  `git hash-object` = `76666daaf3ce1d797d3176337d80fe3ebc7ee459` —— 与改坏前**逐字节一致**。
+
+worktree 基线（改坏前）：`go test ./pkg/risk -count=1` → `ok 0.799s`，exit 0。
+
+---
+
+## M1 `RoutedParameters.Validate` 不校验来源（要求：只换权重不写来源必须红）
+
+改动：删掉 `if err := r.Provenance.Validate(); err != nil { return err }`。
+
+```
+--- FAIL: TestRegimePackProvenance (0.00s)
+    --- FAIL: TestRegimePackProvenance/只换权重不写来源_⇒_拒绝 (0.00s)
+            	Error:      	Target error should be in err chain:
+    --- FAIL: TestRegimePackProvenance/来源与原因错配_⇒_拒绝 (0.00s)
+                	Error:      	Expected error with "risk: 参数包来源不完整 —— 只换权重不写来源不得放行（ADR-046 §12.1）" in chain but got nil.
+                	Test:       	TestRegimePackProvenance/来源与原因错配_⇒_拒绝/兜底不写原因
+exit 1
+```
+
+**还原**：删掉改坏行、恢复原三行；sha256 回到基线 `e631b74f…`（当刀校验），复跑 `ok`。
+
+## M2 不比对参数摘要（要求：权重改过而来源仍挂旧包必须红）
+
+改动：`digest != r.Provenance.ParamsDigest` → `len(digest) == 0 && digest != r.Provenance.ParamsDigest`。
+
+```
+--- FAIL: TestRegimePackProvenance (0.00s)
+    --- FAIL: TestRegimePackProvenance/权重改过但来源仍挂旧包_⇒_拒绝 (0.00s)
+            	Messages:   	版本号还在、权重已换，比「没写来源」更隐蔽，也必须红
+exit 1
+```
+
+**还原**：恢复摘要比对；最终还原后 sha256 与基线一致（见末节）。
+
+## M3 兜底不要求写原因（要求：兜底必须留 `fallback_reason`）
+
+改动：删掉 `case PackSourceFallback` 里的 empty-reason 拒绝。
+
+```
+--- FAIL: TestRegimePackProvenance (0.00s)
+    --- FAIL: TestRegimePackProvenance/来源与原因错配_⇒_拒绝 (0.00s)
+exit 1
+```
+
+**还原**：恢复三行拒绝分支；最终 sha256 与基线一致。
+
+## M4 `Routed()` 跳过校验（要求：零值结论不得伪装成有来源）
+
+改动：`if err := routed.Validate(); err != nil { return …, err }` → `if false { … }`。
+
+```
+--- FAIL: TestRegimePackProvenance (0.00s)
+    --- FAIL: TestRegimePackProvenance/零值_RouteDecision_不得伪装成有来源 (0.00s)
+            	Messages:   	没走过 Route 的结论必须是红，不能得到一条「来源为空但格式合法」的记录
+exit 1
+```
+
+**还原**：恢复校验；最终还原后 sha256 逐字节回到基线 `e631b74f…` / `76666da…`。
+
+---
+
+## 复绿
+
+```
+$ go test ./pkg/risk -count=1
+ok  	tellurion/pkg/risk	0.711s
+exit 0
+```
+
+（共享树搬入后复跑 `go test ./pkg/risk -count=1` → `ok 0.674s`；`go vet ./pkg/risk` 干净。）
