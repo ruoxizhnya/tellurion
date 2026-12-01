@@ -1,0 +1,58 @@
+# E-V31-3 · 回测名单 PIT（I-V31.P5）破坏验证
+
+- 条目：I-V31.P5 `pkg/backtest/blacklist_pit.go`（`BlacklistPIT.Blocked`）
+- 判据命令：`go test ./pkg/backtest -run TestBlacklistPIT -v`
+- 验证环境：**独立 worktree** `%TEMP%\wt-v31`（`git worktree add` 于基线 `e74771a`，
+  注入本次改动后在副本内变异），共享工作树只留终态。
+- 验证日：2026-12-01
+
+## 这条钉什么
+
+「回测按公告时间生效、不得用事后名单回测」在行为层的可验证面：
+
+1. 决策时点早于名单 `as_of` ⇒ 报错（那份名单后来才成立，回灌即前视），不是按它拦截；
+2. 条目公告时间晚于决策时点 ⇒ 不可见（与实盘 `CheckOrder` 同一谓词，不建第二套判定）；
+3. 未生效 / 已过期 / 已移除不拦截；
+4. 名单畸形（缺公告时间）进不了回测；零时点 / nil 视图报错，不当作「无名单」放行。
+
+## 两处变异（各自注入、跑完即还原）
+
+1. **取掉「不得回灌」守卫**：`if at.Before(b.asOf) {` → `if false {`
+   ⇒ 用 03-10 的名单判定 03-02 不再报错，`决策时点早于名单 as_of` 子用例红。
+2. **构造期跳过名单内容校验**：`if _, err := list.Hash(); err != nil {` →
+   `if _, err := list.Hash(); false {` ⇒ 缺公告时间的畸形名单能构造成功，
+   `名单畸形 ⇒ 构造失败` 子用例红。
+
+## 四要素留痕
+
+```
+pkg/backtest/blacklist_pit.go   baseline sha256: 0704EEF27D54DA11C5FD40B4FAE5A9DD8CBC18E69D4E49D0EBB58B01F946AA7E
+
+===== M1 / drop as_of knowledge boundary : exit 1 =====
+--- FAIL: TestBlacklistPIT (0.00s)
+    --- FAIL: TestBlacklistPIT/决策时点早于名单_as_of_⇒_拒绝（事后名单回灌） (0.00s)
+        blacklist_pit_test.go:44: 用 03-10 的名单判定 03-02 必须失败，而不是按该名单拦截
+FAIL
+FAIL	tellurion/pkg/backtest
+
+===== M1 restore =====
+blacklist_pit.go sha256: 0704EEF27D54DA11C5FD40B4FAE5A9DD8CBC18E69D4E49D0EBB58B01F946AA7E
+逐字节一致（与 baseline 相同）
+
+===== M2 / skip constructor content validation : exit 1 =====
+--- FAIL: TestBlacklistPIT (0.00s)
+    --- FAIL: TestBlacklistPIT/名单畸形_⇒_构造失败 (0.00s)
+        blacklist_pit_test.go:103: 缺公告时间的名单进不了回测
+FAIL
+FAIL	tellurion/pkg/backtest
+
+===== M2 restore =====
+blacklist_pit.go sha256: 0704EEF27D54DA11C5FD40B4FAE5A9DD8CBC18E69D4E49D0EBB58B01F946AA7E
+逐字节一致（与 baseline 相同）
+
+===== 复绿 =====
+go test ./pkg/backtest -run TestBlacklistPIT -v
+PASS
+ok  	tellurion/pkg/backtest
+exit 0
+```
