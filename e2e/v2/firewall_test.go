@@ -1,4 +1,4 @@
-package v2
+﻿package v2
 
 // E-V44-1 · 风控防火墙腿（I-V44.P4）：**四闸门可失败用例**。
 //
@@ -33,20 +33,29 @@ func firewallBounds() risk.Bounds {
 	}
 }
 
-// newFirewall 装配一个四闸门齐全的防火墙。
+// newFirewall 装配一个六道闸门齐全的防火墙。
 func newFirewall(t *testing.T) *risk.Firewall {
 	t.Helper()
 	fw, err := risk.NewFirewall(risk.FirewallConfig{
-		Bounds:   firewallBounds(),
-		Cooldown: risk.CooldownConfig{Scope: risk.CooldownScopeSymbol, Window: 3},
-		Breaker:  risk.BreakerConfig{MaxDrawdown: 0.1},
+		Bounds:                firewallBounds(),
+		Freshness:             risk.FreshnessConfig{MaxAge: 48 * time.Hour},
+		Cooldown:              risk.CooldownConfig{Scope: risk.CooldownScopeSymbol, Window: 3},
+		Breaker:               risk.BreakerConfig{MaxDrawdown: 0.1},
+		TurnoverDailyFraction: 1,
 	})
 	require.NoError(t, err)
+	require.NoError(t, fw.Chain().Budget().Reset(firewallDecisionTime(), 1_000_000))
 	return fw
+}
+
+// firewallDecisionTime 是各子用例共用的显式决策时刻（不读墙钟）。
+func firewallDecisionTime() time.Time {
+	return time.Date(2026, 9, 1, 9, 30, 0, 0, time.UTC)
 }
 
 // firewallReq 是「正常可放行」的一次开仓意图（各子用例只改动需要失败的那一项）。
 func firewallReq() risk.FirewallRequest {
+	decisionAt := firewallDecisionTime()
 	return risk.FirewallRequest{
 		Symbol:       "600000.SH",
 		Strategy:     "momentum",
@@ -55,6 +64,11 @@ func firewallReq() risk.FirewallRequest {
 		Price:        10,
 		Equity:       1_000_000,
 		ADT:          1_000_000,
+		Freshness: risk.FreshnessObservation{
+			PredictionAsOf: decisionAt.Add(-30 * time.Minute),
+			MarketDataAsOf: decisionAt.Add(-5 * time.Minute),
+			DecisionTime:   decisionAt,
+		},
 	}
 }
 
@@ -98,9 +112,11 @@ func TestFirewallChain(t *testing.T) {
 		b := firewallBounds()
 		b.BoundsVersion = ""
 		_, err := risk.NewFirewall(risk.FirewallConfig{
-			Bounds:   b,
-			Cooldown: risk.CooldownConfig{Scope: risk.CooldownScopeSymbol, Window: 3},
-			Breaker:  risk.BreakerConfig{MaxDrawdown: 0.1},
+			Bounds:                b,
+			Freshness:             risk.FreshnessConfig{MaxAge: 48 * time.Hour},
+			Cooldown:              risk.CooldownConfig{Scope: risk.CooldownScopeSymbol, Window: 3},
+			Breaker:               risk.BreakerConfig{MaxDrawdown: 0.1},
+			TurnoverDailyFraction: 1,
 		})
 		require.Error(t, err, "没有版本号的边界不允许装配（改边界必须换版本）")
 	})
@@ -198,18 +214,22 @@ func TestFirewallChain(t *testing.T) {
 
 	t.Run("闸门四 · 熔断：阈值全 0 的熔断器不允许装配", func(t *testing.T) {
 		_, err := risk.NewFirewall(risk.FirewallConfig{
-			Bounds:   firewallBounds(),
-			Cooldown: risk.CooldownConfig{Scope: risk.CooldownScopeSymbol, Window: 3},
-			Breaker:  risk.BreakerConfig{},
+			Bounds:                firewallBounds(),
+			Freshness:             risk.FreshnessConfig{MaxAge: 48 * time.Hour},
+			Cooldown:              risk.CooldownConfig{Scope: risk.CooldownScopeSymbol, Window: 3},
+			Breaker:               risk.BreakerConfig{},
+			TurnoverDailyFraction: 1,
 		})
 		require.Error(t, err, "一个什么都拦不住的熔断器不该被装配进来充数")
 	})
 
 	t.Run("闸门三 · 冷静期：窗口 0 不允许装配", func(t *testing.T) {
 		_, err := risk.NewFirewall(risk.FirewallConfig{
-			Bounds:   firewallBounds(),
-			Cooldown: risk.CooldownConfig{Scope: risk.CooldownScopeSymbol, Window: 0},
-			Breaker:  risk.BreakerConfig{MaxDrawdown: 0.1},
+			Bounds:                firewallBounds(),
+			Freshness:             risk.FreshnessConfig{MaxAge: 48 * time.Hour},
+			Cooldown:              risk.CooldownConfig{Scope: risk.CooldownScopeSymbol, Window: 0},
+			Breaker:               risk.BreakerConfig{MaxDrawdown: 0.1},
+			TurnoverDailyFraction: 1,
 		})
 		require.Error(t, err)
 	})

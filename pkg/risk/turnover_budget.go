@@ -9,8 +9,9 @@ package risk
 // 三条纪律：
 //   - **按日记账，不按墙钟**：`Reset(day, equity)` 显式开启新交易日并给出当日权益，
 //     不用 `time.Now`（同一份输入两次跑必须逐位一致，ADR-044 D3）；
-//   - **与裁剪器同一入口**：`ClipToBudget` 先走 `Clip`（边界/流动性），再按剩余预算
-//     降级；调用方不需要自己把两套约束拼起来，也就不会拼错；
+//   - **与裁剪器同一入口**：`ClipToBudget` 走 `OrderChain.EvaluateClip`（换手 →
+//     边界 → 流动性，顺序来自 `GateOrderSteps()`），调用方不需要自己把两套约束
+//     拼起来，也就不会拼错；
 //   - **预算不足不是「悄悄缩小」**：降级必须出现在 `ClipResult.Reasons` 里；连 1 股
 //     都放不下时返回错误（`ErrTurnoverBudgetExceeded`），绝不静默丢单。
 //
@@ -19,7 +20,6 @@ package risk
 
 import (
 	"fmt"
-	"math"
 	"time"
 )
 
@@ -98,39 +98,27 @@ func (b *TurnoverBudget) Consume(notional float64) error {
 	return nil
 }
 
-// ClipToBudget 先按参数边界/流动性裁剪，再按剩余换手预算降级，成功即记账。
+// ClipToBudget 走**裁剪类同一条链**（换手 → 边界 → 流动性），成功即记账。
 //
-// 降级是**可见的**：被预算削掉的量会在 `Reasons` 里留 `turnover_budget→<剩余金额>`，
-// 调用方与报告都能看到「这笔单是因为预算不够才变小」，而不是以为策略自己降了仓。
-// 预算连 1 股都放不下 ⇒ `ErrTurnoverBudgetExceeded`（拒绝，不返回 0 股）。
+// 顺序由 `GateOrderSteps()` 决定，本函数不再自己拼「先 Clip 再降级」：那正是
+// 第二套顺序源（2026-12-01 裁决，ADR-046 补篇）。换手先于边界是**行为变化**：
+// 同一笔请求同时超预算又超权重时，`Reasons` 首条现在是 `turnover_budget→…`。
+//
+// 降级是**可见的**：被预算削掉的量会在 `Reasons` 里留痕。预算连 1 股都放不下 ⇒
+// `ErrTurnoverBudgetExceeded`（拒绝，不返回 0 股）。
 func ClipToBudget(req ClipRequest, bounds Bounds, budget *TurnoverBudget) (ClipResult, error) {
 	if budget == nil {
 		return ClipResult{}, fmt.Errorf("risk: 缺换手预算 —— 未装配不等于无约束")
 	}
-	clipped, err := Clip(req, bounds)
-	if err != nil {
-		return ClipResult{}, err
-	}
 	if !budget.initialized {
 		return ClipResult{}, fmt.Errorf("risk: 换手预算未初始化（缺当日权益）—— 无预算不等于无约束")
 	}
-
-	notional := clipped.Quantity * req.Price
-	remaining := budget.Remaining()
-	if notional > remaining {
-		allowed := math.Floor(remaining / req.Price)
-		if allowed < 1 {
-			return ClipResult{}, fmt.Errorf("%w（剩余 %.2f 元 < 价格 %.2f 元/股）",
-				ErrTurnoverBudgetExceeded, remaining, req.Price)
-		}
-		clipped.Quantity = allowed
-		clipped.Weight = allowed * req.Price / req.Equity
-		clipped.Clipped = true
-		clipped.Reasons = append(clipped.Reasons, fmt.Sprintf("turnover_budget→%.2f", remaining))
-		notional = allowed * req.Price
+	chain := &OrderChain{
+		bounds: bounds,
+		budget: budget,
+		configured: map[Gate]bool{
+			GateTurnover: true, GateBounds: true, GateLiquidity: true,
+		},
 	}
-	if err := budget.Consume(notional); err != nil {
-		return ClipResult{}, err
-	}
-	return clipped, nil
+	return chain.EvaluateClip(req, budget)
 }

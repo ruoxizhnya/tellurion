@@ -57,6 +57,14 @@ type ExecutionHandler struct {
 	// （503），不做「没闸门就直接发」的静默旁路。
 	riskGate risk.RiskEngine
 
+	// orderChain 是 V-42.P4 的闸门链（顺序单点在 pkg/risk）。
+	//
+	// 手工单按 `risk.SourceManualOrder` 声明适用集：今天六道门都没有输入腿，
+	// 全部落第三态（not_evaluated）并逐条写原因 —— 未评估**不得**显示成通过，
+	// 也不因缺输入把整单拒掉（2026-12-01 裁决）。补触发源的 P0 前置单：
+	// CORE-V2-W5-V42-MANUAL-ORDER-SOURCES。
+	orderChain *risk.OrderChain
+
 	mu     sync.RWMutex
 	orders map[string]*trading.OrderResult
 	// orderQueue 维护 orders 的插入顺序（REV-23(2)）：封顶驱逐时按它
@@ -93,6 +101,72 @@ func WithExecutionRiskGate(gate risk.RiskEngine) ExecutionHandlerOption {
 	return func(h *ExecutionHandler) { h.riskGate = gate }
 }
 
+// WithExecutionOrderChain 注入 V-42.P4 闸门链（顺序单点在 `pkg/risk`）。
+//
+// 与 `WithExecutionRiskGate` 是两个层次：`CheckOrder` 裁**订单**（数量/停牌/单票
+// 权重），闸门链裁**参数包意图的整链顺序**（新鲜度/熔断/冷静期/换手/边界/流动性）。
+// 二者不得互相替代（ADR-046 §5.4）。
+//
+// nil = 未接线：行为与接线前一致，但启动日志必须点名（不静默）。
+func WithExecutionOrderChain(chain *risk.OrderChain) ExecutionHandlerOption {
+	return func(h *ExecutionHandler) { h.orderChain = chain }
+}
+
+// riskChainReport 是闸门链在本次订单上的结论：逐门给出状态（含未评估的第三态）。
+//
+// 为什么响应里要有它：未评估的闸门**不得**因为「客户端看不见」就被读成通过。
+type riskChainReport struct {
+	Preset           risk.OrderSource       `json:"preset"`
+	GateOrderVersion string                 `json:"gate_order_version"`
+	GateOrderHash    string                 `json:"gate_order_hash"`
+	Evaluated        int                    `json:"evaluated"`
+	NotEvaluated     int                    `json:"not_evaluated"`
+	Gates            []risk.GateAssessment  `json:"gates"`
+}
+
+// createOrderResponse 保持与 `trading.OrderResult` 的既有字段一致（嵌入展平），
+// 只多一个 `risk_chain`：老客户端解到同名 struct 时忽略未知字段，不破坏兼容。
+type createOrderResponse struct {
+	*trading.OrderResult
+	RiskChain *riskChainReport `json:"risk_chain,omitempty"`
+}
+
+// evaluateOrderChain 用**当前来源的适用集**跑一次闸门链。
+//
+// 返回 (report, reason, err)：reason 非空 = 业务拒绝；err 非 nil = 装配错误（503）。
+func (h *ExecutionHandler) evaluateOrderChain(req createOrderRequest) (*riskChainReport, string, error) {
+	if h.orderChain == nil {
+		return nil, "", nil
+	}
+	// 手工单只提供它能证明的事实（标的、价格）。权重/ADT/权益刻意留零：它们不被
+	// 任何「适用」闸门消费；一旦有人把某道门改成适用而链上没有配置，
+	// `OrderChain.Evaluate` 会以装配错误拒绝（503），而不是拿零去算。
+	decision, err := h.orderChain.Evaluate(risk.OrderChainRequest{
+		Source: risk.SourceManualOrder,
+		Symbol: req.Symbol,
+		Price:  req.Price,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	report := &riskChainReport{
+		Preset:           decision.Preset,
+		GateOrderVersion: decision.GateOrderVersion,
+		GateOrderHash:    decision.GateOrderHash,
+		Gates:            decision.Gates,
+	}
+	for _, gate := range decision.Gates {
+		if gate.Status == risk.GateStatusNotEvaluated {
+			report.NotEvaluated++
+		} else {
+			report.Evaluated++
+		}
+	}
+	if !decision.Allowed {
+		return report, decision.Reason, nil
+	}
+	return report, "", nil
+}
 // NewExecutionHandler constructs an ExecutionHandler. The trader is
 // the process's execution channel (生产 = broker HTTP); the same
 // instance should also be passed to the backtest engine via
@@ -246,6 +320,30 @@ func (h *ExecutionHandler) createOrder(c *gin.Context) {
 		return
 	}
 
+	// V-42.P4：整链裁决（手工单按自己的适用集：未评估的门如实报告，不冒充通过）。
+	// 位置在 CheckOrder 之后：订单级硬规则（数量/停牌/单票权重）最便宜，先拒掉
+	// 明确的坏单；整链结论随响应返回，供审计与前端展示「哪几道评估了」。
+	chainReport, chainReason, chainErr := h.evaluateOrderChain(req)
+	if chainErr != nil {
+		h.logger.Error().Err(chainErr).Str("symbol", req.Symbol).
+			Msg("order gate chain failed to evaluate — order NOT submitted")
+		httpserver.FailCause(c, http.StatusServiceUnavailable, "order gate chain unavailable", chainErr)
+		return
+	}
+	if chainReason != "" {
+		rejection := risk.NewRejectionError(chainReason)
+		h.logger.Warn().Str("symbol", req.Symbol).Str("gate", chainReason).
+			Msg("order rejected by gate chain — NOT submitted to broker")
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error":      rejection.Reason,
+			"status":     "rejected",
+			"code":       risk.ErrCodeRiskRejected,
+			"rule":       rejection.Rule,
+			"risk_chain": chainReport,
+		})
+		return
+	}
+
 	result, err := h.trader.SubmitOrder(ctx, req.Symbol, req.Direction, req.OrderType, req.Quantity, req.Price)
 	if err != nil {
 		// 错误分类（AUD-58 口径的延伸）：broker 不可达 / 超时 / 5xx 是
@@ -285,7 +383,7 @@ func (h *ExecutionHandler) createOrder(c *gin.Context) {
 	h.orders[result.OrderID] = result
 	h.mu.Unlock()
 
-	c.JSON(http.StatusCreated, result)
+	c.JSON(http.StatusCreated, createOrderResponse{OrderResult: result, RiskChain: chainReport})
 }
 
 func (h *ExecutionHandler) listOrders(c *gin.Context) {

@@ -45,7 +45,45 @@ func TestClipProvenance(t *testing.T) {
 		assert.Equal(t, testRulesVersionHash, got.RulesVersionHash)
 		assert.NoError(t, got.Validate())
 		assert.False(t, got.Empty())
-		assert.Equal(t, "clip:"+bounds.BoundsVersion+"@"+bounds.VersionHash()+"#"+testRulesVersionHash, got.Fingerprint())
+		assert.Equal(t, risk.GateOrderVersion, got.GateOrderVersion, "顺序版本来自 risk 包的唯一来源")
+		assert.Equal(t, risk.GateOrderHash(), got.GateOrderHash)
+		assert.Equal(t, "clip:"+bounds.BoundsVersion+"@"+bounds.VersionHash()+"#"+testRulesVersionHash+
+			"|gate:"+risk.GateOrderVersion+"@"+risk.GateOrderHash(), got.Fingerprint())
+	})
+
+	t.Run("闸门顺序版本与当前不一致 ⇒ 拒绝重算（不可比）", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := NewClipProvenance(clipTestBounds(), testRulesVersionHash)
+		require.NoError(t, err)
+		require.NoError(t, got.RequireComparable())
+
+		old := got
+		old.GateOrderVersion = "gate-order-v0"
+		err = old.RequireComparable()
+		require.Error(t, err)
+		assert.ErrorIs(t, err, risk.ErrGateOrderIncomparable,
+			"旧版顺序一律拒绝重算，不许静默按新顺序出数")
+
+		mutated := got
+		mutated.GateOrderHash = "0000000000000000000000000000000000000000000000000000000000000000"
+		assert.ErrorIs(t, mutated.RequireComparable(), risk.ErrGateOrderIncomparable,
+			"版本没换但顺序被改过，同样不可比")
+	})
+
+	t.Run("缺少顺序身份 ⇒ Validate 拒绝（顺序是契约的一部分）", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := NewClipProvenance(clipTestBounds(), testRulesVersionHash)
+		require.NoError(t, err)
+
+		missingVersion := got
+		missingVersion.GateOrderVersion = ""
+		assert.Error(t, missingVersion.Validate())
+
+		missingHash := got
+		missingHash.GateOrderHash = ""
+		assert.Error(t, missingHash.Validate())
 	})
 
 	t.Run("缺版本 ⇒ 构造即失败（不留「没有版本号的 provenance」）", func(t *testing.T) {

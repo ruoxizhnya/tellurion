@@ -1,0 +1,468 @@
+﻿package risk
+
+// V-42.P4 / I-V42.P4：闸门链的**唯一执行入口**。
+//
+// 执行顺序不在这里写死，而是逐道走 `GateOrderSteps()`（唯一顺序来源）；本文件只
+// 负责「每一道门怎么判」。`Firewall.Admit` 与 `ClipToBudget` 都委派到这里，
+// 它们不再各自排一遍顺序（2026-12-01 裁决：单点归属）。
+//
+// 三个入口，一条顺序源：
+//   - `Evaluate`      整链（否决类 + 裁剪类），策略 run 的订单路径；
+//   - `EvaluateClip`  只走裁剪类，给已经过完否决类的调用方（如换手预算单点）；
+//   - 都不接受「自己再排一次」——它们都在 `GateOrderSteps()` 上过滤，不是另立顺序。
+//
+// 失败语义：
+//   - **业务拒绝**走 `OrderChainDecision`（Allowed=false + Gate + Reason），不是 error；
+//   - **装配/内部错误**才返回 error（声明适用却没配置、来源未知、状态机坏了）；
+//   - 否决类命中 ⇒ `Decision.Clip` 保持零值（不产出权重）；
+//   - 裁剪类只收紧：每一步只会把权重/手数往下调（`TestPostprocessOrder` 逐门对拍）。
+
+import (
+	"errors"
+	"fmt"
+)
+
+// OrderChainConfig 是闸门链的装配输入。
+//
+// 某一道门的配置「零值」= 未配置；`NewOrderChain` 不因未配置而报错（手工单今天
+// 没有一条输入腿，它确实不需要任何一个配置），但 `Evaluate` 会拒绝执行「声明适用
+// 却没配置」的组合 —— 缺省不等于跳过。
+type OrderChainConfig struct {
+	Bounds                Bounds
+	Freshness             FreshnessConfig
+	Cooldown              CooldownConfig
+	Breaker               BreakerConfig
+	TurnoverDailyFraction float64
+}
+
+// OrderChain 是闸门链的执行器（状态机：冷静期 / 熔断 / 换手预算）。
+type OrderChain struct {
+	bounds    Bounds
+	freshness FreshnessConfig
+	cooldown  *CooldownState
+	breaker   *BreakerState
+	budget    *TurnoverBudget
+
+	configured map[Gate]bool
+}
+
+// NewOrderChain 装配闸门链：配了的门做配置校验，配错即失败。
+func NewOrderChain(cfg OrderChainConfig) (*OrderChain, error) {
+	chain := &OrderChain{configured: map[Gate]bool{}}
+
+	if cfg.Bounds.BoundsVersion != "" {
+		if err := cfg.Bounds.Validate(); err != nil {
+			return nil, err
+		}
+		chain.bounds = cfg.Bounds
+		chain.configured[GateBounds] = true
+	}
+	if cfg.Freshness.MaxAge != 0 {
+		if err := cfg.Freshness.Validate(); err != nil {
+			return nil, err
+		}
+		chain.freshness = cfg.Freshness
+		chain.configured[GateFreshness] = true
+	}
+	if cfg.Cooldown.Scope != "" || cfg.Cooldown.Window != 0 {
+		cooldown, err := NewCooldownState(cfg.Cooldown)
+		if err != nil {
+			return nil, err
+		}
+		chain.cooldown = cooldown
+		chain.configured[GateCooldown] = true
+	}
+	if cfg.Breaker.MaxDrawdown != 0 || cfg.Breaker.DailyLossLimit != 0 {
+		breaker, err := NewBreakerState(cfg.Breaker)
+		if err != nil {
+			return nil, err
+		}
+		chain.breaker = breaker
+		chain.configured[GateBreaker] = true
+	}
+	if cfg.TurnoverDailyFraction != 0 {
+		budget, err := NewTurnoverBudget(cfg.TurnoverDailyFraction)
+		if err != nil {
+			return nil, err
+		}
+		chain.budget = budget
+		chain.configured[GateTurnover] = true
+	}
+	if cfg.Bounds.BoundsVersion == "" {
+		// 未配置边界时，流动性闸没有参与率上限可用：把它标成未配置，让
+		// `Evaluate` 对「声明适用却没配置」的组合报装配错误（而不是悄悄跳过）。
+		chain.configured[GateLiquidity] = false
+	} else {
+		chain.configured[GateLiquidity] = true
+	}
+	return chain, nil
+}
+
+// Bounds 返回生效的硬边界（审计 / 装配日志用）。
+func (c *OrderChain) Bounds() Bounds { return c.bounds }
+
+// Cooldown 暴露冷静期状态机（触发/推进时钟由装配层驱动）。
+func (c *OrderChain) Cooldown() *CooldownState { return c.cooldown }
+
+// Breaker 暴露熔断状态机（权益点由组合状态机喂入）。
+func (c *OrderChain) Breaker() *BreakerState { return c.breaker }
+
+// Budget 暴露换手预算（按日 `Reset` 由装配层驱动）。
+func (c *OrderChain) Budget() *TurnoverBudget { return c.budget }
+
+// GateOrderIdentity 返回本次实现使用的闸门顺序身份（进 provenance / 响应）。
+func (c *OrderChain) GateOrderIdentity() (version, hash string) {
+	return GateOrderVersion, GateOrderHash()
+}
+
+// OrderChainRequest 是一次闸门链裁决的完整输入。
+//
+// 字段口径由调用方负责：`ADT` 是当日可交易量（V-34.P1 的 20 日中位），
+// `Equity` 是账户权益，`Freshness` 是三条时戳（显式，不读墙钟）。
+type OrderChainRequest struct {
+	Source       OrderSource
+	Symbol       string
+	Strategy     string
+	TargetWeight float64
+	Leverage     float64
+	Price        float64
+	Equity       float64
+	ADT          float64
+	Freshness    FreshnessObservation
+}
+
+// OrderChainDecision 是一次裁决结论。
+//
+// `Gates` 逐门给出结论（**含未评估的**）：未评估是第三态，不得渲染成通过。
+type OrderChainDecision struct {
+	Allowed bool
+	Gate    Gate
+	Reason  string
+	Clip    ClipResult
+
+	Preset           OrderSource
+	GateOrderVersion string
+	GateOrderHash    string
+	Gates            []GateAssessment
+}
+
+// Assessment 返回某道门的结论；第二返回值 false 表示本链不认识这道门。
+func (d OrderChainDecision) Assessment(gate Gate) (GateAssessment, bool) {
+	for _, a := range d.Gates {
+		if a.Gate == gate {
+			return a, true
+		}
+	}
+	return GateAssessment{}, false
+}
+
+// Evaluate 执行整条链（否决类在前，裁剪类在后，顺序来自 `GateOrderSteps()`）。
+func (c *OrderChain) Evaluate(req OrderChainRequest) (OrderChainDecision, error) {
+	if c == nil {
+		return OrderChainDecision{}, errors.New("risk: 闸门链未装配 —— 缺闸门不等于放行")
+	}
+	preset, err := PresetFor(req.Source)
+	if err != nil {
+		return OrderChainDecision{}, err
+	}
+	if err := preset.Validate(); err != nil {
+		return OrderChainDecision{}, err
+	}
+	for _, step := range preset.Applicable {
+		if !c.configured[step.Gate] {
+			return OrderChainDecision{}, fmt.Errorf(
+				"risk: 来源 %s 声明 %s 闸门适用，但链上没有它的配置 —— 声明了适用就不许拿「没配置」当跳过",
+				req.Source, step.Gate)
+		}
+	}
+
+	decision := OrderChainDecision{
+		Allowed:          true,
+		Preset:           preset.Source,
+		GateOrderVersion: GateOrderVersion,
+		GateOrderHash:    GateOrderHash(),
+	}
+	state := newClipState(req)
+	clipDone := false
+
+	for _, step := range GateOrderSteps() {
+		if !preset.Applies(step.Gate) {
+			decision.Gates = append(decision.Gates, GateAssessment{
+				Gate:     step.Gate,
+				Class:    step.Class,
+				Position: step.Position,
+				Status:   GateStatusNotEvaluated,
+				Reason:   preset.NotEvaluated[step.Gate],
+			})
+			continue
+		}
+		reject, runErr := c.runGate(step.Gate, req, &state, &clipDone)
+		if runErr != nil {
+			return OrderChainDecision{}, runErr
+		}
+		if reject != "" {
+			decision.Allowed = false
+			decision.Gate = step.Gate
+			decision.Reason = reject
+			// 否决类不产出权重；裁剪类拒绝同样不返回「半个可执行结果」。
+			decision.Clip = ClipResult{}
+			decision.Gates = append(decision.Gates, GateAssessment{
+				Gate: step.Gate, Class: step.Class, Position: step.Position,
+				Status: GateStatusReject, Reason: reject,
+			})
+			return decision, nil
+		}
+		decision.Gates = append(decision.Gates, GateAssessment{
+			Gate: step.Gate, Class: step.Class, Position: step.Position,
+			Status: GateStatusPass,
+		})
+	}
+
+	if clipDone {
+		if err := state.commitTurnover(c.budget); err != nil {
+			return OrderChainDecision{}, err
+		}
+		decision.Clip = state.result(c.bounds)
+	}
+	return decision, nil
+}
+
+// EvaluateClip 只走裁剪类（换手 → 边界 → 流动性），供已经过完否决类的调用方使用。
+//
+// 它不是为了绕开否决类：调用方要么刚走完 `Evaluate`，要么根本不在订单路径上
+// （`ClipToBudget` 的换手单点）。顺序仍来自同一条 `GateOrderSteps()`。
+func (c *OrderChain) EvaluateClip(req ClipRequest, budget *TurnoverBudget) (ClipResult, error) {
+	if c == nil {
+		return ClipResult{}, errors.New("risk: 闸门链未装配 —— 缺闸门不等于放行")
+	}
+	if err := c.bounds.Validate(); err != nil {
+		return ClipResult{}, failClip(GateBounds, "%s", err)
+	}
+	if budget == nil {
+		return ClipResult{}, errors.New("risk: 缺换手预算 —— 未装配不等于无约束")
+	}
+	state := newClipState(OrderChainRequest{
+		Symbol: req.Symbol, TargetWeight: req.TargetWeight, Leverage: req.Leverage,
+		Price: req.Price, Equity: req.Equity, ADT: req.ADT,
+	})
+	state.budget = budget
+	for _, step := range GateStepsInClass(GateClassClip) {
+		if err := runClipGate(&state, step.Gate, c.bounds); err != nil {
+			return ClipResult{}, err
+		}
+	}
+	if err := state.commitTurnover(budget); err != nil {
+		return ClipResult{}, err
+	}
+	return state.result(c.bounds), nil
+}
+
+// runGate 执行一道门；返回非空 reject 表示业务拒绝，error 表示装配/内部错误。
+func (c *OrderChain) runGate(gate Gate, req OrderChainRequest, state *clipState, clipDone *bool) (string, error) {
+	switch gate {
+	case GateFreshness:
+		if err := c.freshness.Check(req.Freshness); err != nil {
+			return err.Error(), nil
+		}
+	case GateBreaker:
+		if err := c.breaker.CheckOpen(); err != nil {
+			return err.Error(), nil
+		}
+	case GateCooldown:
+		key, err := c.cooldown.Key(req.Symbol, req.Strategy)
+		if err != nil {
+			return err.Error(), nil
+		}
+		if err := c.cooldown.CheckOpen(key); err != nil {
+			return err.Error(), nil
+		}
+	case GateTurnover:
+		if !c.budgetInitialized() {
+			return "risk: 换手预算未初始化（缺当日权益）—— 无预算不等于无约束（V-35.P3）", nil
+		}
+		state.budget = c.budget
+		if err := state.applyTurnover(); err != nil {
+			return clipFailureReason(err)
+		}
+		return "", nil
+	case GateBounds:
+		reason, err := state.applyBounds(c.bounds)
+		if err != nil {
+			return clipFailureReason(err)
+		}
+		if reason == "" {
+			*clipDone = true
+		}
+		return reason, nil
+	case GateLiquidity:
+		reason, err := state.applyLiquidity(c.bounds)
+		if err != nil {
+			return clipFailureReason(err)
+		}
+		if reason == "" {
+			*clipDone = true
+		}
+		return reason, nil
+	default:
+		return "", fmt.Errorf("risk: 未知闸门 %q —— 认不出的门不得跳过得过", gate)
+	}
+	return "", nil
+}
+
+// budgetInitialized 报告换手预算是否已按日开账。
+func (c *OrderChain) budgetInitialized() bool {
+	return c.budget != nil && c.budget.initialized
+}
+
+// clipFailureReason 把裁剪门的失败折成「业务拒绝原因」；装配/内部错误原样上抛。
+func clipFailureReason(err error) (string, error) {
+	var failure *ClipFailure
+	if errors.As(err, &failure) {
+		return failure.Error(), nil
+	}
+	return "", err
+}
+
+// ── 裁剪状态：一道门外一个 ──────────────────────────────────────────
+//
+// 裁剪类三步共用这一个状态：换手先把权重压到预算内，边界再压到参数上限内，
+// 流动性最后按 ADT×参与率折成手数。每一步只减不增，`result` 是唯一的出口。
+
+type clipState struct {
+	// req 是**入参快照**：equity/price/ADT 只作「权重↔股数」换算口径，不累计、
+	// 不派生（ADR-048 D1/D2：risk 侧不持有第二份净值）。这里刻意不在状态里再存
+	// 一份 equity —— 多存一份就是多一个可能漂移的权益站点。
+	req      OrderChainRequest
+	weight   float64
+	quantity float64
+	clipped  bool
+	reasons  []string
+
+	budget         *TurnoverBudget
+	turnoverActive bool
+}
+
+func newClipState(req OrderChainRequest) clipState {
+	return clipState{req: req, weight: req.TargetWeight}
+}
+
+// applyTurnover 把权重压到「剩余预算能买到的量」以内（只能收紧）。
+//
+// 预算用尽返回 `*ClipFailure`（带 `ErrTurnoverBudgetExceeded` 哨兵，`errors.Is` 可判）；
+// 配置/记账坏掉返回普通 error（装配问题，不是业务拒绝）。
+func (s *clipState) applyTurnover() error {
+	if s.budget == nil {
+		return errors.New("risk: 换手预算未装配 —— 缺闸门不等于放行")
+	}
+	if !s.budget.initialized {
+		return errors.New("risk: 换手预算未初始化（缺当日权益）—— 无预算不等于无约束")
+	}
+	if !positive(s.req.Price) || !finite(s.req.Price) {
+		return failClip(GateTurnover, "risk: %s 的价格 %v 非法 —— 换手预算折不成手数", s.req.Symbol, s.req.Price)
+	}
+	if !positive(s.req.Equity) || !finite(s.req.Equity) {
+		return failClip(GateTurnover, "risk: 权益 %v 非正 —— 换手预算折不成权重", s.req.Equity)
+	}
+	remaining := s.budget.Remaining()
+	allowed := remaining / s.req.Price
+	if s.weight*s.req.Equity/s.req.Price > allowed {
+		shares := floorToShare(allowed)
+		if shares < 1 {
+			return failClip(GateTurnover, "%w（剩余 %.2f 元 < 价格 %.2f 元/股）",
+				ErrTurnoverBudgetExceeded, remaining, s.req.Price)
+		}
+		s.weight = shares * s.req.Price / s.req.Equity
+		s.clipped = true
+		s.reasons = append(s.reasons, fmt.Sprintf("turnover_budget→%.2f", remaining))
+	}
+	s.turnoverActive = true
+	return nil
+}
+
+// applyBounds 执行硬边界的可裁剪部分（权重上限），杠杆越界是**拒绝**（不可裁剪）。
+func (s *clipState) applyBounds(bounds Bounds) (string, error) {
+	if err := bounds.Validate(); err != nil {
+		return "", failClip(GateBounds, "%s", err)
+	}
+	if s.req.Symbol == "" {
+		return "", failClip(GateBounds, "risk: 裁剪请求缺少标的")
+	}
+	if !finite(s.weight) || s.weight < 0 {
+		return "", failClip(GateBounds, "risk: %s 的目标权重 %v 非法（必须有限且 >=0）", s.req.Symbol, s.weight)
+	}
+	if !positive(s.req.Price) || !finite(s.req.Price) {
+		return "", failClip(GateBounds, "risk: %s 的价格 %v 非法 —— 没有价格就无法把权重折成股数", s.req.Symbol, s.req.Price)
+	}
+	if !positive(s.req.Equity) || !finite(s.req.Equity) {
+		return "", failClip(GateBounds, "risk: 权益 %v 非正 —— 无法把权重折成股数（不能当作「权重为 0」放行）", s.req.Equity)
+	}
+	if s.weight > bounds.MaxPositionWeight {
+		s.weight = bounds.MaxPositionWeight
+		s.clipped = true
+		s.reasons = append(s.reasons, fmt.Sprintf("position_weight→%v", bounds.MaxPositionWeight))
+	}
+	if s.req.Leverage > bounds.MaxLeverage {
+		return "", failClip(GateBounds,
+			"risk: %s 请求杠杆 %v 超过硬边界 %v —— 杠杆不可裁剪（裁剪会让杠杆策略以非杠杆形态出数），拒绝执行",
+			s.req.Symbol, s.req.Leverage, bounds.MaxLeverage)
+	}
+	return "", nil
+}
+
+// applyLiquidity 执行流动性约束（ADT 未知即拒；参与率超限即裁；不足 1 股即拒）。
+func (s *clipState) applyLiquidity(bounds Bounds) (string, error) {
+	if !positive(s.req.ADT) || !finite(s.req.ADT) {
+		return "", failClip(GateLiquidity,
+			"risk: %s 的 ADT 未知（%v）—— 未知流动性不得视为无约束，拒绝执行（V-34）", s.req.Symbol, s.req.ADT)
+	}
+	quantity := s.weight * s.req.Equity / s.req.Price
+	capQty := floorToShare(s.req.ADT * bounds.ParticipationCap)
+	if quantity > capQty {
+		quantity = capQty
+		s.clipped = true
+		s.reasons = append(s.reasons, fmt.Sprintf("participation→%v", bounds.ParticipationCap))
+	}
+	if quantity < 1 {
+		return "", failClip(GateLiquidity,
+			"risk: %s 裁剪后不足 1 股（ADT %v × 参与率 %v = %v）—— 不可行，拒绝下单",
+			s.req.Symbol, s.req.ADT, bounds.ParticipationCap, capQty)
+	}
+	s.quantity = quantity
+	s.weight = quantity * s.req.Price / s.req.Equity
+	if s.weight > bounds.MaxPositionWeight {
+		// 只可能因浮点取整发生；显式夹紧并记为裁剪，避免「裁剪后仍越界」。
+		s.weight = bounds.MaxPositionWeight
+		s.clipped = true
+		s.reasons = append(s.reasons, "position_weight_rounding")
+	}
+	return "", nil
+}
+
+// commitTurnover 按最终名义金额记账（未参与换手闸时是 no-op）。
+func (s *clipState) commitTurnover(budget *TurnoverBudget) error {
+	if !s.turnoverActive || budget == nil {
+		return nil
+	}
+	if s.quantity <= 0 {
+		// 裁剪类没有跑完（例如只跑了换手单点却没走流动性）⇒ 不可记账。
+		return errors.New("risk: 换手记账缺少最终手数 —— 裁剪链没有给出可执行量")
+	}
+	notional := s.quantity * s.req.Price
+	if notional > budget.Remaining() {
+		return fmt.Errorf("%w（剩余 %.2f，本次 %.2f）", ErrTurnoverBudgetExceeded, budget.Remaining(), notional)
+	}
+	return budget.Consume(notional)
+}
+
+// result 产出裁剪结论（带边界身份）。
+func (s *clipState) result(bounds Bounds) ClipResult {
+	return ClipResult{
+		Symbol:        s.req.Symbol,
+		Weight:        s.weight,
+		Quantity:      s.quantity,
+		Clipped:       s.clipped,
+		Reasons:       append([]string(nil), s.reasons...),
+		BoundsVersion: bounds.BoundsVersion,
+		BoundsHash:    bounds.VersionHash(),
+	}
+}

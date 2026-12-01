@@ -841,9 +841,19 @@ type ClipProvenance struct {
 	// 它回答「这份风控口径是哪一版」；内容摘要（BoundsHash）回答「数值有没有被改过」。
 	// 只有 core 自报的两个字段时，provenance 证明不了自己出自哪一版口径 —— 所以缺它即拒。
 	RulesVersionHash string `json:"rules_version_hash"`
+	// GateOrderVersion / GateOrderHash 是**闸门顺序**的身份（V-42.P4）。
+	//
+	// 顺序是契约：同一份边界、同一笔请求，顺序不同会得到不同的可执行量。只记边界
+	// 不记顺序时，两份数字看起来「同一版口径」，实际上被两类不同的链裁过 ——
+	// `RequireComparable` 会在重算前拒掉版本不一致的记录，而不是静默按新顺序出数。
+	GateOrderVersion string `json:"gate_order_version"`
+	GateOrderHash    string `json:"gate_order_hash"`
 }
 
 // NewClipProvenance 从边界 + 快照里的规则版本构造 provenance；任一身份缺失即错误。
+//
+// 闸门顺序身份由 `risk` 包派生（唯一来源），不接受手工拼装 —— 拼得出「版本对、
+// hash 错」的 provenance 等于没有 provenance。
 func NewClipProvenance(bounds risk.Bounds, rulesVersionHash string) (ClipProvenance, error) {
 	if err := bounds.Validate(); err != nil {
 		return ClipProvenance{}, err
@@ -855,15 +865,18 @@ func NewClipProvenance(bounds risk.Bounds, rulesVersionHash string) (ClipProvena
 		BoundsVersion:    bounds.BoundsVersion,
 		BoundsHash:       bounds.VersionHash(),
 		RulesVersionHash: rulesVersionHash,
+		GateOrderVersion: risk.GateOrderVersion,
+		GateOrderHash:    risk.GateOrderHash(),
 	}, nil
 }
 
 // Empty 报告本 run 是否没有做参数包裁剪（零值 = 未接线）。
 func (p ClipProvenance) Empty() bool {
-	return p.BoundsVersion == "" && p.BoundsHash == "" && p.RulesVersionHash == ""
+	return p.BoundsVersion == "" && p.BoundsHash == "" && p.RulesVersionHash == "" &&
+		p.GateOrderVersion == "" && p.GateOrderHash == ""
 }
 
-// Validate 校验身份完整：三个字段都必须有，两个 hash 必须是 64 位 hex。
+// Validate 校验身份完整：字段都必须有，两个 hash 必须是 64 位 hex。
 func (p ClipProvenance) Validate() error {
 	if p.BoundsVersion == "" {
 		return errors.New("backtest: 裁剪 provenance 缺少 bounds_version —— 没有版本号的边界无法审计（V-33.P4）")
@@ -874,7 +887,30 @@ func (p ClipProvenance) Validate() error {
 	if _, err := hex.DecodeString(p.BoundsHash); err != nil {
 		return fmt.Errorf("backtest: 裁剪 provenance 的 bounds_hash 不是合法 hex：%w", err)
 	}
+	if p.GateOrderVersion == "" {
+		return errors.New("backtest: 裁剪 provenance 缺少 gate_order_version —— 顺序是契约的一部分（V-42.P4）")
+	}
+	if len(p.GateOrderHash) != 64 {
+		return fmt.Errorf("backtest: 裁剪 provenance 的 gate_order_hash 必须是 64 位 sha256 hex，得到 %q", p.GateOrderHash)
+	}
+	if _, err := hex.DecodeString(p.GateOrderHash); err != nil {
+		return fmt.Errorf("backtest: 裁剪 provenance 的 gate_order_hash 不是合法 hex：%w", err)
+	}
 	return validateClipRulesVersionHash(p.RulesVersionHash)
+}
+
+// RequireComparable 判定本条 provenance 能否作为「按当前实现重算」的基准。
+//
+// 顺序版本不一致 ⇒ `risk.ErrGateOrderIncomparable`：**拒绝重算**，不是「按新顺序
+// 再跑一遍」。两份顺序不同的数字不可直接比较，静默重跑会把不可比洗成可比。
+func (p ClipProvenance) RequireComparable() error {
+	if p.Empty() {
+		return errors.New("backtest: 空 provenance 没有顺序身份，不能作为重算基准")
+	}
+	if err := risk.RequireGateOrder(p.GateOrderVersion, p.GateOrderHash); err != nil {
+		return err
+	}
+	return nil
 }
 
 // VerifyAgainst 用边界重新派生内容摘要并比对：provenance 与边界必须是同一份口径。
@@ -916,7 +952,8 @@ func (p ClipProvenance) Fingerprint() string {
 	if p.Empty() {
 		return ""
 	}
-	return "clip:" + p.BoundsVersion + "@" + p.BoundsHash + "#" + p.RulesVersionHash
+	return "clip:" + p.BoundsVersion + "@" + p.BoundsHash + "#" + p.RulesVersionHash +
+		"|gate:" + p.GateOrderVersion + "@" + p.GateOrderHash
 }
 
 // ── V-06.P4（E-V06-1）：随机过程估计器进 provenance ──────────────────

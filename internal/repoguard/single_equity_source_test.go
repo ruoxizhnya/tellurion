@@ -95,6 +95,7 @@ var singleEquityWhitelist = map[string]string{
 	"pkg/risk/checkorder.go|decl AccountView.Equity":         "AccountView 是权重裁决用的一次只读账户快照（PortfolioReader 注入，装配层填现金+持仓市值）；权益只作单票权重分母，`view.Equity <= 0` 时直接拒绝评估（checkorder.go:226），本包不补算",
 	"pkg/risk/clipper.go|decl ClipRequest.Equity":            "ClipRequest 是裁剪器入参，equity 只用于「权重↔股数」换算；非正/非有限即拒（clipper.go:148），不派生",
 	"pkg/risk/firewall.go|decl FirewallRequest.Equity":       "FirewallRequest 是防火墙入参快照，Equity 原样转发给 ClipRequest（firewall.go:111），本包不产生权益（订正单据「firewall.go 无权益概念」一句）",
+	"pkg/risk/order_chain.go|decl OrderChainRequest.Equity":  "OrderChainRequest 是闸门链的入参快照（V-42.P4）：Equity 只作「权重↔股数」的分母，裁剪状态 clipState 不再另存一份（order_chain.go:331 只持有 req）；非正/非有限时换手与边界闸直接拒绝（order_chain.go:376/411），不累计、不派生、不持有曲线",
 	"pkg/risk/turnover_budget.go|decl TurnoverBudget.equity": "当日权益是 `Reset(day, equity)` 显式传入的账户事实（非正即拒，算不出来不当成「无预算」）；只用于换手比例换算与名义额↔权重换算（turnover_budget.go:127），不累计、不派生",
 	"pkg/risk/breaker.go|decl BreakerConfig.MaxDrawdown":     "熔断**阈值上限**（0.1 = 10%），不是实测回撤；单据列的「policy*.go 阈值」今天落在 BreakerConfig 与 contracts ParameterBounds，policy.go 无此字段",
 	"pkg/risk/breaker.go|decl BreakerInput.Equity":           "BreakerInput 是上游（tracker 状态机 / metrics 口径）算好的观测点入参；risk 只判阈值与接管、不重算（ADR-048 D6）",

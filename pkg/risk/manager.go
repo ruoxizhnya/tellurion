@@ -99,6 +99,12 @@ func NewRiskManager(cfg RiskManagerConfig, logger zerolog.Logger) (*RiskManager,
 }
 
 // CalculatePosition calculates the appropriate position size for a signal.
+//
+// **它不是订单路径上的闸门链**（2026-12-01 裁决，ADR-046 补篇）：本方法只做
+// 「仓位需要多大」，闸门链（新鲜度/熔断/冷静期/换手/边界/流动性）的唯一执行入口是
+// `OrderChain.Evaluate`。签名由 `domain.RiskManager` 冻结，故保留；调用方不得把
+// 本方法的返回值当作「已经过闸门」的可执行指令 —— 它没有 ADT、没有换手预算、
+// 也没有输入时戳。
 func (rm *RiskManager) CalculatePosition(ctx context.Context, signal domain.Signal, portfolio *domain.Portfolio, regime *cdom.MarketRegime, currentPrice float64, ohlcv []domain.OHLCV) (domain.PositionSize, error) {
 	rm.logger.Debug().
 		Str("symbol", signal.Symbol).
@@ -585,6 +591,17 @@ func (rm *RiskManager) SetBreaker(breaker *BreakerState) { rm.breaker = breaker 
 func (rm *RiskManager) Breaker() *BreakerState { return rm.breaker }
 
 // AdmitIntent 按动作类别判定能否进入执行。
+//
+// **本方法不是闸门链**（2026-12-01 裁决）：它只判两件事 —— 账户冻结（不属于六道
+// 闸门，按定义在一切之前）与熔断（单道闸，没有「排序」可言）。它拿不到权重/ADT/
+// 价格/输入时戳，因此跑不了 `OrderChain.Evaluate`；把整链接在这里只会得到一个
+// 缺输入就拒的假入口。
+//
+// 调用者（唯二，新增须同步本文与 ADR）：
+//   - `CalculatePosition`（manager.go）：冻结签名，不是订单路径，见其注释；
+//   - `pkg/risk` 的熔断接管用例（`breaker_takeover_test.go`）。
+//
+// 订单路径的闸门链在 `OrderChain.Evaluate`（`Firewall.Admit` 委派）。
 func (rm *RiskManager) AdmitIntent(action ActionKind) error {
 	switch action {
 	case ActionReduce, ActionFlatten:

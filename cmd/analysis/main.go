@@ -19,6 +19,7 @@ import (
 	"tellurion/pkg/compliance"
 	"tellurion/pkg/domain"
 	"tellurion/pkg/observability"
+	"tellurion/pkg/risk"
 	"tellurion/pkg/strategy"
 	"tellurion/pkg/trading/reconciliation"
 	// 注册内置表达式策略 expression_template。agent 侧 HTTP 化后无法再在
@@ -516,8 +517,28 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 	// P1a④（ODR-075 D1）：手工下单与 ExecEngine.Submit 共用同一个同步裁决
 	// 闸门。deps.RiskGate 为 nil 时 createOrder 返回 503（fail-closed），
 	// 不留「没闸门就直接报送」的旁路。
+	// V-42.P4：闸门链从 HTTP 入口被真的走到（顺序单点在 pkg/risk）。手工单按
+	// `SourceManualOrder` 声明适用集：今天六道门都没有输入腿，全部落第三态并在
+	// 响应/日志里逐条写原因。补触发源是 P0 前置单
+	// CORE-V2-W5-V42-MANUAL-ORDER-SOURCES（补触发源，不补默认值）。
+	//
+	// 空配置可装配：手工单没有任何「适用」闸门要消费配置；一旦有人把某道门改成
+	// 适用而链上没有配置，`Evaluate` 会以装配错误拒绝（503），不会拿零值去算。
+	orderChain, chainErr := risk.NewOrderChain(risk.OrderChainConfig{})
+	if chainErr != nil {
+		deps.Logger.Fatal().Err(chainErr).Msg("order gate chain assembly failed")
+	}
+	manualPreset := risk.ManualOrderPreset()
+	deps.Logger.Info().
+		Str("gate_order_version", risk.GateOrderVersion).
+		Str("gate_order_hash", risk.GateOrderHash()).
+		Int("gates_evaluated", len(manualPreset.Applicable)).
+		Int("gates_not_evaluated", len(manualPreset.NotEvaluated)).
+		Str("pending_prerequisite", "CORE-V2-W5-V42-MANUAL-ORDER-SOURCES").
+		Msg("order gate chain wired for manual orders (sources for fresh/breaker/cooldown/turnover/bounds/liquidity not wired yet — reported per-gate, not treated as pass)")
 	NewExecutionHandler(deps.ExecutionTrader, deps.Logger, deps.EmergencyToken,
-		WithExecutionAuth(deps.AuthSvc), WithExecutionRiskGate(deps.RiskGate)).RegisterRoutes(router)
+		WithExecutionAuth(deps.AuthSvc), WithExecutionRiskGate(deps.RiskGate),
+		WithExecutionOrderChain(orderChain)).RegisterRoutes(router)
 
 	// P2-4 (ODR-028): investor suitability (compliance) endpoints.
 	// The handler is read-only — it does not block order submission

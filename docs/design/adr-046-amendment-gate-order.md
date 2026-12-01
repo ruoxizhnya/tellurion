@@ -1,0 +1,99 @@
+# ADR-046 补篇 · 闸门链单点化与顺序版本化（V-42.P4）
+
+- **状态**：Accepted（2026-12-01 裁决并落地）
+- **范围**：core `pkg/risk`（闸门链、防火墙、换手预算、裁剪器）、`pkg/backtest`（provenance）、`cmd/analysis`（手工单入口）
+- **关联**：V-33（硬边界）、V-34（流动性）、V-35（冷静期/换手）、V-36（熔断）、V-42.P4（后处理顺序）、ADR-044 D3（无墙钟）、ADR-046 D3/D4/D5/D6、ADR-048 D1
+- **设计坐标**：`tellurion-docs/docs/design/v2-0-implementation-design.md:857`（I-V42.P4）、`v2-0-high-level-design.md:1002`（V-42.P4）、`v2-0-vision-register.md:649`（V-42 要什么）
+
+## 1. 裁决
+
+闸门不是一条编号链，而是**两类**，各自固定顺序：
+
+| 类别 | 语义 | 顺序（固定） |
+|---|---|---|
+| 否决类 `veto` | 命中即拒，**不产出权重** | 输入新鲜度 → 熔断 → 冷静期 |
+| 裁剪类 `clip` | 只能收紧、单调只减 | 换手预算 → 硬边界 → 流动性 |
+
+理由：否决与裁剪是两种语义。混在一条链里，调用方与报告分不清「没通过」（根本没有可执行权重）与「被削了」（有可执行权重，但比请求小）。否决必须前置：状态机不该在注定被拒的请求上空转，裁剪也不该给一个终将被熔断拒掉的单算出可执行量。
+
+## 2. 三份文本互相矛盾（原文）
+
+| 出处 | 原文 |
+|---|---|
+| `v2-0-vision-register.md:649` | 「……随后经**冷静期、换手预算与硬边界裁剪**；设定延迟预算；……」（三样并列，未给全集顺序） |
+| `v2-0-high-level-design.md:1002` | 「冷静期/换手（V-35）→ 硬边界（V-33）→ 流动性（V-34）→ 熔断（V-36）；顺序版本化，路由不得绕过任一环」 |
+| `v2-0-implementation-design.md:857` | 现状列写「`pkg/risk/manager.go` 单点」；落点写「固定顺序：**陈旧的预测**→V-35 冷静期→V-33 边界→V-34 流动性→V-36 熔断」 |
+| `v2-0-design-defect-register.md:79` | 明写「`manager.go` 单点」是**目标态、非现状断言**，会误导读者以为链已在 |
+
+三处不一致：① 高层把「冷静期/换手」并成一项，实现设计把换手并进 V-35；② 熔断在高层排最后、在实现设计也排最后，但 vision 的三样并列里根本没有熔断；③ 「陈旧的预测」只在实现设计里出现。
+
+**裁决按 vision 优先**：vision 明写「冷静期、换手预算与硬边界」三样并列，故**换手独立成道**，不并入 V-35；实现设计里的「陈旧的预测」是**否决类的输入新鲜度**，不是裁剪，归入否决类首位；熔断归入否决类（终局接管态），排在新鲜度之后、冷静期之前 —— 先判「输入可用不可用」，再判「账户还能不能开仓」，最后判「这只票是不是刚出过事」。
+
+## 3. 顺序版本化
+
+- 唯一顺序源：`pkg/risk.GateOrderSteps()`（返回副本，调用方不得改顺序）；别处不许再排一遍。
+- `GateOrderVersion = "gate-order-v1"`。
+- 渲染规则（写死）：每行 `<class>/<gate>@<position>`，`\n` 连接，无空格、无尾随换行（`RenderGateOrder()`）。
+- 内容摘要：`GateOrderHash() = sha256(version + "\n" + render)`，hex。
+- 两者进 provenance：`pkg/backtest.ClipProvenance.GateOrderVersion/GateOrderHash`，构造器从 `risk` 派生（唯一入口），`Fingerprint()` 含 `|gate:<version>@<hash>`。
+
+**旧版本处置：拒绝、不兼容。** `risk.RequireGateOrder(version, hash)` 与 `ClipProvenance.RequireComparable()` 在版本或摘要不一致时返回 `risk.ErrGateOrderIncomparable`（文案含「不可比」），禁止按新顺序重算出数。两份顺序不同的数字不可直接比较，静默重跑会把不可比洗成可比。
+
+## 4. 单点归属
+
+| 入口 | 改造 |
+|---|---|
+| `OrderChain.Evaluate` | 整链唯一执行入口：逐道走 `GateOrderSteps()`，返回 `Allowed/Gate/Reason/Clip` + `GateOrderVersion/Hash` + 逐门 `Gates` |
+| `OrderChain.EvaluateClip` | 只走裁剪类（同一顺序源），供换手单点与已过否决类的调用方 |
+| `Firewall.Admit` | 委派 `OrderChain.Evaluate`（`SourceStrategyRun`）；`FirewallConfig` 增 `Freshness`/`TurnoverDailyFraction`，缺任一项装配失败 |
+| `ClipToBudget` | 委派 `OrderChain.EvaluateClip`；不再自己拼「先 Clip 再降级」 |
+| `Clip` | 降级为「边界 + 流动性」两步组合，与链共用同一份 `clipState` 数学；注释写明它不是顺序源 |
+| `RiskManager.AdmitIntent` | **降级为非订单路径闸门**：只判账户冻结（不属于六道闸门，按定义在一切之前）与熔断（单道，无排序可言）。它拿不到权重/ADT/价格/输入时戳，跑不了整链；把链接在这里只会得到一个「缺输入就拒」的假入口。调用者：`CalculatePosition`（manager.go:117）与 `pkg/risk` 熔断用例 |
+| `RiskManager.CalculatePosition` | `domain.RiskManager` 冻结签名，保持不动；注释写明它**不是**订单路径上的闸门链（只回答仓位多大，没有 ADT/预算/时戳） |
+
+## 5. 适用闸门集与第三态（按订单来源显式声明）
+
+「走到」不等于「每道门对每一类订单都适用」。链按订单来源声明适用集（`risk.GatePreset`），声明写在调用点：
+
+- `SourceStrategyRun`：六道门全适用（`StrategyRunPreset()`）。
+- `SourceManualOrder`（HTTP `/api/execution/orders`）：今天**六道门都没有输入腿**，全部落第三态 `not_evaluated` 并逐条写原因（`ManualOrderPreset()`）。
+
+三条语义：
+
+1. 未评估是**第三种状态**（`GateStatusNotEvaluated`），不是 `pass`；响应/日志逐门给出状态与原因（`GateAssessment`）。
+2. 未评估的闸门**不得**因为缺输入就把整单 fail-closed 拒掉 —— 那是用一个假入口换一个假拒绝。
+3. 「声明适用却没配置」是**装配错误**（`Evaluate` 返回 error），不是跳过；因此把某道门改成适用而不接触发源，会让调用点直接 503。
+
+**P0 前置单 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES`**（登记在 `docs/TASKS.md`）：补的是**触发源/取数口**，不是补一个默认值 —— 预测与行情时戳、权益曲线观测生产者、冷却触发源、日度换手记账面、杠杆口径、ADT 取数口。
+
+## 6. 行为会变的调用点（逐条给判据）
+
+1. **`Firewall.Admit`**（`e2e/v2/firewall_test.go`）：失败顺序变为 新鲜度 → 熔断 → 冷静期 → 换手 → 边界 → 流动性。判据：同一请求同时触发熔断与越界时 `Gate == breaker`；`TestPostprocessOrder` 逐条覆盖。
+2. **`ClipToBudget`**（`pkg/risk/turnover_budget_test.go`）：换手现在先于边界/流动性。判据：预算不足且权重越界时，`Clip.Reasons[0]` 以 `turnover_budget→` 开头。
+3. **`ClipProvenance`**（`pkg/backtest/clip_provenance_test.go`）：多出两项身份，`Fingerprint` 变长。判据：构造器派生正确 + 旧版本/旧 hash 触发 `ErrGateOrderIncomparable`。
+4. **`handlers_execution`**：`CheckOrder` 仍在链之前（订单级硬规则先拒），链结论随 201 响应以 `risk_chain` 返回。判据：`TestExecution_OrderChainReachedFromHTTP`（逐门第三态）、`TestExecution_CheckOrderStillPrecedesChain`（被 `CheckOrder` 拒的单不跑链、broker 0 次）。
+5. **`handlers_risk` / `pkg/backtest` 的 `CalculatePosition`**：行为不变（冻结 → 熔断）。判据：`breaker_takeover_test.go`、`cooldown_test.go` 保持绿。
+
+行为变了就是变了：没有为了保旧行为把顺序改回去。
+
+## 7. 判据（改坏必须真的红）
+
+| 判据 | 用例 | 破坏方式与实测 |
+|---|---|---|
+| 顺序 golden（version + 渲染 + hash） | `pkg/risk/TestGateOrderGolden` | 调换前两道门 ⇒ 渲染与 hash 双红（`expected ab3784… actual 2990621…`），逐字节还原后绿 |
+| 只改版本不改 hash | 同上 + `TestRequireGateOrderRejectsMismatch` | `gate-order-v1 → v2` ⇒ golden 红；`RequireGateOrder` 报「不可比」 |
+| 调换任意两道 | `TestGateOrderSwapIsDetected` | 七组两两交换的摘要都与 golden 不等 |
+| 执行顺序来自单源 | `TestEvaluateFollowsSingleSourceOrder` | 逐门比对 `Evaluate` 的 `Gates` 与 `GateOrderSteps()` |
+| 否决先于裁剪 / 否决不产出权重 | `TestPostprocessOrder` | 熔断+越界 ⇒ `Gate=breaker` 且 `Clip` 零值 |
+| 换手先于边界 | `TestPostprocessOrder` | 超预算超权重 ⇒ 首条理由 `turnover_budget→` |
+| 适用集删除即红 | `TestGatePresetGolden` | 逐门钉死适用集与不适用原因；删门/改数组即红 |
+| 未评估不得冒充通过 | `TestOrderChainManualPreset`、`TestExecution_OrderChainReachedFromHTTP` | 任一门渲染成 `pass` 即红 |
+| 旧版本重算拒绝 | `TestClipProvenance/闸门顺序版本与当前不一致` | `ErrGateOrderIncomparable` |
+
+破坏验证在隔离副本上做，逐字节还原（文件 SHA256 前后一致）。
+
+## 8. 明确不做
+
+- 不给 `Firewall` 的门配默认值（「缺一道门 ≠ 这道门放行」）。
+- 不把 `CheckOrder` 与闸门链合并：前者裁订单（数量/停牌/单票权重），后者裁参数包意图的整链（ADR-046 §5.4）。
+- 不为凑「HTTP 端到端」给手工单造 ADT/时戳/熔断触发源；缺的触发源按 P0 前置单登记。

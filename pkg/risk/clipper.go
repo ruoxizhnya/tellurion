@@ -127,83 +127,60 @@ func failClip(gate Gate, format string, args ...any) error {
 	return &ClipFailure{Gate: gate, Err: fmt.Errorf(format, args...)}
 }
 
-// Clip 是裁剪器的**唯一实现**（ADR-046 D3）。
+// Clip 是裁剪类（边界 → 流动性）的**单点实现**（ADR-046 D3）。
 //
-// 裁剪顺序固定：版本/边界可用性 → 权重上限 → 杠杆硬边界 → 流动性上限 → 可行性。
-// 顺序有意义：先拒绝「不可用的边界」，再裁；否则一个零参与率会被裁成「成交 0 股」，
-// 看起来像正常裁剪，实际是配置坏了。
+// 它不是顺序源：整链的顺序来自 `GateOrderSteps()`，`Clip` 只是「没有换手预算、
+// 也没有否决类状态」的调用方使用的两步组合（`OrderChain.EvaluateClip` 用的也是
+// 同一份 `clipState`，不是第二套数学）。
+//
+// 两步内部的顺序固定：版本/边界可用性 → 权重上限 → 杠杆硬边界 → 流动性上限 →
+// 可行性。顺序有意义：先拒绝「不可用的边界」，再裁；否则一个零参与率会被裁成
+// 「成交 0 股」，看起来像正常裁剪，实际是配置坏了。
 func Clip(req ClipRequest, bounds Bounds) (ClipResult, error) {
 	if err := bounds.Validate(); err != nil {
 		return ClipResult{}, failClip(GateBounds, "%s", err)
 	}
-	if req.Symbol == "" {
-		return ClipResult{}, failClip(GateBounds, "risk: 裁剪请求缺少标的")
+	state := newClipState(OrderChainRequest{
+		Symbol:       req.Symbol,
+		TargetWeight: req.TargetWeight,
+		Leverage:     req.Leverage,
+		Price:        req.Price,
+		Equity:       req.Equity,
+		ADT:          req.ADT,
+	})
+	if err := runClipGate(&state, GateBounds, bounds); err != nil {
+		return ClipResult{}, err
 	}
-	if !finite(req.TargetWeight) || req.TargetWeight < 0 {
-		return ClipResult{}, failClip(GateBounds, "risk: %s 的目标权重 %v 非法（必须有限且 >=0）", req.Symbol, req.TargetWeight)
+	if err := runClipGate(&state, GateLiquidity, bounds); err != nil {
+		return ClipResult{}, err
 	}
-	if !positive(req.Price) || !finite(req.Price) {
-		return ClipResult{}, failClip(GateBounds, "risk: %s 的价格 %v 非法 —— 没有价格就无法把权重折成股数", req.Symbol, req.Price)
-	}
-	if !positive(req.Equity) || !finite(req.Equity) {
-		return ClipResult{}, failClip(GateBounds, "risk: 权益 %v 非正 —— 无法把权重折成股数（不能当作「权重为 0」放行）", req.Equity)
-	}
-
-	res := ClipResult{
-		Symbol:        req.Symbol,
-		Weight:        req.TargetWeight,
-		BoundsVersion: bounds.BoundsVersion,
-		BoundsHash:    bounds.VersionHash(),
-	}
-
-	// ① 单票权重上限：超出即裁到上限（这是「裁剪」，不是拒绝：目标过大是可裁的）。
-	if res.Weight > bounds.MaxPositionWeight {
-		res.Weight = bounds.MaxPositionWeight
-		res.Clipped = true
-		res.Reasons = append(res.Reasons, fmt.Sprintf("position_weight→%v", bounds.MaxPositionWeight))
-	}
-
-	// ② 杠杆：超出即**拒绝**而不是裁到上限。杠杆是策略语义的一部分，静默降杠杆
-	// 会让「杠杆策略」以非杠杆形态跑完并出数，结果无法与请求对应（ADR-046 D3 的
-	// 「裁剪无解 ⇒ 返回不可行并拒绝下单」）。
-	if req.Leverage > bounds.MaxLeverage {
-		return ClipResult{}, failClip(GateBounds,
-			"risk: %s 请求杠杆 %v 超过硬边界 %v —— 杠杆不可裁剪（裁剪会让杠杆策略以非杠杆形态出数），拒绝执行",
-			req.Symbol, req.Leverage, bounds.MaxLeverage)
-	}
-
-	// ③ 流动性：ADT 未知 ⇒ 拒绝。未知流动性不是「无约束」，把它当 0 或当无穷
-	// 都会系统性低估成本（V-34 的不变量，与 V-22 的 Sigma==0 同源）。
-	if !positive(req.ADT) || !finite(req.ADT) {
-		return ClipResult{}, failClip(GateLiquidity,
-			"risk: %s 的 ADT 未知（%v）—— 未知流动性不得视为无约束，拒绝执行（V-34）", req.Symbol, req.ADT)
-	}
-	quantity := res.Weight * req.Equity / req.Price
-	capQty := math.Floor(req.ADT * bounds.ParticipationCap)
-	if quantity > capQty {
-		quantity = capQty
-		res.Clipped = true
-		res.Reasons = append(res.Reasons, fmt.Sprintf("participation→%v", bounds.ParticipationCap))
-	}
-
-	// ④ 可行性：裁到 0 股 = 这笔参数包在当前流动性下无法执行，必须显式失败，
-	// 不能返回一个「权重 0」让下游以为策略自己决定不买。
-	if quantity < 1 {
-		return ClipResult{}, failClip(GateLiquidity,
-			"risk: %s 裁剪后不足 1 股（ADT %v × 参与率 %v = %v）—— 不可行，拒绝下单",
-			req.Symbol, req.ADT, bounds.ParticipationCap, capQty)
-	}
-
-	res.Quantity = quantity
-	res.Weight = quantity * req.Price / req.Equity
-	if res.Weight > bounds.MaxPositionWeight {
-		// 只可能因浮点取整发生；显式夹紧并记为裁剪，避免「裁剪后仍越界」。
-		res.Weight = bounds.MaxPositionWeight
-		res.Clipped = true
-		res.Reasons = append(res.Reasons, "position_weight_rounding")
-	}
-	return res, nil
+	return state.result(bounds), nil
 }
+
+// runClipGate 执行一道裁剪门；拒绝折成 `*ClipFailure`（点名闸门）。
+func runClipGate(state *clipState, gate Gate, bounds Bounds) error {
+	var reject string
+	var err error
+	switch gate {
+	case GateTurnover:
+		err = state.applyTurnover()
+	case GateBounds:
+		reject, err = state.applyBounds(bounds)
+	case GateLiquidity:
+		reject, err = state.applyLiquidity(bounds)
+	default:
+		return fmt.Errorf("risk: 未知裁剪闸门 %q —— 认不出不得跳过", gate)
+	}
+	if err != nil {
+		return err
+	}
+	if reject != "" {
+		return failClip(gate, "%s", reject)
+	}
+	return nil
+}
+// floorToShare 把股数向下取整（交易所只接受整股申报）。
+func floorToShare(v float64) float64 { return math.Floor(v) }
 
 // positive 报告 v 是有限正数。
 func positive(v float64) bool { return v > 0 && !math.IsInf(v, 0) && !math.IsNaN(v) }

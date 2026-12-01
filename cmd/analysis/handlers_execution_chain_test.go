@@ -1,0 +1,110 @@
+package main
+
+// V-42.P4 的 HTTP 端到端判据：闸门链必须从 HTTP 入口被**真的走到**，
+// 且手工单没有输入腿的闸门必须报第三态（not_evaluated），不得渲染成通过。
+//
+// 判据（2026-12-01 裁决）：
+//   - 把任一道未评估闸门显示成 `pass` ⇒ 本文件必红；
+//   - 把某道闸门从适用集里悄悄删掉 ⇒ `pkg/risk` 的 `TestGatePresetGolden` 必红
+//     （删门要在 ADR 里留台账，不能靠改数组）。
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/risk"
+)
+
+// TestExecution_OrderChainReachedFromHTTP：合规订单经 HTTP 打到链上，响应逐门给出状态。
+func TestExecution_OrderChainReachedFromHTTP(t *testing.T) {
+	t.Parallel()
+
+	chain, err := risk.NewOrderChain(risk.OrderChainConfig{})
+	require.NoError(t, err, "手工单今天不需要任何闸门配置（没有输入腿），空配置应可装配")
+
+	trader := &countingTrader{}
+	h := NewExecutionHandler(trader, zerolog.Nop(), "",
+		WithExecutionRiskGate(newTestRiskGate(t)),
+		WithExecutionOrderChain(chain))
+
+	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	require.Equal(t, 1, trader.calls(), "链上没有适用闸门 ⇒ 不得因此拦单（缺输入不等于拒绝）")
+
+	var resp struct {
+		RiskChain *struct {
+			Preset           string `json:"preset"`
+			GateOrderVersion string `json:"gate_order_version"`
+			GateOrderHash    string `json:"gate_order_hash"`
+			Evaluated        int    `json:"evaluated"`
+			NotEvaluated     int    `json:"not_evaluated"`
+			Gates            []struct {
+				Gate   string `json:"gate"`
+				Class  string `json:"class"`
+				Status string `json:"status"`
+				Reason string `json:"reason"`
+			} `json:"gates"`
+		} `json:"risk_chain"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.NotNil(t, resp.RiskChain, "接线后响应必须带链结论（没有它就只能靠猜）")
+
+	assert.Equal(t, string(risk.SourceManualOrder), resp.RiskChain.Preset)
+	assert.Equal(t, risk.GateOrderVersion, resp.RiskChain.GateOrderVersion,
+		"顺序身份必须可回查（与 provenance 同源）")
+	assert.Equal(t, risk.GateOrderHash(), resp.RiskChain.GateOrderHash)
+	assert.Equal(t, 0, resp.RiskChain.Evaluated)
+	assert.Equal(t, len(risk.GateOrderSteps()), resp.RiskChain.NotEvaluated)
+	require.Len(t, resp.RiskChain.Gates, len(risk.GateOrderSteps()))
+
+	for i, step := range risk.GateOrderSteps() {
+		got := resp.RiskChain.Gates[i]
+		assert.Equal(t, string(step.Gate), got.Gate, "第 %d 道门与唯一顺序源不一致", i)
+		assert.Equal(t, string(step.Class), got.Class)
+		assert.Equal(t, string(risk.GateStatusNotEvaluated), got.Status,
+			"%s 在手工单下没有输入腿，不得显示成 pass", got.Gate)
+		assert.NotEqual(t, "pass", got.Status)
+		assert.NotEmpty(t, got.Reason, "%s 必须写清为什么没评估", got.Gate)
+	}
+}
+
+// TestExecution_NoChainKeepsLegacyShape：未接线时响应形状不变（不破坏老客户端）。
+func TestExecution_NoChainKeepsLegacyShape(t *testing.T) {
+	t.Parallel()
+
+	trader := &countingTrader{}
+	h := NewExecutionHandler(trader, zerolog.Nop(), "",
+		WithExecutionRiskGate(newTestRiskGate(t)))
+
+	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	assert.NotContains(t, w.Body.String(), "risk_chain", "未接线时不得凭空多出链结论（那会是假绿）")
+	assert.Equal(t, 1, trader.calls())
+}
+
+// TestExecution_ChainRejectionNeverReachesBroker：链上将来接上适用闸门后，
+// 拒绝必须先于 broker（这里用 CheckOrder 的拒绝证明「闸门在报送之前」这条顺序没变）。
+func TestExecution_CheckOrderStillPrecedesChain(t *testing.T) {
+	t.Parallel()
+
+	chain, err := risk.NewOrderChain(risk.OrderChainConfig{})
+	require.NoError(t, err)
+
+	trader := &countingTrader{}
+	h := NewExecutionHandler(trader, zerolog.Nop(), "",
+		WithExecutionRiskGate(newTestRiskGate(t)),
+		WithExecutionOrderChain(chain))
+
+	// 150 股非整手 ⇒ CheckOrder 在链之前拒；链结论不必出现。
+	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":150,"price":10}`)
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), `"rule":"quantity"`)
+	assert.NotContains(t, w.Body.String(), "gate_order_version",
+		"订单级硬规则先拒，整链不必空跑")
+	assert.Equal(t, 0, trader.calls())
+}

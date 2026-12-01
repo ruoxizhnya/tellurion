@@ -39,6 +39,18 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **破坏验证（临时 worktree，4 条红 → 逐字节还原绿）**：① `CaptureArrival` 的 nil 源返回 captured 0 ⇒ 缺来源用例红；② `EncodeArrivalPrice` 把 uncovered 编码成 0 ⇒ `TestEncodeArrivalPrice/uncovered` 红；③ `wireReq` 不带 `ArrivalPrice` ⇒ 写侧上 wire 用例红；④ `CapturePriceAt` 去掉来源必填 ⇒ 缺来源用例红。
   - **未覆盖（如实）**：真实实时 feed 未接线（core 无生产 quote feed），因此生产订单当前一律 uncovered + 原因；`GetOrder` 读回带只有值、没有来源/时戳（wire 契约如此），provenance 只保存在于本次下单结果与（将来的）账本写点。
 
+### CORE-V2-W5-V42-MANUAL-ORDER-SOURCES · 手工单六道闸门的输入腿（触发源/取数口）[P0] ⏸ 2026-12-01
+
+> 档 5（v2 门禁）· 来源：2026-12-01 上级裁决「`OrderChain.Evaluate` 必须从 HTTP 入口被走到；但『走到』不等于每道闸门对每一类订单都适用……未评估的闸门不得显示成通过，也不得因为缺输入就把整单拒掉；『手工单缺预测/ADT/熔断触发源』按 P0 前置单登记，写清**补的是触发源，不是补一个默认值**」· 前置：`pkg/risk` 闸门链与顺序版本化已落（`docs/design/adr-046-amendment-gate-order.md`）
+
+- **① 目标**：让 HTTP 手工单（`POST /api/execution/orders`）在 `risk.SourceManualOrder` 下从「六道门全为 `not_evaluated`」变成「逐门有真实输入」——**补的是触发源/取数口**，不是给闸门填默认值。
+- **② 上下文（2026-12-01 实测，事实）**：`ExecutionHandler.createOrder` 只有 symbol/side/type/qty/price；`risk.RiskEngine.CheckOrder` 裁订单（数量/停牌/单票权重），不带参数包语义。六道门的输入腿现状：输入新鲜度（无预测，也无行情时戳取数口）／熔断（生产装配没有喂 `BreakerState.Observe` 的权益曲线生产者）／冷静期（无标的/策略冷却触发源）／换手（无日度记账面与当日权益归属）／硬边界（请求不带杠杆口径）／流动性（无 ADT 取数口；`ComputeADT` 在 `pkg/backtest`，`pkg/risk` 不能 import，必须由调用方按单一口径算好传入）。
+- **③ 要求（重开后）**：① 每个触发源都要有**生产者**（谁在什么时候喂观测/触发/预算开账），没有生产者不许把该门改成适用；② `ManualOrderPreset()` 的适用集只能与触发源同批扩，改一条必须同时改 golden 用例与 ADR 台账；③ 闸门需要的数拿不到时仍然 fail-closed（该门拒绝），不得退化成「无约束」。
+- **④ 约束与非目标**：**不为凑「全绿」造默认值**（默认杠杆 1、默认 ADT、默认熔断未触发都属于把不可判洗成可判）；不改 `CheckOrder` 的职责边界（ADR-046 §5.4）；不把 `pkg/backtest` 的 ADT 算法复制进 `pkg/risk`。
+- **⑤ 验收（重开后）**：`ManualOrderPreset()` 中每道「适用」门都有真实输入来源的文件/行号或守卫；`go test ./pkg/risk -run 'TestGatePresetGolden|TestPostprocessOrder'` 与 `go test ./cmd/analysis -run TestExecution_OrderChain` 同步更新并通过；把任一门的输入源摘掉 ⇒ 对应用例红。
+- **⑥ 边界**：触发源归属由各自的产出方决定（权益曲线归组合状态机，ADT 归 `pkg/backtest` 口径，时戳归行情面）；`pkg/risk` 只消费，不生产。
+- **重开条件**：① 任一门出现**真实生产者**（例如权益曲线观测开始喂进生产风控、或行情面提供带时戳的快照）；或 ② 出现第一个生产 `Blend` 生产者（与 `CORE-V2-W5-V42-ROUTER-PROD-WIRING` 的重开条件②同源）；或 ③ 实盘通道开启前的门禁评审要求手工单必须逐门可评。三条任一成立即重开。
+
 ### CORE-E2E-STACK-PRECONDITIONS · e2e 两条环境红的判定、订正与「未验证」口径 [P2] ✅ 2026-12-01
 
 > 来源：2026-12-01 上级「要判定不要变绿」+ 同日收紧「别留一个看起来绿了但什么都没证明的用例」· 对象：`e2e/tests/integration_test.go`
@@ -87,6 +99,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   1. `I-V42.P4` 的四闸门顺序在 `pkg/risk` 单点落地并版本化（含判据 `TestPostprocessOrder`，顺序变更可被检出）；
   2. 出现第一个生产 `Blend` 生产者（`V-42.P1` 或 `I-V42.P2` 的产物进入生产路径）。
 - **核查记录（2026-12-01）**：`git grep "tellurion/pkg/router"` 只命中白名单与报告；`pkg/risk` 无归一/上限/取整/再归一链（全仓 `math.Round(<weight>/grid)` 只命中 `pkg/router/postprocess.go:153`）；champion 阶段闸门消费的是策略登记面投来的 `OOSConclusion`（`internal/champion/stage_gate.go:113-125`、`cmd/analysis/handlers_champion.go:235-239`），不是 `router` 的 OOS 报告与启用凭证。
+- **重开条件①已满足（2026-12-01）**：`I-V42.P4` 的闸门顺序已在 `pkg/risk` 单点落地并版本化（`GateOrderSteps()` 唯一顺序源 + `gate-order-v1` + `GateOrderHash()`，判据 `TestPostprocessOrder`/`TestGateOrderGolden`，裁决见 `docs/design/adr-046-amendment-gate-order.md`）。**条目仍挂起**：重开条件②（生产 `Blend` 生产者）未成立，不得据此解挂。
 
 ### CORE-V2-V17-ARRIVAL-LEDGER-WRITE · 实盘订单 → 权威账本的写点 [P1] ✅ 2026-12-01（`0a2b03a`）
 
