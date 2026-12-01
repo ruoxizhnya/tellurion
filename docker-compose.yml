@@ -257,8 +257,10 @@ services:
       # risk 快照（2026-11-11 冷启动实测）：resolve_enabled=true 是「开着就必须
       # 取到，取不到即拒起」的 fail-closed 语义，而 risk 只在 full profile。
       # 默认 false = 内置限额兜底（启动日志 source=builtin_default），四个服务
-      # 才可能开箱即起；full 里要用真规则，up 前显式 RISK_SERVICE_RESOLVE_ENABLED=true，
-      # wait-for-deps.sh 会按 RISK_SERVICE_RESOLVE_URL 等 risk 就绪。
+      # 才可能开箱即起；但**回测会失败** —— run 现在必须有规则集身份
+      # （risk_rules_hash 不再允许空串，E-V44-3）。要跑回测就起 full profile
+      # 并在 up 前显式 RISK_SERVICE_RESOLVE_ENABLED=true，wait-for-deps.sh
+      # 会按 RISK_SERVICE_RESOLVE_URL 等 risk 就绪。
       RISK_SERVICE_RESOLVE_ENABLED: ${RISK_SERVICE_RESOLVE_ENABLED:-false}
       RISK_SERVICE_RESOLVE_URL: ${RISK_SERVICE_RESOLVE_URL:-http://risk:8089}
       LOGGING_LEVEL: info

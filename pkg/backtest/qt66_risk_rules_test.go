@@ -5,7 +5,7 @@ package backtest
 // 三条要证的事（裁-10 / 裁-11）：
 //  1. 接入了 provider ⇒ 记录里的 `risk_rules_hash` 等于 provider 给的值，
 //     且换一个 hash（换规则快照）⇒ 新 run 的 `run_spec_hash` 跟着变；
-//  2. 未接入 ⇒ 空串，且状态是 `not_configured`（唯一允许空串的分支）；
+//  2. 未接入 ⇒ run = failed + `risk_rules_unavailable`（空串不再是合法结果）；
 //  3. 接了但取不到（报错 / 返回空串）⇒ run = failed +
 //     `risk_rules_unavailable`，且**不写** provenance（不留半份身份）。
 
@@ -29,6 +29,20 @@ type fakeRiskRulesProvider struct {
 	calls  int
 	pinned []string
 }
+
+const qt66DefaultRulesHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// qt66DefaultProvider 是夹具默认的规则身份来源：固定 64 位 hex、无计数。
+//
+// 引擎现在要求每次写 provenance 的 run 都带规则身份（空串不再合法）；
+// 不关心规则细节的用例复用本替身，规则细节由 QT-66 用例自己注入。
+type qt66StableProvider struct{}
+
+func (qt66StableProvider) ResolveRiskRulesHash(context.Context, string) (string, error) {
+	return qt66DefaultRulesHash, nil
+}
+
+func qt66DefaultProvider() RiskRulesProvider { return qt66StableProvider{} }
 
 func (f *fakeRiskRulesProvider) ResolveRiskRulesHash(_ context.Context, pinnedHash string) (string, error) {
 	f.calls++
@@ -69,9 +83,8 @@ func qt66Attempt(t *testing.T, sc provenanceScenario, provider RiskRulesProvider
 	capture := &provenanceCapture{}
 	opts := provenanceBaseOptions(t)
 	opts = append(opts, WithRunProvenanceWriter(capture))
-	if provider != nil {
-		opts = append(opts, WithRiskRulesProvider(provider))
-	}
+	// 显式覆盖（含 nil）：未接 provider 的失败腿不能被夹具默认值掩盖。
+	opts = append(opts, WithRiskRulesProvider(provider))
 
 	eng, err := NewEngine(provenanceViper(seed, commission, slippage, stampTax), provenanceProvider(t, sc.pool, days), zerolog.Nop())
 	require.NoError(t, err)
@@ -114,8 +127,8 @@ func TestQT66_RiskRulesHashIsRecordedAndMovesRunSpec(t *testing.T) {
 		"规则快照是 run_spec_hash 的分量：换快照必须换身份")
 }
 
-func TestQT66_NotConfiguredKeepsHashEmpty(t *testing.T) {
-	// 结构腿：provider 未注入时 resolution 明确是 not_configured。
+func TestQT66_MissingProviderFailsRunWithoutProvenance(t *testing.T) {
+	// 结构腿：未接 provider 时不再有 not_configured 旁路，直接拒绝。
 	eng, err := NewEngine(
 		provenanceViper(42, fees.DefaultCommissionRate, fees.DefaultSlippageRate, fees.DefaultStampTaxRate),
 		provenanceProvider(t, []string{"600000.SH"}, 20),
@@ -123,17 +136,20 @@ func TestQT66_NotConfiguredKeepsHashEmpty(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	res, err := eng.resolveRiskRulesForRun(context.Background())
-	require.NoError(t, err)
-	assert.Equal(t, riskRulesStatusNotConfigured, res.Status)
-	assert.Empty(t, res.Hash, "空串只允许出现在 not_configured")
+	_, err = eng.resolveRiskRulesForRun(context.Background())
+	require.Error(t, err, "未接 provider 必须报错，不许返回空 hash")
+	assert.True(t, errors.Is(err, ErrRiskRulesUnavailable))
 
-	// 行为腿：整轮 run 照常完成，provenance 的该列为空。
+	// 行为腿：整轮 run 失败，且不写 provenance（不留空值/半份身份）。
 	sc := provenanceBaseline()
 	sc.writer = &provenanceCapture{}
-	rec, resp := sc.run(t, "qt66-not-configured")
-	require.Equal(t, StatusCompleted, resp.Status)
-	assert.Empty(t, rec.RiskRulesHash)
+	resp, err, capture := qt66Attempt(t, sc, nil)
+	require.Error(t, err, "未接 provider 的 run 必须失败（E-V44-3）")
+	assert.True(t, errors.Is(err, ErrRiskRulesUnavailable))
+	require.NotNil(t, resp)
+	assert.Equal(t, StatusFailed, resp.Status)
+	assert.Contains(t, resp.Error, "risk_rules_unavailable")
+	assert.Zero(t, capture.calls, "取不到规则身份不得写 provenance")
 }
 
 func TestQT66_ProviderFailureFailsRunWithoutProvenance(t *testing.T) {

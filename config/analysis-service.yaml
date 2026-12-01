@@ -170,8 +170,8 @@ strategy_asset:
 # **它不是 risk 服务地址**：risk 在下面的 `resolve_url`（:8089）。
 risk_service:
   # QT-66（裁-10 / 裁-11）：run 提交时向 tellurion-risk 取规则快照 hash。
-  # resolve_enabled=false ⇒ 本部署视为「未接入 risk 服务」，provenance 的
-  # risk_rules_hash 记空串 + not_configured（唯一允许空串的情形）。
+  # resolve_enabled=false ⇒ 不接取数口：**每个要写 provenance 的 run 都会失败**
+  # （risk_rules_unavailable）—— 规则集身份不再允许空串（E-V44-3）。
   # 启用后取不到（no_approved_rules / snapshot_not_found / 5xx / 超时）⇒
   # run 直接 failed（risk_rules_unavailable），不会用默认限额继续跑。
   #

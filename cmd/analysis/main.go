@@ -205,7 +205,8 @@ func main() {
 		// CORE-V2-W5-V30-P6：窗口引擎与主引擎同一个审计落地面。只给主引擎
 		// 注入的话，walk-forward（批量）那条路的越权仍然"拒绝发生、库里无痕"。
 		eng.SetPITAuditSink(ak.Wiring.PITAuditSink)
-		// QT-66：与主引擎同一条规则 hash 取数接线（裁-10 / 裁-11）。
+		// QT-66：与主引擎同一条规则 hash 取数接线（裁-10）。未接 = 窗口 run 也失败，
+		// 不再退化成「provenance 里的 risk_rules_hash 恒空」。
 		if err := wiring.AttachRiskRulesFromConfig(eng, v, logger); err != nil {
 			return nil, err
 		}

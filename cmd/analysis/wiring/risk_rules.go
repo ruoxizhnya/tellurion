@@ -14,8 +14,9 @@ package wiring
 //     **同一个装配函数**接线；漏一处的路径会退回「恒空串」而没人发现。
 //
 // 配置（`risk_service.*`）：
-//   - `resolve_enabled`：显式开关。false = 本部署未接入 risk 服务，
-//     provenance 记空串 + `not_configured`（裁-11 唯一允许空串的情形）。
+//   - `resolve_enabled`：显式开关。false = 不接取数口 —— **每个要写 provenance
+//     的 run 都会以 `risk_rules_unavailable` 失败**，不再接受空串（E-V44-3）。
+//     同一开关仍决定进程内 RiskManager 的限额来源（false ⇒ 内置常量）。
 //   - `resolve_url`：risk 服务基址（必填；`risk_service.url` 已随
 //     CORE-RISK-REMOTE-FALLBACK-DEAD 删除，不存在可回落对象）。
 //   - `resolve_token`：服务间凭证（Bearer）。risk 开 secret 后必填，否则 401。
@@ -296,9 +297,13 @@ func AttachRiskRulesFromConfig(eng *backtest.Engine, v *viper.Viper, logger zero
 		return nil
 	}
 	if v == nil || !v.GetBool("risk_service.resolve_enabled") {
-		logger.Info().
-			Str("risk_rules_status", "not_configured").
-			Msg("risk rules resolve is not configured — provenance.risk_rules_hash will be empty (not_configured)")
+		// 不接取数口 = 本次部署无法回答「这个 run 用哪套规则」。这类 run 现在
+		// 会在提交时以 `risk_rules_unavailable` 失败；日志必须把后果说全，
+		// 否则运维会把「provenance 少一列」当成小事（E-V44-3）。
+		logger.Error().
+			Str("risk_rules_status", "not_attached").
+			Msg("risk rules resolve is not configured — every run that writes provenance will FAIL with " +
+				"risk_rules_unavailable (empty risk_rules_hash is no longer accepted; E-V44-3)")
 		eng.SetRiskRulesProvider(nil)
 		return nil
 	}

@@ -95,8 +95,9 @@ func TestIntegration_RunProvenance_RoundTripAndJoin(t *testing.T) {
 }
 
 // TestIntegration_RunProvenance_RiskRulesHashRoundTrip 是 QT-66 的真 PG 腿：
-// 非空 risk_rules_hash 必须原样落库、经 join 读回；空串（not_configured）
-// 读回仍是空串（库里的 NULL 被 COALESCE 折回 ”）。
+// 非空 risk_rules_hash 必须原样落库、经 join 读回；历史行的空串读回仍是空串
+// （库里的 NULL 被 COALESCE 折回 ”）。注意：引擎自 E-V44-3 起不再生产空串，
+// 这里保留读回腿只为覆盖历史数据与库层约定。
 func TestIntegration_RunProvenance_RiskRulesHashRoundTrip(t *testing.T) {
 	store, ctx := setUp(t)
 	const (
@@ -140,7 +141,7 @@ func TestIntegration_RunProvenance_RiskRulesHashRoundTrip(t *testing.T) {
 	gotEmpty, err := store.GetRunProvenance(ctx, emptyRunID)
 	require.NoError(t, err)
 	require.NotNil(t, gotEmpty)
-	assert.Empty(t, gotEmpty.RiskRulesHash, "not_configured 的空串读回仍是空串")
+	assert.Empty(t, gotEmpty.RiskRulesHash, "历史行的空串读回仍是空串")
 
 	var joined string
 	err = store.pool.QueryRow(ctx, `

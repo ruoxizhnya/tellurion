@@ -92,7 +92,7 @@ docker exec tellurion-next-pg-1 psql -U postgres -d tellurion -tAc \
 ### 4.2 装配期硬前置（缺一即拒起）
 
 - `BROKER_URL` + `BROKER_CHANNEL=mock` + `BROKER_ALLOW_MOCK=true` + `BROKER_SERVICE_TOKEN`：启动时 GET `{BROKER_URL}/version` 对拍通道，对不上直接 fatal。broker 必须在栈里（默认 profile 已含）。
-- **`RISK_SERVICE_RESOLVE_ENABLED=false`**：不显式给会尝试 POST `http://localhost:8089/api/risk/resolve`（容器里 localhost 是自己）然后拒起。要真快照才置 `true`，并保证 `RISK_SERVICE_RESOLVE_URL=http://risk:8089` 可达。
+- **`RISK_SERVICE_RESOLVE_ENABLED=false`**：不显式给会尝试 POST `http://localhost:8089/api/risk/resolve`（容器里 localhost 是自己）然后拒起。要真快照才置 `true`，并保证 `RISK_SERVICE_RESOLVE_URL=http://risk:8089` 可达。**置 `false` 时服务能起、但回测会失败**：run 的 `risk_rules_hash` 不再允许空串（E-V44-3），没有规则集身份就不产出结果。
 - `AUTH_INSECURE=true`（或 `AUTH_INSECURE_EXPOSURE=loopback-published`）：容器绑 `0.0.0.0`，无 secret 时必须显式声明才放行。
 - 容器内地址一律用 **compose 服务名**：`DATA_SERVICE_URL=http://data-service:8081`、`AI_SERVICE_URL=http://ai-service:8086`、`STRATEGY_ASSET_URL=http://strategy:8090`；只有「访问宿主机上的东西」才用 `host.docker.internal`。
 

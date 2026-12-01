@@ -158,6 +158,9 @@ func provenanceBaseOptions(t *testing.T) []EngineOption {
 	return []EngineOption{
 		WithLogger(zerolog.Nop()),
 		WithRiskManager(rm),
+		// 引擎要求每次写 provenance 的 run 带规则身份；需要测「未接 provider」
+		// 的用例在 sc.engineOpts 里显式传 WithRiskRulesProvider(nil) 覆盖。
+		WithRiskRulesProvider(qt66DefaultProvider()),
 	}
 }
 
@@ -580,9 +583,10 @@ func TestRunProvenance_RecordShapeIsComplete(t *testing.T) {
 	assert.NotEmpty(t, rec.FillTiming)
 	assert.NotEmpty(t, rec.StrategyRefInput)
 	assert.Equal(t, int64(42), rec.Seed)
-	// 内置策略没有独立字节码：artifact_hash / version_hash 如实为空。
+	// 内置策略没有独立字节码：artifact_hash 如实为空；规则身份必须非空
+	// （E-V44-3：空串不再有合法出口）。
 	assert.Empty(t, rec.ArtifactHash)
-	assert.Empty(t, rec.RiskRulesHash)
+	assert.Len(t, rec.RiskRulesHash, 64)
 
 	// ParamsJSON 必须是合法 JSON（DB 列是 JSONB，非法内容会被拒）。
 	assert.True(t, json.Valid(rec.ParamsJSON))

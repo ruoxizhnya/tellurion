@@ -302,6 +302,9 @@ func p1aReplayRun(t *testing.T, spec p1aReplaySpec, strategyName string) p1aRepl
 		prov,
 		backtest.WithLogger(zerolog.Nop()),
 		backtest.WithRunProvenanceWriter(capture),
+		// 引擎要求每次写 provenance 的 run 带规则身份（E-V44-3）；
+		// 这里只要稳定值，规则内容不是本用例的判据。
+		backtest.WithRiskRulesProvider(p1aReplayRiskRulesProvider{}),
 	)
 	require.NoError(t, err, "构造引擎失败")
 
@@ -495,6 +498,13 @@ func p1aReplayDigest(canonical string) string {
 }
 
 // ─── provenance 捕获 ──────────────────────────────────────────────────
+
+// p1aReplayRiskRulesProvider 给重放用例一个稳定的规则身份。
+type p1aReplayRiskRulesProvider struct{}
+
+func (p1aReplayRiskRulesProvider) ResolveRiskRulesHash(context.Context, string) (string, error) {
+	return strings.Repeat("a", 64), nil
+}
 
 // p1aReplayProvenanceCapture 是 RunProvenanceWriter 的替身：只接收引擎写下的
 // 那份输入身份，不改写、不补齐 —— 三 hash 必须是**生产路径算出来的**。

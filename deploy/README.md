@@ -153,3 +153,5 @@ JWT_SECRET=$JWT_SECRET go run ./tools/issue_service_token.go \
 core → risk 的 `POST /api/risk/resolve` 在**配置了但取不到**时按裁-11 让该
 run 直接 `failed`（`risk_rules_unavailable`）。所以 `RISK_SERVICE_RESOLVE_TOKEN`
 或 risk 的 `JWT_SECRET` 缺失时，回测不是"少一个元数据"，而是全量提交失败。
+`RISK_SERVICE_RESOLVE_ENABLED=false` 同样阻断回测（不再写空 `risk_rules_hash`，
+E-V44-3），它只让服务本身能以内置限额启动。

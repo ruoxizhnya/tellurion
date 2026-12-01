@@ -116,8 +116,8 @@ func WithoutRunProvenance() EngineOption {
 }
 
 // WithRiskRulesProvider 注入 risk 规则快照 hash 的取数口（QT-66）。
-// 传 nil 恢复「未接入 risk 服务」语义（provenance 的 risk_rules_hash 为空 +
-// not_configured）；非 nil 时每次 run 提交取一次 hash，取不到即 run 失败。
+// 传 nil 表示「未接线」：此后每个要写 provenance 的 run 都会失败，不再落空值；
+// 非 nil 时每次 run 提交取一次 hash，取不到同样即 run 失败。
 func WithRiskRulesProvider(p RiskRulesProvider) EngineOption {
 	return func(e *Engine) {
 		e.SetRiskRulesProvider(p)

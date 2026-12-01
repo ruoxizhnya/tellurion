@@ -65,8 +65,9 @@ type RiskRulesProvider interface {
 
 // SetRiskRulesProvider 注入 risk 规则快照 hash 的取数口（QT-66 · 裁-10）。
 //
-// nil = 本部署未接入 risk 服务：provenance 的 risk_rules_hash 记空串并标
-// not_configured。装配层（cmd/analysis/wiring）在启动时调用一次。
+// nil = 取数口未接线：此后每个要写 provenance 的 run 都会以
+// ErrRiskRulesUnavailable 失败 —— 规则集身份不再允许空串（E-V44-3）。
+// 装配层（cmd/analysis/wiring）在启动时调用一次。
 func (e *Engine) SetRiskRulesProvider(p RiskRulesProvider) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -80,16 +81,15 @@ func (e *Engine) HasRiskRulesProvider() bool {
 	return e.riskRulesProvider != nil
 }
 
-// risk_rules_hash 的两种合法状态。空串只对应 not_configured（裁-11）。
-const (
-	riskRulesStatusResolved      = "resolved"
-	riskRulesStatusNotConfigured = "not_configured"
-)
+// risk_rules_hash 的唯一合法状态：resolved。空串不再是合法结果 —— 一份答不出
+// 「这次用哪套规则」的 run 不能落库（E-V44-3）。
+const riskRulesStatusResolved = "resolved"
 
-// ErrRiskRulesUnavailable 表示「配置了 risk 服务，但取不到规则快照 hash」。
+// ErrRiskRulesUnavailable 表示「取不到本次 run 的规则快照 hash」。
 //
-// 裁-11：这类失败一律让 run = failed，错误码 `risk_rules_unavailable`；
-// 只有「本部署未接入 risk 服务」才允许空串并记 `not_configured`。
+// 未接 provider 与接了就报错/返回空串同属这一类：run = failed，错误码
+// `risk_rules_unavailable`。不再有「本部署未接入 ⇒ 空串」的旁路 ——
+// 空值会让「同 hash 不同结果」无声发生，也让规则集身份无法被审计。
 var ErrRiskRulesUnavailable = errors.New("risk_rules_unavailable")
 
 // riskRulesResolution 是一次 run 的规则 hash 取值结果。
@@ -100,16 +100,15 @@ type riskRulesResolution struct {
 
 // resolveRiskRulesForRun 调 provider 取本次 run 的规则快照 hash。
 //
-// 失败口径（裁-11）：
-//   - provider 未注入 ⇒ not_configured（唯一允许空串的分支）；
-//   - provider 报错 / 返回空串 ⇒ ErrRiskRulesUnavailable，run 失败。
+// 失败口径：provider 未注入 / 报错 / 返回空串一律 ErrRiskRulesUnavailable，
+// run 失败 —— 没有「空值也算成功」的分支。
 func (e *Engine) resolveRiskRulesForRun(ctx context.Context) (riskRulesResolution, error) {
 	e.mu.RLock()
 	p := e.riskRulesProvider
 	e.mu.RUnlock()
 
 	if p == nil {
-		return riskRulesResolution{Status: riskRulesStatusNotConfigured}, nil
+		return riskRulesResolution{}, fmt.Errorf("%w: risk rules provider is not attached — refusing to run without a content-addressed rules identity", ErrRiskRulesUnavailable)
 	}
 
 	// pin 今天恒为空：RunSpec 里还没有「锁定规则 hash」的字段（QT-03 冻结面）。
@@ -119,8 +118,8 @@ func (e *Engine) resolveRiskRulesForRun(ctx context.Context) (riskRulesResolutio
 		return riskRulesResolution{}, fmt.Errorf("%w: %v", ErrRiskRulesUnavailable, err)
 	}
 	if strings.TrimSpace(hash) == "" {
-		// 「接了但返回空」不是「没接入」：空串的合法含义只有 not_configured，
-		// 这里静默放行会让两次 run 一个空、一个有值却都算成功。
+		// 空串不是「没接入」的合法表达：静默放行会让两次 run 一个空、一个有值
+		// 却都算成功，规则集身份因此不可审计。
 		return riskRulesResolution{}, fmt.Errorf("%w: provider returned an empty hash", ErrRiskRulesUnavailable)
 	}
 	return riskRulesResolution{Hash: hash, Status: riskRulesStatusResolved}, nil
@@ -295,6 +294,7 @@ func (e *Engine) recordRunProvenance(
 
 	// QT-66：规则快照 hash 在 run 提交时取一次（裁-10）。取值失败 = run 失败：
 	// 记一个空的、或者拿旧规则顶替的 hash，都会让「同 hash 不同结果」无声发生。
+	// 未接 provider 也走这条失败路径 —— 空串不再有合法出口（E-V44-3）。
 	riskRules, err := e.resolveRiskRulesForRun(ctx)
 	if err != nil {
 		logger.Error().Err(err).Str("risk_rules_status", "unavailable").
@@ -511,9 +511,8 @@ func (e *Engine) buildRunProvenance(
 		PriceLimitRule: provenancePriceLimitRule,
 
 		// QT-66（裁-11）：run 起始时刻生效的规则快照 hash，来源只有
-		// tellurion-risk。空串只剩一种合法含义 —— 本部署未接入 risk 服务
-		// （status = not_configured）；「接了但取不到」已在
-		// recordRunProvenance 里以 ErrRiskRulesUnavailable 终止本次 run。
+		// tellurion-risk。取不到时 recordRunProvenance 已以
+		// ErrRiskRulesUnavailable 终止本次 run —— 空串到不了这里（E-V44-3）。
 		RiskRulesHash:       riskRulesHash,
 		DatasetSnapshotHash: datasetHash,
 

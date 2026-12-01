@@ -178,7 +178,7 @@ type Engine struct {
 	provenanceOff bool
 
 	// riskRulesProvider 是 QT-66 的规则快照 hash 取数口（裁-10）。
-	// nil = 本部署未接入 risk 服务（provenance 记 not_configured + 空串）；
+	// nil = 未接线：每次要写 provenance 的 run 都会失败（不再写空串）；
 	// 非 nil 时每次 run 提交调用一次，取不到 hash 即 run 失败（裁-11）。
 	riskRulesProvider RiskRulesProvider
 

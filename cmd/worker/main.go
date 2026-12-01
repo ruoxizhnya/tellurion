@@ -73,13 +73,17 @@ func run() error {
 	defer store.Close()
 
 	// 与 analysis 的 strategy-runtime 模块同一套注入：引擎、store、风控。
-	// DataAdapter / 市场路由 / risk rules 取数口属 analysis 的装配细节，
-	// worker 今天不搬（见 docs/TASKS.md 的施工记录「未落」）。
+	// DataAdapter / 市场路由属 analysis 的装配细节，worker 不搬；
+	// 但 risk rules 取数口必须接 —— 引擎现在拒绝「写 provenance 但没有规则身份」
+	// 的 run，漏这条会让整条异步车道在提交时全部失败（E-V44-3）。
 	engine, market, err := bootstrap.BuildBacktestEngine(v, store, logger)
 	if err != nil {
 		return fmt.Errorf("build backtest engine: %w", err)
 	}
 	engine.SetStore(store)
+	if err := wiring.AttachRiskRulesFromConfig(engine, v, logger); err != nil {
+		return fmt.Errorf("attach risk rules resolve: %w", err)
+	}
 	// SVC-CORE-RISK-RETIRE（2026-11-09）：限额真相源在 risk 服务快照。
 	// worker 与 analysis 必须用同一份限额（否则同一条 run 在两个进程里算出
 	// 不同的数），所以走**同一个** LoadRiskPolicy；取不到即拒绝启动 ——

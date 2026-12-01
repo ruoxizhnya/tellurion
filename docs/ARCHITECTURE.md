@@ -53,7 +53,8 @@ Browser (Vue SPA，tellurion-ui 仓 :5173 dev / nginx :8080)
   │                                留给 ai-service（ADR-036 G0）。该服务只在
   │                                `--profile full` 里，默认栈不含它；
   │                                单主机裸跑需自行拉起或用
-  │                                `RISK_SERVICE_RESOLVE_ENABLED=false` 走内置限额）
+  │                                `RISK_SERVICE_RESOLVE_ENABLED=false` 走内置限额。
+  │                                ⚠️ 该开关为 false 时回测会因「没有规则集身份」失败）
   │                                两个出站调用，都不在热路径：run 提交时取规则快照
   │                                hash（QT-66，`POST /api/risk/resolve`）；告警经
   │                                `quant.alert_outbox` 落一行再按批回传
@@ -105,6 +106,8 @@ Browser (Vue SPA，tellurion-ui 仓 :5173 dev / nginx :8080)
 > 兜底，启动日志 `source=builtin_default`），因为 risk 只在 `full` profile；
 > full 里要用真规则，`up` 前显式 `RISK_SERVICE_RESOLVE_ENABLED=true`，
 > `deploy/wait-for-deps.sh` 会按 `RISK_SERVICE_RESOLVE_URL` 等 risk 就绪。
+> **注意**：`false` 只让服务起得来；回测仍会失败 —— `risk_rules_hash` 是 run
+> 身份的一部分且不再允许空串（E-V44-3），没有规则集身份就不产出结果。
 
 ---
 

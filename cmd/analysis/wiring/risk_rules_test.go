@@ -183,7 +183,7 @@ func newQT66Engine(t *testing.T) *backtest.Engine {
 	return eng
 }
 
-func TestAttachRiskRulesFromConfig_DisabledMeansNotConfigured(t *testing.T) {
+func TestAttachRiskRulesFromConfig_DisabledLeavesProviderUnattached(t *testing.T) {
 	var logs strings.Builder
 	logger := zerolog.New(&logs)
 
@@ -191,7 +191,9 @@ func TestAttachRiskRulesFromConfig_DisabledMeansNotConfigured(t *testing.T) {
 	require.NoError(t, AttachRiskRulesFromConfig(eng, viper.New(), logger))
 
 	assert.False(t, eng.HasRiskRulesProvider(), "未启用时不许悄悄接一个 provider")
-	assert.Contains(t, logs.String(), "not_configured")
+	assert.Contains(t, logs.String(), "not_attached")
+	assert.Contains(t, logs.String(), "risk_rules_unavailable",
+		"日志必须点名后果：这些 run 会在提交时失败")
 }
 
 func TestAttachRiskRulesFromConfig_EnabledAttaches(t *testing.T) {

@@ -69,6 +69,8 @@ func newTestEngine(t *testing.T) *Engine {
 
 	eng, err := NewEngine(v, nil, zerolog.Nop())
 	require.NoError(t, err)
+	// 夹具默认给一个规则身份：引擎现在拒绝「写 provenance 但没有规则 hash」。
+	eng.SetRiskRulesProvider(qt66DefaultProvider())
 	return eng
 }
 

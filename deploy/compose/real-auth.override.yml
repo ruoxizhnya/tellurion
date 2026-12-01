@@ -70,7 +70,9 @@ services:
       DATABASE_USER: postgres
       DATABASE_PASSWORD: postgres
       DATABASE_DATABASE: tellurion
-      # 本栈不带 risk 快照依赖：显式 false，否则装配期会 POST localhost:8089 后拒起
+      # 本栈不带 risk 快照依赖：显式 false，否则装配期会 POST localhost:8089 后拒起。
+      # 代价：本栈能起服务但不能跑回测 —— run 的 risk_rules_hash 不再允许空串
+      # （E-V44-3），没有规则集身份就失败。
       RISK_SERVICE_RESOLVE_ENABLED: "false"
       # 资产解析目标：strategy 在本栈内，用 compose 服务名（容器内 8090）；
       # 基线的默认值 host.docker.internal:8090 是本机直跑 strategy 的视角，

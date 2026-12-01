@@ -110,7 +110,7 @@ FATAL ... kernel assembly failed error="<具体原因>"
 | `broker_http: BROKER_CHANNEL="x" is invalid (allowed: mock|live)` | 拼写错误 | 改成 `mock` 或 `live` |
 | `broker_http: cannot verify peer channel via <endpoint>: ... — fail-closed` | 对端不可达 / 非 2xx / 无 `/version` | 先起 broker；旧镜像缺 `channel` 时重建镜像 |
 | `broker_http: channel mismatch: BROKER_CHANNEL=live but peer reports "mock" ...` | 声明与对端自报不一致 | 改声明或改对端；**不许**放宽成「无法验证就放行」 |
-| `risk ...` 快照类错误 | `RISK_SERVICE_RESOLVE_ENABLED=true` 时取不到 approved 规则 | 起 risk 并确认库里有 approved 规则；或显式改 `false` 用内置限额 |
+| `risk ...` 快照类错误 | `RISK_SERVICE_RESOLVE_ENABLED=true` 时取不到 approved 规则 | 起 risk 并确认库里有 approved 规则；`false` 只能让服务起，**回测会因规则身份缺失失败**（E-V44-3） |
 | `strategy ...` 资产类错误 | 策略资产服务不可用且策略用了 `strategy_ref` | 起 strategy；或改用内置策略 |
 
 **启动 WARN（不是错误，进程继续）—— `reason=loopback_gateway`**：
