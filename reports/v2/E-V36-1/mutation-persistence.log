@@ -1,0 +1,48 @@
+# V-36.P3 破坏验证（独立 worktree @ b537b71，真做真还原）
+# 命令：go test ./pkg/risk -run <case> -count=1（在 worktree 内跑）
+
+## M1 restart ignores persisted active (auto-unseal on restart)
+变异后 EXIT=1 (期望非 0)
+--- FAIL: TestBreakerTakeoverSurvivesRestart (0.00s)
+    breaker_persist_test.go:104: 
+        	Error Trace:	C:/Users/ruoxi/AppData/Local/Temp/tellurion-breaker-mut/pkg/risk/breaker_persist_test.go:104
+        	Error:      	Should be true
+        	Test:       	TestBreakerTakeoverSurvivesRestart
+        	Messages:   	重启后必须知道自己仍在接管态
+FAIL
+FAIL	tellurion/pkg/risk	0.072s
+FAIL
+
+还原后 EXIT=0 (期望 0)
+ok  	tellurion/pkg/risk	0.088s
+
+## M2 load failure folded into clear (unreadable treated as not in takeover)
+变异后 EXIT=1 (期望非 0)
+--- FAIL: TestBreakerTakeoverUnreadableIsNotClear (0.00s)
+    breaker_persist_test.go:120: 
+        	Error Trace:	C:/Users/ruoxi/AppData/Local/Temp/tellurion-breaker-mut/pkg/risk/breaker_persist_test.go:120
+        	Error:      	An error is expected but got nil.
+        	Test:       	TestBreakerTakeoverUnreadableIsNotClear
+        	Messages:   	读失败必须外抛，不得静默
+FAIL
+FAIL	tellurion/pkg/risk	0.092s
+FAIL
+
+还原后 EXIT=0 (期望 0)
+ok  	tellurion/pkg/risk	0.069s
+
+## M3 release skips durable write (memory-only unseal / no audit)
+变异后 EXIT=1 (期望非 0)
+--- FAIL: TestBreakerTakeoverReleaseRequiresProvenanceAndDurability (0.00s)
+    breaker_persist_test.go:160: 
+        	Error Trace:	C:/Users/ruoxi/AppData/Local/Temp/tellurion-breaker-mut/pkg/risk/breaker_persist_test.go:160
+        	Error:      	An error is expected but got nil.
+        	Test:       	TestBreakerTakeoverReleaseRequiresProvenanceAndDurability
+FAIL
+FAIL	tellurion/pkg/risk	0.073s
+FAIL
+
+还原后 EXIT=0 (期望 0)
+ok  	tellurion/pkg/risk	0.079s
+
+还原文件 sha256=9528DADFE93E5F3E501798831C2D6DFA07BF68B6B5F9FE5C1B20014CB75C9EF3

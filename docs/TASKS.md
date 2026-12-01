@@ -56,6 +56,25 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **⑥ 边界**：触发源归属由各自的产出方决定（权益曲线归组合状态机，ADT 归 `pkg/backtest` 口径，时戳归行情面）；`pkg/risk` 只消费，不生产。
 - **重开条件**：① 任一门出现**真实生产者**（例如权益曲线观测开始喂进生产风控、或行情面提供带时戳的快照）；或 ② 出现第一个生产 `Blend` 生产者（与 `CORE-V2-W5-V42-ROUTER-PROD-WIRING` 的重开条件②同源）；或 ③ 实盘通道开启前的门禁评审要求手工单必须逐门可评。三条任一成立即重开。
 
+### CORE-V2-W5-V36-BREAKER-TAKEOVER · 熔断接管态持久化与读面（重启不解封、解除必留痕）[P0] ✅ 2026-12-01
+
+> 档 5（v2 门禁）· 来源：用户 2026-12-01 裁决「`BreakerState` 是进程内状态机，生产链从未观测过，也没有任何持久化的接管标志，等于熔断在真实下单一律不存在；先查再写」· 关联：`CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` ② 的熔断一行
+
+- **① 目标**：把熔断接管态从「进程内、重启即归零」改成**持久化真相 + 只读面**：重启后必须知道自己仍在接管态；解除必须落库留痕（谁/何时/为什么）；读不到接管状态时**不得**当成未接管。
+- **② 上下文（施工前实测）**：`BreakerState` 只有 `tripped` 进程内布尔，`Release(reason)` 只清内存；`SetBreaker` 全仓无生产调用点；`ManualOrderPreset()` 把 breaker 标 `not_evaluated`；`main.go` 的手工单链只装 `Bounds`；realauth/next 两套栈的库都没有任何接管状态表。权益观测同样是空的：broker `GetAccount().TotalAssets` 只是点值，core 没有活体权益曲线表/写入者/调度。
+- **③ 要求（已按此施工）**：① 阈值按指针三态（`nil` = 未登记 ⇒ 不可判；显式 `0` 非法；关闭走独立开关），与 contracts `ParameterBounds.max_drawdown_limit` / `daily_loss_limit` 同口径；② 接管状态落 `quant.risk_breaker_state`（每 scope 一行 = 当前真相），trip/release 各写一条只增事件 `quant.risk_breaker_events`；③ 读失败 ⇒ `TakeoverUnknown`，`CheckOpen` 拒绝，HTTP 读面 503 `unknown`；④ 解除只允许 `ReleaseBy(actor, reason)`，先落库成功再改内存；⑤ 读面 `GET /api/risk/breaker` 未接线 503 `unwired`、读失败 503 `unknown`，两种情况都不得出现 `active` 键。
+- **④ 约束与非目标**：不碰 `pkg/risk/order_chain.go` 的闸门顺序（仅把装配条件从「非 0」改为 `HasAnyDimension`）、不碰 `cmd/analysis/handlers_execution*.go`；不把接管态接进订单路径（见 ⑥）；**不造权益曲线**；不新增 `E-*` 编号（复用 `E-V36-1`）。
+- **⑤ 验收（可机械执行）**：`go test ./pkg/risk -run 'TestBreakerTakeover|TestBreakerConfigTriState'`；`go test ./pkg/storage -run 'TestBreakerTakeover'`（真库腿需 `TEST_DATABASE_DSN`）；`go test ./cmd/analysis -run 'TestBreakerTakeoverReadFace|TestRouteContract_CodeToSpec'`；`go test ./internal/repoguard ./e2e/v2`。把「重启后忽略持久化 active」「读失败折成 clear」「解除不落库/不写 actor」任一放回去 ⇒ 对应用例红（破坏验证见施工记录）。
+- **⑥ 边界**：**权益曲线观测生产者仍缺** —— 要接真实熔断，需在 data/broker 侧新增「实盘账户权益日度快照」的持久化与调度，再按 `metrics.CalculateMaxDrawdown` 口径算回撤/日亏后调 `ObserveContext`；今天没有这条数据面，故生产订单路径仍不消费接管态（`ManualOrderPreset` 不改）。解除也暂无 HTTP 写口：只能经 `ReleaseBy` 或 SQL，而 SQL 会被状态行 CHECK 强制写 provenance。
+- **施工记录（2026-12-01）**：
+  - **三态订正**：删除「`0 = 该维不启用`」；`BreakerConfig.MaxDrawdown/DailyLossLimit` 改为 `*float64`，显式 0 在 `Validate` 拒，关闭用 `DisableMaxLoss` / `DisableDailyLoss`；`CheckOpen` 对未登记维度报「不可判」并点名缺哪个阈值（不可判 ≠ 未超限）。
+  - **落库分工**：状态行是唯一当前真相，事件表只增（触发器拒 UPDATE/DELETE）。选 core 自有 `quant` schema 的理由：结果面 `run.backtest_results` 是回测产物，config 被 `CORE-RISK-RETIRE` 护栏禁止承载限额，进程内状态重启即丢。
+  - **非法解除的三道闸**：应用层 `ReleaseBy` 要求 actor/reason 且落库成功才改内存；存储层 `RecordBreakerRelease` 只接受 active 行且 actor/reason 非空；库层 CHECK 要求 inactive 行必须带 `last_released_at/by/reason`。
+  - **判据与真库口径**：真库腿跑在专用库 `tellurion_breaker_takeover_test`（宿主 PG 16.15 `127.0.0.1:5432`，一次性建库 + Migration 078 DDL），不碰 `tellurion-next` / `tellurion-realauth` 活栈。
+  - **破坏验证**：见 `reports/v2/E-V36-1/persistence.md` 与同目录 `mutation-persistence.log`（独立 worktree，逐字节还原）。
+  - **已知缺口（如实）**：① 权益曲线观测生产者不存在（见 ⑥）；② 接管态尚未接进 `/api/execution/orders` 与策略 run 的开仓判定；③ `consecutive_loss_limit` 有契约字段但 `BreakerState` 没有消费者。
+
+
 ### CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE · 门序身份落结果面（写入门径强制表态 + 重算不可比即拒）[P0] ✅ 2026-12-01
 
 > 档 5（v2 门禁）· 来源：2026-12-01 独立复核 Q2「`RequireComparable` 与 `NewClipProvenance` 全仓零生产调用点，`RunProvenanceRecord` 那 14 列里也没有门序字段——『门序进 provenance、旧版本重算一律拒』现在还只是声明」· 关联：`docs/design/adr-046-amendment-gate-order.md` §3「落库现状」

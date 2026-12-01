@@ -1,0 +1,8 @@
+=== RUN   TestBreakerTakeoverDDL
+=== PAUSE TestBreakerTakeoverDDL
+=== RUN   TestBreakerTakeoverPersistenceSemantics
+--- PASS: TestBreakerTakeoverPersistenceSemantics (0.11s)
+=== CONT  TestBreakerTakeoverDDL
+--- PASS: TestBreakerTakeoverDDL (0.00s)
+PASS
+ok  	tellurion/pkg/storage	0.188s
