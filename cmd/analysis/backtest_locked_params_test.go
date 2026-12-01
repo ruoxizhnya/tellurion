@@ -40,7 +40,7 @@ import (
 // lockZeroEngine 对应 `&backtest.Engine{}`（只走错误映射/路由腿的零值引擎）：
 // 没有装配执行桥，口径是 0/0。
 const (
-	lockReadPath   = `"locked_params":{"fill_timing":"next_open","slippage_rate":0.001,"commission_rate":0.0003}`
+	lockReadPath = `"locked_params":{"fill_timing":"next_open","slippage_rate":0.001,"commission_rate":0.0003}`
 	// lockReadPathSameClose 用于显式钉收盘成交的请求（nautilus 只实现收盘成交）。
 	lockReadPathSameClose = `"locked_params":{"fill_timing":"same_close","slippage_rate":0.001,"commission_rate":0.0003}`
 	lockZeroEngine        = `"locked_params":{"fill_timing":"next_open","slippage_rate":0,"commission_rate":0}`
