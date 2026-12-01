@@ -548,8 +548,10 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 	// 前者输入腿是 `CheckOrder` 同一份限额（`ManualOrderBounds`），后者是持久化接管态
 	// （`quant.risk_breaker_state` + 读面）。接管态读面未接线（无 PG）的装配下，熔断门
 	// 仍报 `not_evaluated` —— 两套适用集按「本链真的装了什么」选，不在运行期猜。
-	// 其余四道（新鲜度/冷静期/换手/流动性）仍缺生产者或取数口，逐门报
-	// `not_evaluated`，不补默认值。台账：CORE-V2-W5-V42-MANUAL-ORDER-SOURCES。
+	// 冷静期（V-35.P1）同日接上持久化读面：`quant.risk_cooldown_state` 有 active ⇒ 拒，
+	// 读不到 ⇒ 拒（未知不是未冷却），明确 clear ⇒ pass（它不依赖权益曲线，clear 是真结论）。
+	// 其余三道（新鲜度/换手/流动性）仍缺生产者或取数口，逐门报 `not_evaluated`，
+	// 不补默认值。台账：CORE-V2-W5-V42-MANUAL-ORDER-SOURCES。
 	var orderChain *risk.OrderChain
 	stdGate, gateOK := deps.RiskGate.(*risk.StandardRiskEngine)
 	switch {
@@ -577,6 +579,42 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 			chainCfg.Breaker = risk.BreakerConfig{TakeoverOnly: true}
 			applicable = append(applicable, risk.GateBreaker)
 			breakerWired = true
+		}
+		// 冷静期（V-35.P1）：真相 = 持久化状态行 + 放行记录（`quant.risk_cooldown_state`）。
+		// 与熔断的关键差别：它不依赖权益曲线，所以「查清了没在冷却」是真裁决 ——
+		// 库里 active ⇒ 拒；读不到 ⇒ 拒（未知不是未冷却）；明确 clear ⇒ pass。
+		// 冷启动的内存状态机是空表，拿它判会每次重启清空冷却，所以只挂持久化读面。
+		cooldownWired := false
+		if deps.Store != nil {
+			cooldownPolicy, policyErr := assembleCooldownPolicy(deps)
+			if policyErr != nil {
+				deps.Logger.Fatal().Err(policyErr).Msg("manual-order cooldown policy assembly failed")
+			}
+			cooldownState, stateErr := risk.NewCooldownState(risk.CooldownConfig{
+				Scope: risk.CooldownScopeSymbol, Window: cooldownPolicy.WindowDays,
+			})
+			if stateErr != nil {
+				deps.Logger.Fatal().Err(stateErr).Msg("manual-order cooldown state assembly failed")
+			}
+			persistentCooldown, pcErr := risk.NewPersistentCooldown(
+				cooldownState, deps.Store, risk.CooldownScopeDefault, cooldownPolicy)
+			if pcErr != nil {
+				deps.Logger.Fatal().Err(pcErr).Msg("manual-order cooldown persistence assembly failed")
+			}
+			chainCfg.PersistentCooldown = persistentCooldown
+			applicable = append(applicable, risk.GateCooldown)
+			cooldownWired = true
+			// 启动恢复：把库里 active 的冷却按剩余交易日放回内存，并给已到期的行补
+			// expired 留痕。读失败不阻止启动（门按库判，读不到就拒），但必须响亮。
+			if report, restoreErr := persistentCooldown.Restore(context.Background(), time.Now()); restoreErr != nil {
+				deps.Logger.Error().Err(restoreErr).Str("cooldown_scope", risk.CooldownScopeDefault).
+					Msg("manual-order cooldown state unreadable — gate rejects until readable (unknown 不等于未冷却)")
+			} else {
+				deps.Logger.Info().Str("cooldown_scope", report.Scope).
+					Strs("cooldown_restored", report.Restored).
+					Strs("cooldown_expired", report.Expired).
+					Msg("manual-order cooldown gate wired: state restored from quant.risk_cooldown_state (V-35.P1)")
+			}
 		}
 		// 新鲜度：阈值 + 日历 + 带 as-of 的取数口三者齐了才声明适用。
 		// 判不了的唯一诚实结局是 not_evaluated（由门自己给出原因），不是 pass。
@@ -631,11 +669,12 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 			Float64("max_position_weight", manualBounds.MaxPositionWeight).
 			Float64("max_leverage", manualBounds.MaxLeverage).
 			Bool("breaker_takeover_wired", breakerWired).
+			Bool("cooldown_wired", cooldownWired).
 			Bool("freshness_wired", freshnessWired).
 			Int("gates_evaluated", len(manualPreset.Applicable)).
 			Int("gates_not_evaluated", len(manualPreset.NotEvaluated)).
 			Str("pending_prerequisite", "CORE-V2-W5-V42-MANUAL-ORDER-SOURCES").
-			Msg("order gate chain wired for manual orders (bounds adjudicated; breaker adjudicates takeover state only when wired; remaining gates report not_evaluated, never pass)")
+			Msg("order gate chain wired for manual orders (bounds + cooldown adjudicated; breaker adjudicates takeover state only when wired; remaining gates report not_evaluated, never pass)")
 	}
 	NewExecutionHandler(deps.ExecutionTrader, deps.Logger, deps.EmergencyToken,
 		WithExecutionAuth(deps.AuthSvc), WithExecutionRiskGate(deps.RiskGate),
@@ -753,6 +792,51 @@ func assembleSessionFreshness(deps *ServerDeps, logger zerolog.Logger) (*risk.Se
 		Msg("freshness gate wired (trading clock + wall clock; either bound exceeded ⇒ reject; unreadable as-of/calendar ⇒ not_evaluated)")
 	return cfg, true
 }
+
+// assembleCooldownPolicy 解析冷静期判据参数（V-35.P1）。
+//
+// 默认值与 `pkg/bootstrap` 的 `backtest.cooldown.*` **同源**（3 交易日窗口 / 3 交易日
+// 统计窗 / 300bps 阈值），两侧对「一个冷却窗口有多长」不会各说一套。
+//
+// 为什么本服务需要它：`NewPersistentCooldown` 要求「状态机窗口 = 判据窗口」（读面与
+// 写面共用一个窗口定义）。**本服务不触发冷却** —— 触发发生在成交侧；这里只取值用于
+// 装配读面与窗口同源校验，不据此判任何阈值、也不据此放行任何订单。
+//
+// 用 `IsSet` 而不是「读到 0 就用默认」：显式写 0/负数/非有限阈值是**配错**，必须由
+// `Validate` 拒掉并让装配失败（「写了 0 结果悄悄按默认跑」正是留痕最怕的假绿）。
+func assembleCooldownPolicy(deps *ServerDeps) (risk.CooldownTriggerPolicy, error) {
+	policy := risk.CooldownTriggerPolicy{
+		Version:          cooldownPolicyVersion,
+		WindowDays:       cooldownDefaultWindowTradingDays,
+		LossWindowDays:   cooldownDefaultLossWindowTradingDays,
+		LossThresholdBps: cooldownDefaultLossThresholdBps,
+		EquityBasis:      risk.CooldownEquityBasisMarkToMarket,
+	}
+	if deps != nil && deps.Viper != nil {
+		if deps.Viper.IsSet("risk.cooldown.window_trading_days") {
+			policy.WindowDays = deps.Viper.GetInt("risk.cooldown.window_trading_days")
+		}
+		if deps.Viper.IsSet("risk.cooldown.loss_window_trading_days") {
+			policy.LossWindowDays = deps.Viper.GetInt("risk.cooldown.loss_window_trading_days")
+		}
+		if deps.Viper.IsSet("risk.cooldown.loss_threshold_bps") {
+			policy.LossThresholdBps = deps.Viper.GetFloat64("risk.cooldown.loss_threshold_bps")
+		}
+	}
+	if err := policy.Validate(); err != nil {
+		return risk.CooldownTriggerPolicy{}, err
+	}
+	return policy, nil
+}
+
+const (
+	cooldownPolicyVersion = "cooldown-loss-window-v1"
+	// 与 `pkg/bootstrap` 的 `backtest.cooldown.*` 默认值一致；改这里必须同批改那边，
+	// 否则同一份冷却在触发侧与读面侧会是两个窗口。
+	cooldownDefaultWindowTradingDays     = 3
+	cooldownDefaultLossWindowTradingDays = 3
+	cooldownDefaultLossThresholdBps      = 300
+)
 
 // loadDefaultSuitabilityProfile reads the suitability profile from
 // the analysis-service viper config under `trading.default_user_profile.*`.

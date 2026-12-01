@@ -374,6 +374,23 @@ copilot:
 #     max_trading_age: 4h
 #     max_wall_age: 72h
 
+# 冷静期（V-35.P1）：手工单链的冷静期门读 `quant.risk_cooldown_state`（持久化真相：
+# 状态行 + 只增的触发/解除事件）。**本服务不触发冷却** —— 触发发生在成交侧
+# （`PersistentCooldown.TriggerIfWarranted` 落库）。
+#
+# 下面三个键只用于装配读面时的「窗口同源」校验（`NewPersistentCooldown` 要求状态机
+# 窗口 = 判据窗口），**不参与任何放行判断**：门按库里的解冻日判到期，不在这里算窗口。
+# 缺省 = 下列取值（与 `pkg/bootstrap` 的 `backtest.cooldown.*` 同源；改一处必须同批
+# 改另一处，否则触发侧与读面侧对「一个窗口有多长」会各说一套）。
+#
+# 显式写 0 / 负数 / 非有限阈值 ⇒ 服务**拒绝启动**（不悄悄回落默认值：那会让「配了」
+# 与「没配」看起来一样）。
+# risk:
+#   cooldown:
+#     window_trading_days: 3        # 冷却窗口（交易日）
+#     loss_window_trading_days: 3   # 亏损统计窗口（交易日）
+#     loss_threshold_bps: 300       # 触发阈值（bps of equity）
+
 # A-share trading rules
 #
 # AUD-37：这一整块由**回测引擎**读取 —— pkg/backtest 的 NewEngine 现在读

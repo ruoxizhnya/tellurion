@@ -267,6 +267,41 @@
 | 两套语义不得并存 | `TestSessionFreshnessConfigIsExclusive` | 允许墙钟与交易时钟同时配置 ⇒ 红 |
 | 事实自醒（真栈） | `e2e/v2/TestManualOrderChainAdjudicated_AssertionIsLive` + `_RealStack` | freshness 行退回「取数口没接」、记成 pass、明细缺行 ⇒ 各自红 |
 
+### 12.3 手工单接入冷静期（2026-12-01 接线，V-35.P1）
+
+**这道门要判什么**：某个冷却键（按标的）此刻是否仍在冷静期。状态**完全由持久化行 + 放行记录决定**（`quant.risk_cooldown_state` + `quant.risk_cooldown_events`），不依赖权益曲线 —— 所以「查清了没在冷却」是一次**真裁决**，与熔断门（只能判完一半）不同。
+
+**三种结局（互不伪装）**：
+
+| 事实 | 门的结论 | reason 写什么 |
+|---|---|---|
+| 冷却键存在、active 且未到解冻日 | `reject` | 解冻日 + 剩余天数 + 触发理由（凭什么冷的） |
+| 状态读不到 / `unknown`（含 active 行缺解冻日） | `reject` | 「状态读不到/未知」+ **未知不是未冷却** |
+| 明确 clear（无记录 / 已解除 / 窗口已到期） | **`pass`** | 读自哪个 scope + 结论（无记录 / 最近一次解除谁放的 / 已到期） |
+
+**装配口径**：
+
+- `OrderChainConfig.PersistentCooldown`（`*risk.PersistentCooldown`）是冷静期的**只读真相面**；与内存 `Cooldown` 互斥（同时配 = 装配错误：同一道门两个真相源）。
+- 启动时 `Restore(ctx, today)`：把库里 active 的冷却按剩余交易日放回内存，并给已到期的行补 `expired` 留痕（到期不等于放行，两者 kind 不同）。读失败不阻止启动，但门在库可读之前一律拒绝。
+- 请求期按**决策时刻**判「今天」（链内不读钟，ADR-044 D3）：没有决策时刻 ⇒ 拒绝（算不出是否已过解冻日，按未知处理）。
+- **声明适用却没挂读面 ⇒ `Evaluate` 返回装配错误（503）**，照熔断 `TakeoverOnly` 那条：冷启动的内存状态机是空表，拿它判「没在冷却」等于每次重启把库里的冷却清空。策略 run 例外（它的冷却由同一 run 的 tick 推进，内存就是真相）。
+- **顺序没变**：不新增门、不调换位置，`gate-order-v1` 与 hash 保持不变（golden 未动）。变的是「这道门真的开始判了」。
+
+**计数变化（必须同批改断言）**：真实栈从 `evaluated=1 / not_evaluated=5` 变为 **`evaluated=2`（硬边界 + 冷静期）/ `not_evaluated=4`**（三道不适用 + 熔断「适用但只查到一半」）。接线证据是 cooldown 行的 reason：必须点名「读自持久化」——只写「没在冷却」等于把「不知道」洗成「没问题」。
+
+**已知缺口（如实）**：触发侧落库（成交 → `PersistentCooldown.TriggerIfWarranted`）今天没有生产调用点，所以真实栈的库是空的、这道门会稳定 `pass`。这是「库里确实没有冷却记录」的真话，**不等于冷却机制在生效**；触发侧接线另立台账（见 `docs/TASKS.md` 的 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` ④ 与 `CORE-V2-W5-V35-COOLDOWN-PRODUCER`）。
+
+**判据（改坏必须红）**：
+
+| 判据 | 用例 | 破坏方式 |
+|---|---|---|
+| active 不得放行 | `pkg/risk/TestManualOrderCooldownGate/冷却键 active` | 把 reject 改成 pass ⇒ 红 |
+| 读失败不得折成 clear | 同上 `/状态读不到`、`/active 记录缺解冻日` | 把 unknown 折成 clear/pass ⇒ 红 |
+| clear 是真裁决 | 同上 `/明确 clear（无记录）`、`/已解除的键` | 把 pass 改成 not_evaluated 或 reject ⇒ 红 |
+| 已到期不是仍在冷却 | 同上 `/已到期的 active 行` | 把到期读成 active ⇒ 红 |
+| 内存空表不得冒充查过 | 同上 `/声明适用却只挂了内存状态机` | 去掉装配错误 ⇒ 红（含 `TestManualOrderChainAdjudicated_AssertionIsLive/冷静期门退回「不适用」`） |
+| 事实自醒（真栈） | `e2e/v2/TestManualOrderChainAdjudicated_AssertionIsLive` + `_RealStack` | 冷静期行退回不适用、reason 仍是「没有冷却触发源」、说不出读的是哪份真相、计数退回 1/5 ⇒ 各自红 |
+
 ## 13. 修订记录
 - 2026-12-01 初版：两类闸门、单点、顺序版本化、适用集第三态、P0 前置单。
 - 2026-12-01 补：总体结论（`adjudicated/rejected/not_adjudicated`）必须与逐门明细并列 —— 六道空着不等于通过；P0 单措辞改为「唯一生产订单入口目前零风控」，重开条件以实盘/仿真通道开启前的硬门禁为首；新增 §6「`CheckOrder` 拦得住/拦不住」。
@@ -274,3 +309,4 @@
 - 2026-12-01 接线：手工单硬边界门（V-33）由「不适用」转为真判 —— `verdict` 从 `not_adjudicated` 变为 `adjudicated`、`evaluated=1`。依据：输入腿已在场（权重上限/版本来自 `CheckOrder` 同一份 Policy，目标权重由同一 `PortfolioReader` 折出）。同时把 `Bounds.Validate` 按门拆成 `ValidateWeightLeverage`/`ValidateParticipation`（参与率只在流动性门适用时要求），杠杆 1 定为结构性事实并配守卫，P0 单收窄为「剩余五道」。详见 §10。
 - 2026-12-01 记账面：换手预算的日度记账面落 `pkg/turnover` + Migration 079（日账 + 只增成交明细），回答交易日历来源、记账粒度、重启恢复与读不到账的处置（见 §11）。**只交源/存储/读面/判据，不接线**：换手门仍未被 `Reset`/`Consume`，接线另立 `CORE-V2-W5-V42-TURNOVER-WIRING`。
 - 2026-12-01 新鲜度接线：手工单接入输入新鲜度（`SessionFreshnessConfig` + `ReferenceQuoteReader`），三态为 pass / reject / not_evaluated，阈值来自配置且无默认值；未配阈值 ⇒ 不声明适用，原因点名「阈值未配置」（见 §12.2）。计数不变：`evaluated=1`、`not_evaluated=5`。
+- 2026-12-01 冷静期接线：手工单接入冷静期（`OrderChainConfig.PersistentCooldown` + 启动 `Restore`），三态为 active ⇒ reject / unknown ⇒ reject / clear ⇒ pass（冷静期不依赖权益曲线，clear 是真裁决）；声明适用却没挂读面 ⇒ 装配错误。计数变为 `evaluated=2`、`not_evaluated=4`；顺序与 `gate-order-v1` 未变（见 §12.3）。已知缺口：触发侧落库无生产调用点，库为空时这道门稳定 pass。

@@ -37,6 +37,12 @@ const CooldownTriggerActor = "risk:cooldown-trigger"
 // CooldownClockActor 是「窗口自然到期」的记录人（到期不是放行，也不是触发）。
 const CooldownClockActor = "risk:cooldown-clock"
 
+// CooldownScopeDefault 是默认持久化分区（与 `TakeoverScopeDefault` 同形：按账户）。
+//
+// 冷却键本身已带标的/策略（`CooldownState.Key`），scope 只区分账户；读面与写面
+// 必须用同一个 scope，否则门永远读到「没有冷却」。
+const CooldownScopeDefault = "account:default"
+
 // CooldownReleaseKind 是解除类别（到期 / 人工放行必须分得开）。
 type CooldownReleaseKind string
 

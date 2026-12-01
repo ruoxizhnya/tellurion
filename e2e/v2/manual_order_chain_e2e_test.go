@@ -2,13 +2,14 @@ package v2
 
 // V-42.P4 的**会自己叫醒人的判据**：手工单在真实栈上被哪几道门判过。
 //
-// 2026-12-01 起的事实：硬边界门（V-33）真判（`verdict=adjudicated`、`evaluated=1`）；
-// 熔断门（V-36）已适用但**只裁决接管态** —— 接管态 clear 仍记 `not_evaluated`
-// （阈值触发因无权益观测生产者为不可判），active/不可读才 reject。新鲜度门
-// （V-42.P4 / E-V42-7）的取数口已接线，但阈值是制度参数（不写代码默认值）：
-// 没配 ⇒ 不适用并在 reason 点名「阈值未配置」；配了而持仓价无时戳 ⇒ `not_evaluated`
-// 并点名「不可判」。其余三道（冷静期/换手/流动性）缺生产者或取数口，逐门
-// `not_evaluated`。
+// 2026-12-01 起的事实：硬边界门（V-33）真判（`verdict=adjudicated`、`evaluated=2`）；
+// 冷静期门（V-35.P1）接上持久化读面 —— 库里没有 active 冷却记录 ⇒ `pass`（它不依赖
+// 权益曲线，clear 是真裁决）；读不到 ⇒ reject，不是 pass。熔断门（V-36）已适用但
+// **只裁决接管态** —— 接管态 clear 仍记 `not_evaluated`（阈值触发因无权益观测生产者
+// 为不可判），active/不可读才 reject。新鲜度门（V-42.P4 / E-V42-7）的取数口已接线，
+// 但阈值是制度参数（不写代码默认值）：没配 ⇒ 不适用并在 reason 点名「阈值未配置」；
+// 配了而持仓价无时戳 ⇒ `not_evaluated` 并点名「不可判」。其余两道（换手/流动性）
+// 缺生产者或取数口，逐门 `not_evaluated`。
 //
 // 这条用例的作用**不是**证明系统正确，而是钉住「今天到底几道门在判、判到什么程度」：
 //   - 有人再接通一道门（或摘掉熔断接线、或把接管态 clear 记成 pass）⇒ 本条立刻红，
@@ -73,19 +74,19 @@ func checkManualOrderChainAdjudicatedByBounds(resp orderChainProbe) error {
 				"不要为了让这条用例变绿就把断言放宽。",
 			resp.RiskChain.Verdict, resp.RiskChain.Evaluated, resp.RiskChain.NotEvaluated)
 	}
-	if resp.RiskChain.Evaluated != 1 {
+	if resp.RiskChain.Evaluated != 2 {
 		return fmt.Errorf(
-			"真判的门数变了：evaluated=%d（今天应为 1 —— 只有硬边界）。\n"+
+			"真判的门数变了：evaluated=%d（今天应为 2 —— 硬边界 + 冷静期）。\n"+
 				"熔断门的接管态核查**不算** evaluated：查过一半不得冒充判过（2026-12-01 裁决）。\n"+
 				"有人接上了新的闸门（或被摘掉一道）：请同步 P0 单 "+
 				"CORE-V2-W5-V42-MANUAL-ORDER-SOURCES、ADR 与 golden，再改本条判据。",
 			resp.RiskChain.Evaluated)
 	}
-	if resp.RiskChain.NotEvaluated != 5 {
+	if resp.RiskChain.NotEvaluated != 4 {
 		return fmt.Errorf(
-			"未评估的门数变了：not_evaluated=%d（今天应为 5 —— 四道不适用 + 熔断「适用但只查到一半」）。\n"+
-				"熔断的接管态核查**不改变计数**（仍记 not_evaluated），所以计数不是接线证据，"+
-				"下面的 breaker 行才是；若它退回「不适用」，计数不变但 reason 会变。",
+			"未评估的门数变了：not_evaluated=%d（今天应为 4 —— 三道不适用 + 熔断「适用但只查到一半」）。\n"+
+				"熔断的接管态核查**不改变计数**（仍记 not_evaluated），所以计数不是接线证据；"+
+				"冷静期的接线证据是下面那行 reason（读自持久化、结论是 clear）。",
 			resp.RiskChain.NotEvaluated)
 	}
 	breaker := findGate(resp.RiskChain.Gates, "breaker")
@@ -122,6 +123,31 @@ func checkManualOrderChainAdjudicatedByBounds(resp orderChainProbe) error {
 				"取数口已接线，「没有行情时戳取数口」已经不再成立；必须写清是「阈值未配置」还是「不可判（缺 as-of/日历）」。",
 			freshness.Reason)
 	}
+	// 冷静期门（V-35.P1）：持久化读面已接线。库里没有 active 冷却记录 ⇒ pass（这是
+	// 真裁决：状态完全由状态行 + 放行记录决定，不依赖权益曲线）；读不到 ⇒ reject。
+	// 退回 not_evaluated 说明读面被摘掉，或者又在拿「没有冷却触发源」冒充不适用。
+	cooldown := findGate(resp.RiskChain.Gates, "cooldown")
+	if cooldown == nil {
+		return errors.New("逐门明细里没有 cooldown 行 —— 冷静期门被整道摘掉了（摘门不得静默）")
+	}
+	if cooldown.Status != "pass" {
+		return fmt.Errorf(
+			"冷静期门的状态变了：%q。持久化读面已接线，库中没有 active 冷却记录时必须记 pass"+
+				"（冷静期不依赖权益曲线，clear 是真裁决）；记成 not_evaluated 说明读面被摘掉或退回「不适用」。reason=%s",
+			cooldown.Status, cooldown.Reason)
+	}
+	if !strings.Contains(cooldown.Reason, "持久化") && !strings.Contains(cooldown.Reason, "到期") {
+		return fmt.Errorf(
+			"冷静期门的 reason 没有说清「读的是哪份真相」：%q\n"+
+				"必须点名读自持久化状态（或窗口已到期）；只写「没在冷却」等于把「不知道」洗成「没问题」。",
+			cooldown.Reason)
+	}
+	if strings.Contains(cooldown.Reason, "触发源") {
+		return fmt.Errorf(
+			"冷静期门又退回「没有冷却触发源」那句老话：%q\n"+
+				"读面已经接了，那句话现在是假话；要么如实记「库里没有记录」，要么说清读不到。",
+			cooldown.Reason)
+	}
 	return nil
 }
 
@@ -140,17 +166,19 @@ func TestManualOrderChainAdjudicated_AssertionIsLive(t *testing.T) {
 	t.Parallel()
 
 	today := orderChainProbe{RiskChain: &riskChainProbe{
-		Preset: "manual_order", Verdict: "adjudicated", Evaluated: 1, NotEvaluated: 5,
+		Preset: "manual_order", Verdict: "adjudicated", Evaluated: 2, NotEvaluated: 4,
 		Gates: []gateProbe{
 			{Gate: "breaker", Status: "not_evaluated",
 				Reason: "接管态已核查为 clear（持久化真相 quant.risk_breaker_state）；阈值触发因无权益观测生产者为不可判"},
 			{Gate: "freshness", Status: "not_evaluated",
 				Reason: "新鲜度阈值未配置（risk.freshness.max_trading_age / risk.freshness.max_wall_age）—— 未配置不等于新鲜，本门未评估"},
+			{Gate: "cooldown", Status: "pass",
+				Reason: "冷静期状态读自持久化（scope=account:default）：库中没有 600000.SH 的冷却记录 —— 未在冷却"},
 			{Gate: "bounds", Status: "pass"},
 		},
 	}}
 	require.NoError(t, checkManualOrderChainAdjudicatedByBounds(today),
-		"今天的真实形态（硬边界真判 + 熔断只核查接管态）必须是绿的")
+		"今天的真实形态（硬边界 + 冷静期真判、熔断只核查接管态）必须是绿的")
 
 	// 下面每个子用例都从「今天的真实形态」拷一份出来改坏一处。
 	mutate := func(edit func(*riskChainProbe)) orderChainProbe {
@@ -161,7 +189,7 @@ func TestManualOrderChainAdjudicated_AssertionIsLive(t *testing.T) {
 	}
 
 	t.Run("又接上一道真判的门 ⇒ 必须红（逼着改台账与 golden）", func(t *testing.T) {
-		more := mutate(func(c *riskChainProbe) { c.Evaluated = 2; c.NotEvaluated = 4 })
+		more := mutate(func(c *riskChainProbe) { c.Evaluated = 3; c.NotEvaluated = 3 })
 		err := checkManualOrderChainAdjudicatedByBounds(more)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "CORE-V2-W5-V42-MANUAL-ORDER-SOURCES")
@@ -210,6 +238,31 @@ func TestManualOrderChainAdjudicated_AssertionIsLive(t *testing.T) {
 		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(lie))
 	})
 
+	t.Run("冷静期门退回「不适用」⇒ 必须红（读面被摘或又在假装不适用）", func(t *testing.T) {
+		back := mutate(func(c *riskChainProbe) {
+			c.Gates[2] = gateProbe{Gate: "cooldown", Status: "not_evaluated",
+				Reason: "手工单没有标的/策略冷却触发源（P0 单）"}
+		})
+		err := checkManualOrderChainAdjudicatedByBounds(back)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "冷静期")
+	})
+
+	t.Run("冷静期门 reason 还是「没有触发源」⇒ 必须红（读面已接，那句老话是假话）", func(t *testing.T) {
+		lie := mutate(func(c *riskChainProbe) {
+			c.Gates[2] = gateProbe{Gate: "cooldown", Status: "pass",
+				Reason: "手工单没有标的/策略冷却触发源"}
+		})
+		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(lie))
+	})
+
+	t.Run("冷静期门 pass 但说不出读的是哪份真相 ⇒ 必须红（把不知道洗成没问题）", func(t *testing.T) {
+		vague := mutate(func(c *riskChainProbe) {
+			c.Gates[2] = gateProbe{Gate: "cooldown", Status: "pass", Reason: "没在冷却"}
+		})
+		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(vague))
+	})
+
 	t.Run("逐门明细里没有 breaker 行 ⇒ 必须红（摘门不得静默）", func(t *testing.T) {
 		gone := mutate(func(c *riskChainProbe) {
 			c.Gates = []gateProbe{{Gate: "bounds", Status: "pass"}}
@@ -238,7 +291,8 @@ func TestManualOrderChainAdjudicated_AssertionIsLive(t *testing.T) {
 	})
 }
 
-// TestManualOrderChain_RealStack 在真实栈上下一张手工单，断言它仍未被任何闸门裁决。
+// TestManualOrderChain_RealStack 在真实栈上下一张手工单，断言今天到底几道门真判：
+// 硬边界与冷静期（库里无冷却记录 ⇒ pass），熔断只核查接管态。
 //
 // 环境规矩（与 `e2e/tests` 一致）：
 //   - analysis 不可达 ⇒ 打印「未验证」并 skip；`E2E_REQUIRE_STACK=1` 则失败；

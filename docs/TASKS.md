@@ -51,12 +51,14 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 > **2026-12-01 第二笔：熔断（V-36）已适用，但只裁决接管态。** 接管态读面（`quant.risk_breaker_state`）已在，装配期挂上并启动加载；`active`/读不到 ⇒ `reject`，`clear` ⇒ **仍记 `not_evaluated`**（阈值触发因无权益观测生产者为不可判）。故 `evaluated` 仍是 1、`not_evaluated` 仍是 5（四道不适用 + 熔断适用但未判完）—— 计数看不出这次接线，接线证据是 breaker 行的 reason；查过一半不算判过，这是计数的诚实代价（见 ADR-046 §12）。**剩余四道**（新鲜度/冷静期/换手/流动性）仍不适用，原因见下。
 >
 > **2026-12-01 第三笔：新鲜度（V-42）的取数口与交易时钟判据已接进手工单链，但阈值未配置 ⇒ 仍不适用。** `ReferenceQuoteReader`（`wiring.LivePortfolioReader.ReferenceQuote`）已注入 handler，链走 `EvaluateContext` + `SessionFreshnessConfig`；三态为 pass/reject/not_evaluated（缺 as-of、日历读不到都记 not_evaluated 并点名，不是 pass）。阈值 `risk.freshness.max_trading_age` / `max_wall_age` **不写代码默认值**：两个都没配 ⇒ 不声明适用，不适用原因显式改写为「阈值未配置」（不再沿用「没有行情时戳取数口」——取数口已经接了）；只配一半 ⇒ 拒绝启动。真实栈仍是 `evaluated=1`、`not_evaluated=5`（见 ADR-046 §12.2）。
+>
+> **2026-12-01 第四笔：冷静期（V-35.P1）已从「不适用」转为真判。** 接的是**持久化读面**（`quant.risk_cooldown_state` + 只增的触发/解除事件），不是一个新的触发源：`OrderChainConfig.PersistentCooldown` + 启动 `Restore`，请求期按决策时刻判「解冻日是否已过」。三态：active ⇒ `reject`（点名解冻日与触发理由）／读不到或 unknown ⇒ `reject`（未知不是未冷却）／明确 clear ⇒ **`pass`**（冷静期不依赖权益曲线，clear 是真裁决）。真实栈计数变为 **`evaluated=2` / `not_evaluated=4`**。**已知缺口（如实）**：触发侧落库（成交 → `PersistentCooldown.TriggerIfWarranted`）今天没有生产调用点，所以库为空、这道门稳定 `pass` —— 那是「库里确实没有冷却记录」的真话，**不等于冷却机制在生效**（另立 `CORE-V2-W5-V35-COOLDOWN-PRODUCER`）。见 ADR-046 §12.3。
 
-- **① 目标**：让 HTTP 手工单（`POST /api/execution/orders`）在 `risk.SourceManualOrder` 下把**剩余四道**（新鲜度/冷静期/换手/流动性）从 `not_evaluated` 变成「逐门有真实输入」——**补的是触发源/取数口**，不是给闸门填默认值。（熔断已于 2026-12-01 接上接管态，只剩阈值触发这一半缺生产者。）
-- **② 上下文（2026-12-01 实测，事实）**：`ExecutionHandler.createOrder` 只有 symbol/side/type/qty/price；`risk.RiskEngine.CheckOrder` 裁订单（数量/停牌/单票权重），不带参数包语义。剩余四道的输入腿现状：输入新鲜度（2026-12-01 已接线：`ReferenceQuoteReader` 取数口 + `SessionFreshnessConfig` 交易时钟判据；仍缺**制度阈值配置**与**带时戳的行情生产者** —— 持仓行 `broker_position` 无 as-of，门如实记 `not_evaluated`，不为凑 pass 造时戳）／**熔断已接（2026-12-01）：接管态读面接进手工单链，只裁决接管态；仍缺权益观测生产者，阈值触发不可判**／冷静期（无标的/策略冷却触发源）／换手（无日度记账面与当日权益归属）／流动性（无 ADT 取数口；`ComputeADT` 在 `pkg/backtest`，`pkg/risk` 不能 import，必须由调用方按单一口径算好传入）。
-- **③ 要求（重开后）**：① 每个触发源都要有**生产者**（谁在什么时候喂观测/触发/预算开账），没有生产者不许把该门改成适用；② `ManualOrderPreset()` 的适用集只能与触发源同批扩，改一条必须同时改 golden 用例、`e2e/v2/TestManualOrderChain_RealStack`（它断言 `evaluated==1`）与 ADR 台账；③ 闸门需要的数拿不到时仍然 fail-closed（该门拒绝），不得退化成「无约束」。
+- **① 目标**：让 HTTP 手工单（`POST /api/execution/orders`）在 `risk.SourceManualOrder` 下把**剩余三道**（新鲜度/换手/流动性）从 `not_evaluated` 变成「逐门有真实输入」——**补的是触发源/取数口**，不是给闸门填默认值。（熔断已于 2026-12-01 接上接管态，只剩阈值触发这一半缺生产者；冷静期已于同日接上持久化读面，只剩触发侧落库的生产调用点。）
+- **② 上下文（2026-12-01 实测，事实）**：`ExecutionHandler.createOrder` 只有 symbol/side/type/qty/price；`risk.RiskEngine.CheckOrder` 裁订单（数量/停牌/单票权重），不带参数包语义。剩余三道的输入腿现状：输入新鲜度（2026-12-01 已接线：`ReferenceQuoteReader` 取数口 + `SessionFreshnessConfig` 交易时钟判据；仍缺**制度阈值配置**与**带时戳的行情生产者** —— 持仓行 `broker_position` 无 as-of，门如实记 `not_evaluated`，不为凑 pass 造时戳）／**熔断已接（2026-12-01）：接管态读面接进手工单链，只裁决接管态；仍缺权益观测生产者，阈值触发不可判**／**冷静期已接（2026-12-01）：持久化读面接进手工单链，active/未知 ⇒ 拒、clear ⇒ pass；仍缺触发侧落库的生产调用点（见 `CORE-V2-W5-V35-COOLDOWN-PRODUCER`）**／换手（无日度记账面与当日权益归属）／流动性（无 ADT 取数口；`ComputeADT` 在 `pkg/backtest`，`pkg/risk` 不能 import，必须由调用方按单一口径算好传入）。
+- **③ 要求（重开后）**：① 每个触发源都要有**生产者**（谁在什么时候喂观测/触发/预算开账），没有生产者不许把该门改成适用；② `ManualOrderPreset()` 的适用集只能与触发源同批扩，改一条必须同时改 golden 用例、`e2e/v2/TestManualOrderChain_RealStack`（它断言 `evaluated==2`：硬边界 + 冷静期）与 ADR 台账；③ 闸门需要的数拿不到时仍然 fail-closed（该门拒绝），不得退化成「无约束」。
 - **④ 约束与非目标**：**不为凑「全绿」造默认值**（默认 ADT、默认熔断未触发、默认冷却未命中都属于把不可判洗成可判）；杠杆口径已作为**结构性事实**处理（本通道无融资字段，`risk.ManualOrderLeverage`），谁加融资字段必须同批接上这道门；不改 `CheckOrder` 的职责边界（ADR-046 §5.4）；不把 `pkg/backtest` 的 ADT 算法复制进 `pkg/risk`。
-- **⑤ 验收（重开后）**：`ManualOrderPreset()` 中每道「适用」门都有真实输入来源的文件/行号或守卫；`go test ./pkg/risk -run 'TestGatePresetGolden|TestOrderChain|TestManualOrderFreshness'`、`go test ./cmd/analysis -run 'TestExecution_(OrderChain|FreshnessGate)'` 与 `./e2e/v2 -run TestManualOrderChain` 同步更新并通过；把任一门的输入源摘掉 ⇒ 对应用例红。
+- **⑤ 验收（重开后）**：`ManualOrderPreset()` 中每道「适用」门都有真实输入来源的文件/行号或守卫；`go test ./pkg/risk -run 'TestGatePresetGolden|TestOrderChain|TestManualOrderFreshness|TestManualOrderCooldown|TestManualOrderBreaker'`、`go test ./cmd/analysis -run 'TestExecution_(OrderChain|FreshnessGate)'` 与 `./e2e/v2 -run TestManualOrderChain` 同步更新并通过；把任一门的输入源摘掉 ⇒ 对应用例红。
 - **⑥ 边界**：触发源归属由各自的产出方决定（权益曲线归组合状态机，ADT 归 `pkg/backtest` 口径，时戳归行情面）；`pkg/risk` 只消费，不生产。
 - **部署期决策项：新鲜度阈值**（`risk.freshness.max_trading_age` / `max_wall_age`，2026-12-01 裁决）：
   - **谁定**：部署方运维 / 风控主任，按本部署所服务策略的频率选定；必须**成对**给出（只配一半 ⇒ 服务拒绝启动，因为两条上界互补：只判交易龄会放过「节前收盘价在节后开市那一刻」，那时交易龄恰为 0）。
@@ -64,6 +66,16 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **依赖**：必须先有 **as-of 生产者**（带时戳的行情快照，或持仓行提供时戳）。**今天打开阈值不增加任何判断力** —— 只是把「没配」换成「配了但永远判不了」，读起来像接了，实际什么都没判。等生产者落地后，打开阈值是一行配置的事。
   - 推荐值与推导（日线 4h/72h；**66.5h** 是「周五 15:00 收盘 → 周一 09:30 开盘」的墙钟下界，上界低于它每个周一都会被判陈旧）写在 `config/analysis-service.yaml` 的注释里，**不进代码默认值**。
 - **重开条件**：① 任一门出现**真实生产者**（例如权益曲线观测开始喂进生产风控、或行情面提供带时戳的快照）；或 ② 出现第一个生产 `Blend` 生产者（与 `CORE-V2-W5-V42-ROUTER-PROD-WIRING` 的重开条件②同源）；或 ③ 实盘通道开启前的门禁评审要求手工单必须逐门可评。三条任一成立即重开。
+
+### CORE-V2-W5-V35-COOLDOWN-PRODUCER · 冷静期触发侧落库（成交 → 判据 → 状态 → 库）[P0] ⏳ 2026-12-01 登记
+
+> 档 5（v2 门禁）· 来源：2026-12-01 冷静期接线时实测「门读的是 `quant.risk_cooldown_state`，但没有任何生产调用点会往里写」· 关联：`CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` ② 的冷静期一行
+
+- **① 目标**：把成交侧的止损已实现亏损接成**唯一写入口** `PersistentCooldown.TriggerIfWarranted`（经 `NewPersistentCooldownController`），使状态行在真实交易里真的会被写、解除真的会留痕。
+- **② 上下文（实测，2026-12-01）**：`pkg/trading` 的 `LiveEngine` 已接 `CooldownController`（判据），但用的是 `NewCooldownController`（无持久化，不落库）；`NewPersistentCooldownController` 全仓零生产调用点；`pkg/backtest` 的 run 路径用内存状态机（tick 推进、可复现，故意不落库）。
+- **③ 要求**：① 落库失败必须上报（不得 `_ =`）：内存保持冷却、库没写 = 重启会丢；② 解除只走 `ReleaseBy(actor, reason)`（落库成功才改内存）；③ 到期与人工放行分 kind（`expired` / `release`）；④ 装配 scope 必须与读面同源（`risk.CooldownScopeDefault`），否则门永远读到「没有冷却」。
+- **④ 边界**：不改闸门链与适用集（已由 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` 接完）；不把触发判据的阈值接进 `cmd/analysis` 的放行判断（门只按库判到期）；回测路径保持不落库（确定性优先）。
+- **⑤ 重开判据**：真实栈的手工单 cooldown 行从「库中没有记录」变成能读出 active／已解除的那一刻。在那之前，这道门的 `pass` 只说明「库里没有记录」，不说明冷却机制在生效 —— 这句话必须同时写在 ADR-046 §12.3 与启动日志里。
 
 ### CORE-V2-W5-V36-BREAKER-TAKEOVER · 熔断接管态持久化与读面（重启不解封、解除必留痕）[P0] ✅ 2026-12-01
 

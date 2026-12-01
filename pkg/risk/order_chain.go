@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // OrderChainConfig 是闸门链的装配输入。
@@ -39,8 +40,19 @@ type OrderChainConfig struct {
 	// pass（两条上界都满足）/ reject（真的陈旧或未来时戳）/ not_evaluated
 	// （缺 as-of、缺决策时刻、日历读不到/不认识当天/与行情源矛盾）——
 	// **不可判绝不记 pass**。
-	SessionFreshness      *SessionFreshnessConfig
-	Cooldown              CooldownConfig
+	SessionFreshness *SessionFreshnessConfig
+	// Cooldown 是**内存**冷静期状态机（确定性 tick，回测/策略 run 用）。
+	//
+	// 它只对「同一个 run 内自己推进 tick」的调用方成立；冷启动时它是空表，把它
+	// 当成「没在冷却」等于每次重启清空库里的冷却 —— 实盘入口必须用
+	// `PersistentCooldown`（见下）。
+	Cooldown CooldownConfig
+	// PersistentCooldown 是冷静期的**持久化读面**（真相 = 状态行 + 放行记录）。
+	//
+	// 装上它之后，冷静期门按库判三态：active ⇒ reject；读不到/unknown ⇒ reject
+	// （未知不是未冷却）；明确 clear（无记录 / 已解除 / 窗口已到期）⇒ pass。
+	// 与内存 `Cooldown` 互斥：同一道门不许有两个真相源。
+	PersistentCooldown    *PersistentCooldown
 	Breaker               BreakerConfig
 	TurnoverDailyFraction float64
 	// Presets 覆盖某来源的**默认适用集**（不传即用 `PresetFor` 的默认声明）。
@@ -58,8 +70,10 @@ type OrderChain struct {
 	// sessionFreshness 非 nil 时，新鲜度门改由交易时钟判据裁决（与 freshness 互斥）。
 	sessionFreshness *SessionFreshnessConfig
 	cooldown         *CooldownState
-	breaker          *BreakerState
-	budget           *TurnoverBudget
+	// persistentCooldown 非 nil 时，冷静期门改由持久化读面裁决（手工单路径）。
+	persistentCooldown *PersistentCooldown
+	breaker            *BreakerState
+	budget             *TurnoverBudget
 
 	configured map[Gate]bool
 	presets    map[OrderSource]GatePreset
@@ -96,7 +110,15 @@ func NewOrderChain(cfg OrderChainConfig) (*OrderChain, error) {
 		chain.freshness = cfg.Freshness
 		chain.configured[GateFreshness] = true
 	}
-	if cfg.Cooldown.Scope != "" || cfg.Cooldown.Window != 0 {
+	if cfg.PersistentCooldown != nil {
+		if cfg.Cooldown.Scope != "" || cfg.Cooldown.Window != 0 {
+			return nil, fmt.Errorf(
+				"risk: 冷静期同时配了内存状态机与持久化读面 —— 同一道门不许有两个真相源，只许留一个")
+		}
+		chain.persistentCooldown = cfg.PersistentCooldown
+		chain.cooldown = cfg.PersistentCooldown.State()
+		chain.configured[GateCooldown] = true
+	} else if cfg.Cooldown.Scope != "" || cfg.Cooldown.Window != 0 {
 		cooldown, err := NewCooldownState(cfg.Cooldown)
 		if err != nil {
 			return nil, err
@@ -327,6 +349,17 @@ func (c *OrderChain) EvaluateContext(ctx context.Context, req OrderChainRequest)
 		return OrderChainDecision{}, fmt.Errorf(
 			"risk: 熔断门声明只裁决接管态，但未挂接管态读面 —— 没接线不等于查过（装配错误，不是业务拒绝）")
 	}
+	// 冷静期同理：冷启动的内存状态机是空表，拿它判「没在冷却」会把库里仍在冷却
+	// 的键读成 clear（照熔断那条：声明适用却没挂读面 = 装配错误）。
+	//
+	// 策略 run 例外：它的冷却由同一 run 的 tick 推进（回测可复现、不读库），内存
+	// 状态机就是它的真相；实盘入口（手工单等）必须挂持久化读面。
+	if preset.Applies(GateCooldown) && preset.Source != SourceStrategyRun && c.persistentCooldown == nil {
+		return OrderChainDecision{}, fmt.Errorf(
+			"risk: 来源 %s 声明冷静期闸门适用，但链上只有内存状态机（未挂持久化读面）—— "+
+				"冷启动空表会把「库里仍在冷却」读成 clear；没接线不等于查过（装配错误，不是业务拒绝）",
+			req.Source)
+	}
 
 	decision := OrderChainDecision{
 		Allowed:          true,
@@ -444,6 +477,10 @@ func (c *OrderChain) runGate(ctx context.Context, gate Gate, req OrderChainReque
 		if err != nil {
 			return gateResult{status: GateStatusReject, reason: err.Error()}, nil
 		}
+		// 持久化读面优先：真相在库（状态行 + 放行记录），内存只是同一份事实的投影。
+		if c.persistentCooldown != nil {
+			return c.judgePersistedCooldown(ctx, key, req.Freshness.DecisionTime), nil
+		}
 		if err := c.cooldown.CheckOpen(key); err != nil {
 			return gateResult{status: GateStatusReject, reason: err.Error()}, nil
 		}
@@ -514,6 +551,71 @@ func (c *OrderChain) judgeSessionFreshness(ctx context.Context, req OrderChainRe
 		}
 	}
 	return gateResult{status: GateStatusPass}
+}
+
+// judgePersistedCooldown 用持久化读面裁决冷静期（手工单路径）。
+//
+// 与熔断接管的关键差别：冷静期**不依赖权益曲线**，完全由状态行 + 放行记录决定，
+// 所以「查清了没在冷却」是一次真裁决（`clear` 记 pass），不需要留成 not_evaluated。
+//
+// 三态（缺一不可）：
+//   - 冷却键存在、active 且未到期 ⇒ reject（点名解冻日与触发理由）；
+//   - 状态读不到 / unknown ⇒ reject（**未知不是未冷却**）；
+//   - 明确 clear（无记录 / 已解除 / 窗口已到期）⇒ pass。
+//
+// 「今天」取请求的决策时刻（链内不读钟，ADR-044 D3）；没有决策时刻就无法判断
+// 解冻日是否已过 —— 那按未知处理（拒绝），不按「没在冷却」放行。
+func (c *OrderChain) judgePersistedCooldown(ctx context.Context, key string, decisionTime time.Time) gateResult {
+	scope := c.persistentCooldown.Scope()
+	if decisionTime.IsZero() {
+		return gateResult{status: GateStatusReject, reason: "risk: 冷静期状态不可判：请求没有给出决策时刻（无法确定今天是否已过解冻日）—— 未知不是未冷却，禁止新开仓/加仓"}
+	}
+	views, err := c.persistentCooldown.View(ctx, decisionTime)
+	if err != nil {
+		return gateResult{status: GateStatusReject, reason: fmt.Sprintf(
+			"risk: 冷静期状态读不到（scope=%s）：%v —— 未知不是未冷却，禁止新开仓/加仓", scope, err)}
+	}
+	today := truncateToDay(decisionTime)
+	for _, view := range views {
+		if view.Key != key {
+			continue
+		}
+		switch {
+		case view.Status == CooldownStatusUnknown:
+			reason := view.Reason
+			if reason == "" {
+				reason = "读面没有给出结论"
+			}
+			return gateResult{status: GateStatusReject, reason: fmt.Sprintf(
+				"risk: 冷静期 %s 状态未知（scope=%s）：%s —— 未知不是未冷却", key, scope, reason)}
+		case view.Active && view.RemainingDays > 0:
+			reason := fmt.Sprintf(
+				"risk: %s 处于冷静期：解冻日 %s（剩余 %d 天，今天 %s），触发理由：%s —— 禁止新开仓/加仓，减仓不受限",
+				key, view.UntilTradingDay.Format("2006-01-02"), view.RemainingDays,
+				today.Format("2006-01-02"), view.TriggerReason)
+			if !view.Persisted {
+				reason += "；该条仅在内存中（触发落库失败，重启后会丢）"
+			}
+			return gateResult{status: GateStatusReject, reason: reason}
+		case view.Active:
+			// 库里仍是 active，但解冻日已过：窗口按日期自然到期。到期不是解除
+			// （留痕由下一次 Restore 补记）；把已到期的窗口读成「仍在冷却」会让
+			// 冷却只能靠重启解除。
+			return gateResult{status: GateStatusPass, reason: fmt.Sprintf(
+				"冷静期窗口已到期：%s 的解冻日 %s 早于今天 %s（库中 active 行的 expired 留痕由下次 Restore 补记）—— 本单不在冷却中",
+				key, view.UntilTradingDay.Format("2006-01-02"), today.Format("2006-01-02"))}
+		default:
+			reason := fmt.Sprintf("冷静期状态读自持久化（scope=%s）：%s 无 active 冷却记录", scope, key)
+			if !view.LastReleasedAt.IsZero() {
+				reason += fmt.Sprintf("；最近一次解除 %s（kind=%s，操作人 %s，理由：%s）",
+					view.LastReleasedAt.Format("2006-01-02"), view.LastReleaseKind,
+					view.LastReleasedBy, view.LastReleaseReason)
+			}
+			return gateResult{status: GateStatusPass, reason: reason}
+		}
+	}
+	return gateResult{status: GateStatusPass, reason: fmt.Sprintf(
+		"冷静期状态读自持久化（scope=%s）：库中没有 %s 的冷却记录 —— 未在冷却", scope, key)}
 }
 
 // freshnessUndecidableReason 按来源点名「为什么算不出交易龄」。
