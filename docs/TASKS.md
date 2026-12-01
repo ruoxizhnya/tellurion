@@ -1533,6 +1533,19 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **③ 约束与非目标**：不改 core `shadow_spec.go` 的三态语义与锁档指纹；不做 Δ 指标计算（归 analytics `I-V25.P3/P5`）；不把换手上限并入 contracts `risk.ParameterBounds.DailyTurnoverCap`（口径合并另立单）；不做「调用方自算哈希再传上来」的兼容路径（那正是本项要消灭的自证）。
 - **重开条件**：① `POST /api/runs/shadow` 出现第一个真实提交方；或 ② 有人提出把换手上限并入契约 `DailyTurnoverCap`；或 ③ core 侧新增影子提交入口。三条任一成立即开工。
 
+### CORE-V2-EV44-2-OOS-REPORT · OOS 报告落地（票池 / 截断 / 产出三问）[P1] ✅ 2026-12-01
+
+> 档 4（E-V44-2 由「可产路径」变「仓内产物」）· 来源：V-44 / E-V44-2 · 归属：core
+
+- **① 现象（上一单留下的三个未决）**：E-V44-1 补记把 E-V44-2 的可产路径说清了，但当时 3 票池 10 折**样本外 0 成交**，73.9 s 那次「服务端日志 200 / 客户端空回复」也只被记成「需要更大响应窗口」。三件事没核：真栈到底有多少票有可用日线、截断落在哪一层、能不能签出 `oos_status=locked` + `oos_valid=true` 且**有成交**的报告。
+- **② 票池（先查清再跑）**：`market.ohlcv_daily_qfq` 共 **5774** 只；2025-01-01 起 ≥400 个交易日 **5351** 只；库内交易日覆盖 2025-01-02..2026-11-13 共 **451** 天。**数据覆盖不是瓶颈**——`000001.SZ` / `600519.SH` 的数据止于 2026-11-13（按「今天」取价会 `NOT_FOUND`，与 E-V44-1 风控取价失败同因），故区间上界取 2026-06-29。本次票池 = 该区间内 ≥300 个交易日有数据、按代码升序前 **30** 只（`000001.SZ`…`000042.SZ`）。
+- **③ 截断（核清是服务端写截止，已修，不是调大超时）**：`pkg/bootstrap/server.go` 的 `WriteTimeout=60s` 是**绝对**写截止 —— 服务端算完了却写不出去，60 s 处关连接，客户端 `curl` 得到空回复（exit 52），中间件仍记 `status=200 latency=73943ms`。**不是客户端超时，也不是网关超时。** 处置与同步回测同一套：`cmd/analysis/handlers_walkforward.go` 用 `extendWriteDeadline(c.Writer, walkForwardWriteBudget)`（`http.ResponseController`）只放宽**本端点**，不动全局 `WriteTimeout`。实证：281 s / 211 s 两次均完整返回（222,633 / 237,237 bytes）。
+- **④ 产出（`reports/v2/E-V44-2/oos.md`）**：`POST /api/walkforward` 200、210.89 s、237,237 bytes；`oos_status=locked`、`oos_valid=true`、`issuer=core.walkforward`、`digest 32166582…5adeb6f`、`folds=2`（train 90 / test 90 / step 90，区间 2025-01-02..2026-06-29，`purge=2 + embargo=2`）；两折样本外成交 **72 / 73**，`pass_rate=0.5`、`overall_pass=false`、`avg_test_sharpe=-1.32`。**结论是「策略未通过样本外」**，不是「跑通了所以合格」。
+- **⑤ 这份报告不构成 E-V44-2 验收通过（写在报告 §1/§6，不当脚注）**：① 选票规则要求窗口内 ≥300 个交易日有数据 ⇒ **退市票被天然排除**（幸存者偏差），要覆盖退市须按上市/退市日取交集重造票池；② 30 / 5351（0.56%）且集中深市主板，**非全市场**；③ 仅 2 折、样本外 272 个交易日。另记一条反例：同参数把测试窗压到 20 个交易日时 4 折**全 0 成交**（`digest e14df15b…`）——**锁签齐全但 OOS 全 0 的报告不得当证据**。
+- **⑥ 判据**：`go test ./cmd/analysis -run "TestV1Elements|TestIdentityClass|TestProductionStageSource|TestADV_BandCanNeverBeSkippedSilently|TestADV_LockOmission_CannotBypass|TestADV_LockForgery_ClientLockRejected" -count=1` → ok；`go test ./internal/repoguard -run TestV2Evidence -count=1` → ok（`reports/v2/COVERAGE.d/w3-oos-evidence.md` 登记 `E-V44-2`，`mutation.log` 满足 R-E 四要素）。`v1_elements` 的 OOS+身份一档**仍 absent**：报告有了，但 E-V44-3（`version_hash` / `risk_rules_hash` 为空）仍缺；`TestV1ElementsReport` 改为「`reports/v2/E-V44-2/oos.md` 必须真在 + `reports/v2/E-V44-3` 必须不存在」，不让判据继续以「报告不存在」为由报 absent。
+- **⑦ 破坏验证（独立 worktree `%TEMP%\wt-ev442`，基线 exit 0）**：M1 让隔离带缺失被静默补 `PurgeDays:1` ⇒ `TestADV_BandCanNeverBeSkippedSilently/完全不传隔离带` 红 exit 1；M2 改 `if false && req.TestWindowLock != nil` ⇒ `TestADV_LockForgery_ClientLockRejected` 红 exit 1；两刀还原后 sha256 与改坏前逐字节一致并复绿 exit 0（详见 `reports/v2/E-V44-2/mutation.log`）。
+- **⑧ 边界**：只放宽 WFA 端点的写截止，不动全局 `WriteTimeout`、不改锁与隔离带判据、不为了出报告缩短测试窗（20 天窗那组 0 成交如实记为反例）；票池不足这条**没有用「跑通」掩盖**，报告 §6 列明要补的是「含退市票的票池 + 全市场/异步出口 + 更多折数」。
+
 ## 维护本文件
 
 - 新增 task 必须按 [AGENTS.md §8.5](../AGENTS.md) 写全六字段；**六字段里必须显式引用冻结契约的路径与节号**（本代 wave-0 的冻结文本在 `docs/design/qt-decoupling/p0-round2-review.md` §8、`p0-remediation-design.md`、`adr-029-amendment-host-api-v2.md`）。
