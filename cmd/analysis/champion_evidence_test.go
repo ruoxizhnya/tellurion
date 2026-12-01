@@ -252,3 +252,25 @@ func TestLedgerClassOf(t *testing.T) {
 		t.Fatalf("包里没有这一类应报读不到（形状不一致）：%+v", missing)
 	}
 }
+
+// TestShadowComparisonOfCarriesSpecHash 钉住「口径指纹不能在本层蒸发」。
+//
+// 病根（CORE-V2-V25-P2-SHADOW-CALIBER-WIRING 第一段）：contracts 的
+// `ShadowComparisonPayload` 一直带着 `shadow_spec_hash`，证据包也把它原样送上
+// 来，但 `shadowComparisonOf` 没有映射它 —— 数据在、链断了：下游闸门想判「两侧
+// 同一把尺子」也看不见这枚指纹，而且**不报错**。这条用例只钉这一根线：包里有什么，
+// 闸门输入里就必须有什么。
+func TestShadowComparisonOfCarriesSpecHash(t *testing.T) {
+	item := validShadowItem(evidence.ClassShadowComparison)
+	if item.Shadow == nil || item.Shadow.ShadowSpecHash == "" {
+		t.Fatal("样本包条目自身必须带非空 shadow_spec_hash，否则这条用例证明不了任何事")
+	}
+	mapped := shadowComparisonOf(item)
+	if mapped == nil {
+		t.Fatal("present 的影子条目必须映射成闸门输入")
+	}
+	if mapped.ShadowSpecHash != item.Shadow.ShadowSpecHash {
+		t.Fatalf("口径指纹在映射中被丢弃：包里 %q，闸门输入 %q",
+			item.Shadow.ShadowSpecHash, mapped.ShadowSpecHash)
+	}
+}

@@ -28,8 +28,11 @@ func shadowEvidence(identity Identity) *ShadowComparison {
 		Basis:                ShadowBasisOutOfSample,
 		BaselineVersionHash:  "sha256:" + strings.Repeat("b", 64),
 		CandidateVersionHash: identity.VersionHash,
-		MetricsTotal:         5,
-		MetricsFailed:        0,
+		// 口径指纹（walkforward.ShadowSpec.Hash）：与版本 hash 是两件事——
+		// 版本说明「比的是谁」，口径说明「用什么尺子量的」。
+		ShadowSpecHash: "sha256:" + strings.Repeat("c", 64),
+		MetricsTotal:   5,
+		MetricsFailed:  0,
 	}
 }
 
@@ -225,6 +228,34 @@ func TestStageGate(t *testing.T) {
 		require.False(t, notReproducible.Allowed)
 		require.True(t, hasMissing(notReproducible, "reproducibility.run_spec_hash"),
 			"缺 run_spec_hash 必须点名到字段，实际 %v", notReproducible.Missing)
+	})
+
+	// V-25.P2：影子对照的 Δ 只有在两侧口径一致时才归因于策略。口径指纹缺席时
+	// 「同口径」无从证明，闸门必须拒绝并点名到字段——而不是把「没记」读成「一致」。
+	t.Run("影子对照缺口径指纹被拒", func(t *testing.T) {
+		noCaliber := shadowEvidence(identity)
+		noCaliber.ShadowSpecHash = ""
+		decision := gate.Evaluate(StageRequest{
+			StrategyID: strategyID,
+			From:       StageDraft,
+			To:         StageShadow,
+			Identity:   identity,
+			Shadow:     noCaliber,
+		})
+		require.False(t, decision.Allowed, "缺口径指纹的影子对照不得放行，实际 %+v", decision)
+		require.True(t, hasMissing(decision, "shadow_comparison.shadow_spec_hash"),
+			"缺口径指纹必须点名 shadow_comparison.shadow_spec_hash，实际 %v", decision.Missing)
+
+		// 只判在场：空白串与空串同义（TrimSpace 后为空即缺席）。
+		blank := shadowEvidence(identity)
+		blank.ShadowSpecHash = "   "
+		require.True(t, hasMissing(gate.Evaluate(StageRequest{
+			StrategyID: strategyID,
+			From:       StageDraft,
+			To:         StageShadow,
+			Identity:   identity,
+			Shadow:     blank,
+		}), "shadow_comparison.shadow_spec_hash"), "空白串不得当「已登记」")
 	})
 
 	t.Run("版本不符被拒", func(t *testing.T) {

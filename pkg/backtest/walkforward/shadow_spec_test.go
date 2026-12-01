@@ -16,6 +16,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -364,4 +366,88 @@ func TestShadowSpec_JSONTurnoverCapTriState(t *testing.T) {
 	_, err = LockShadowCaliber(c)
 	require.Error(t, err, "线上读回的显式 0 必须被三态判非法")
 	assert.Contains(t, err.Error(), "换手上限")
+}
+
+// TestShadowSpec_JSONTurnoverCapOffWire 补上「上得了线的另外两态」与「上不了线的
+// 两态」，把四态的边界一次说清（接线上限的四态判据在真实调用路径上做不到，
+// 原因见台账：core 没有影子执行点；这里钉的是唯一存在的运输带 —— 锁档的线形状）。
+//
+//   - 负值：JSON 表达得了 ⇒ 读回是**非 nil 的负值**，随后被三态判非法；
+//   - NaN / Inf：JSON 表达不了 ⇒ 判据必须落在 `json.Marshal` 上（写进去就红），
+//     而不是假装它们也是线形状的一态。进程内传进来那一侧由 `caliberTurnoverCap`
+//     判（见 `TestShadowSpec_TurnoverCapThreeState`）。
+func TestShadowSpec_JSONTurnoverCapOffWire(t *testing.T) {
+	t.Run("负值：读回非 nil 负值，随后被三态判非法", func(t *testing.T) {
+		var negative ShadowSpec
+		require.NoError(t, json.Unmarshal([]byte(`{"turnover_cap":-0.1}`), &negative))
+		require.NotNil(t, negative.TurnoverCap, "负值在线上是「有值」，不是「未配置」")
+		assert.Equal(t, -0.1, *negative.TurnoverCap)
+
+		c := shadowTestCaliber()
+		c.TurnoverCap = negative.TurnoverCap
+		_, err := LockShadowCaliber(c)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "换手上限")
+		assert.Contains(t, err.Error(), "0 / 负数都不是「不限」")
+	})
+
+	t.Run("NaN / Inf 无法上线：marshal 直接拒绝", func(t *testing.T) {
+		for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+			v := bad
+			spec := ShadowSpec{TimeWindow: "2021-01-04~2023-12-29", TurnoverCap: &v}
+			_, err := json.Marshal(spec)
+			require.Error(t, err, "NaN/Inf 不得被写进锁档：%v", bad)
+			assert.Contains(t, err.Error(), "unsupported value",
+				"坏值必须在写线这一步就红，不能读回来变成某个近似值：%v", err)
+		}
+	})
+}
+
+// TestShadowSpec_FileRoundTrip 是锁档的**落盘往返**判据（OOSLock 有，锁档此前没有）。
+//
+// 往返要证明两件事，缺一不可：
+//  1. 落盘再读回，指纹与五项口径不变 ⇒ 读回的锁档仍能 `Verify` 同一份口径；
+//  2. 显式 0 落盘再读回仍是「有值且为 0」，不会被折成「未配置」——
+//     这正是「0 = 不限」从线上重新长回来的那条路。
+func TestShadowSpec_FileRoundTrip(t *testing.T) {
+	lock, err := LockShadowCaliber(shadowTestCaliber())
+	require.NoError(t, err)
+
+	raw, err := json.MarshalIndent(lock, "", "  ")
+	require.NoError(t, err)
+
+	path := filepath.Join(t.TempDir(), "shadow_spec.json")
+	require.NoError(t, os.WriteFile(path, raw, 0o600))
+
+	readBack, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	var restored ShadowSpec
+	require.NoError(t, json.Unmarshal(readBack, &restored))
+	assert.Equal(t, lock.Hash, restored.Hash, "落盘不得改动指纹")
+	assert.Equal(t, lock.TimeWindow, restored.TimeWindow)
+	require.NotNil(t, restored.TurnoverCap)
+	assert.Equal(t, 0.30, *restored.TurnoverCap)
+	require.NoError(t, restored.Verify(shadowTestCaliber()), "落盘往返后仍判同口径")
+
+	// 显式 0：落盘 → 读回 ⇒ 非 nil 的 0（不是缺键、也不是「不限」）。
+	zero := 0.0
+	zeroRaw, err := json.Marshal(ShadowSpec{
+		TimeWindow:  "2021-01-04~2023-12-29",
+		Universe:    "index=000300.SH;pool=",
+		Cost:        "model=linear;slippage=0.0005;fees={}",
+		Matching:    "fill_timing=next_open;price_limit=ashare_10pct;t_plus=t+1;lot=100",
+		TurnoverCap: &zero,
+		Hash:        "locked-hash",
+	})
+	require.NoError(t, err)
+	zeroPath := filepath.Join(t.TempDir(), "shadow_spec_zero.json")
+	require.NoError(t, os.WriteFile(zeroPath, zeroRaw, 0o600))
+
+	zeroBack, err := os.ReadFile(zeroPath)
+	require.NoError(t, err)
+	var zeroRestored ShadowSpec
+	require.NoError(t, json.Unmarshal(zeroBack, &zeroRestored))
+	require.NotNil(t, zeroRestored.TurnoverCap, "显式 0 落盘读回不得折成未配置")
+	assert.Equal(t, 0.0, *zeroRestored.TurnoverCap)
 }

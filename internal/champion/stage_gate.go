@@ -125,6 +125,16 @@ type ShadowComparison struct {
 	// BaselineVersionHash / CandidateVersionHash 是被对照双方的身份版本。
 	BaselineVersionHash  string
 	CandidateVersionHash string
+	// ShadowSpecHash 是被对照双方**评估口径的指纹**（来自 core
+	// `walkforward.ShadowSpec.Hash`：时间窗/标的池/成本/撮合/换手五项）。
+	//
+	// 与上面两个 version_hash 不是一回事：版本说明「比的是谁」，口径说明
+	// 「用什么尺子量的」。两者都会漂：策略换了人是合法对照，口径换了人
+	// Δ 就不再归因于策略（V-25.P2「口径变更任务失败」）。没有这枚指纹，
+	// 闸门只知道「有对照」，无从证明两侧同一把尺子——所以它必填，但闸门
+	// 只判**在场**、不重算：口径内容与指纹的生产者不在这里（见台账
+	// CORE-V2-V25-P2-SHADOW-CALIBER-WIRING 第二段）。
+	ShadowSpecHash string
 	// MetricsTotal / MetricsFailed 是预注册指标的条数与其中未达标的条数。
 	MetricsTotal  int
 	MetricsFailed int
@@ -356,6 +366,12 @@ func checkShadow(req StageRequest, decision *StageDecision) {
 	}
 	if strings.TrimSpace(shadow.BaselineVersionHash) == "" {
 		decision.missing(EvidenceShadow, "baseline_version_hash", "影子对照缺少基线身份：没有基线的对照无法证明「比谁好」")
+	}
+	// 口径指纹只判在场（V-25.P2）：缺它时「两侧同口径」无从证明，Δ 可能只是
+	// 一把尺子换了。格式不在这里校验——指纹的生产者不在 core 闸门。
+	if strings.TrimSpace(shadow.ShadowSpecHash) == "" {
+		decision.missing(EvidenceShadow, "shadow_spec_hash",
+			"影子对照缺少口径指纹 shadow_spec_hash：没有口径锁的对照无法证明两侧同一把尺子（V-25.P2）")
 	}
 	switch shadow.Basis {
 	case ShadowBasisOutOfSample:

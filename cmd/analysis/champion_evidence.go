@@ -463,8 +463,12 @@ func shadowComparisonOf(item evidence.PackItem) *champion.ShadowComparison {
 		Basis:                conclusion.Basis,
 		BaselineVersionHash:  conclusion.BaselineVersionHash,
 		CandidateVersionHash: conclusion.CandidateVersionHash,
-		MetricsTotal:         conclusion.MetricsTotal,
-		MetricsFailed:        conclusion.MetricsFailed,
+		// 口径指纹必须过桥：包里一直带着它（contracts 的
+		// `ShadowComparisonPayload.ShadowSpecHash`），此前这里没映射，
+		// 于是闸门即便想判「两侧同口径」也看不见这枚指纹。数据在、链断了。
+		ShadowSpecHash: conclusion.ShadowSpecHash,
+		MetricsTotal:   conclusion.MetricsTotal,
+		MetricsFailed:  conclusion.MetricsFailed,
 	}
 }
 

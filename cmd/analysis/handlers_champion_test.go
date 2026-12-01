@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 // I-V43.P1 / I-V44.P6 读面判据。
 //
@@ -88,6 +88,7 @@ func championTestEvidence(identity champion.Identity) (champion.StageRequest, *c
 		Basis:                champion.ShadowBasisOutOfSample,
 		BaselineVersionHash:  "sha256:" + strings.Repeat("d", 64),
 		CandidateVersionHash: identity.VersionHash,
+		ShadowSpecHash:       "sha256:" + strings.Repeat("e", 64),
 		MetricsTotal:         5,
 	}
 	oos := &champion.OOSConclusion{

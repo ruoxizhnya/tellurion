@@ -1472,14 +1472,30 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **破坏验证（独立 worktree）**：① 摘掉入口的 `intent.validate` ⇒ `TestRunWalkForwardRequiresExplicitIntent` 红（`An error is expected but got nil` —— 即直调 gap=0 静默跑通）；② 把证据批规则一刀切套到研究批 ⇒ `TestResearchRunStillRunsWithoutGap` 红。两处改坏均从主工作树逐字节还原（`walkforward.go` sha256 `27f67e2d…`、`run_intent.go` sha256 `bd76a26a…`），复绿 `exit 0`。
   - **边界**：只堵「gap=0 却签发样本外结论」，不改「研究批允许相邻切分」的既有裁决，不引入任何默认 gap；`LockTestWindows` / `OOSLock.Verify` 的零隔离带拒绝保持不变。
 
-### CORE-V2-V25-P2-SHADOW-CALIBER-WIRING · 影子对照口径：库层契约已立、生产接线未做 [P2] ⏸
+### CORE-V2-V25-P2-SHADOW-CALIBER-WIRING · 影子对照口径：core 证据面不再丢指纹（第一段，2026-12-01）✅ [P2]
 
-> 档 4（2026-12-01 对 `5ae5858`/`7f04bc0` 的独立复核）· 来源：V-25.P2 / E-V25-1 core 腿 · 归属：core
+> 档 4（2026-12-01 对 `5ae5858`/`7f04bc0` 的独立复核）· 来源：V-25.P2 / E-V25-1 core 腿 · 归属：core（第一段）/ orchestration（第二段）
 
-- **① 现象（读码取证）**：`pkg/backtest/walkforward/shadow_spec.go` 已提供 `ShadowCaliber` / `LockShadowCaliber` / `ShadowSpec.Verify`，三态口径齐备（nil = 未配置 ⇒ 拒跑；`0` / 负数 / NaN / Inf = 非法；锁档存值副本；指纹 `turnover:%g` 与三态化前逐字节一致，已用 `7dedeca` 对比复现同一 Hash）。但**全仓除自身测试外没有任何调用点**（`grep -r "LockShadowCaliber\|ShadowCaliber" --include=*.go` 只命中 `shadow_spec.go` 与其 `_test.go`）：任何真实的影子评估都不会经过它，所以这套三态现在**拦不住任何线上 run**，V-25.P2 的「锁时间窗/标的池/成本/撮合/换手」在 core 侧只有库、没有执行点。
-- **② 要求（接线，含前置）**：把 `ShadowSpec` 接到影子对照的真实执行点（strategy/analysis 侧的 shadow run），并在同单交付「换手上限从哪来、0/nil 怎么被拒」的调用链证据。**接线前置（G3）**：`ShadowSpec` 的 JSON 线形状必须先被钉住再接落盘 / 跨进程 —— 有值 `"turnover_cap":0.3`、缺键 ⇒ 未配置（nil）、**显式 `0` ⇒ 非 nil 的 0 且随后被三态判非法**（不是「不限」，也不是「未配置」）。判据已就位：`TestShadowSpec_JSONTurnoverCapTriState`（含 `omitempty` 缺失即红）与 `TestTurnoverCapRenderingAndEquality`（`未配置` 渲染成 `0` 即红）；接线单不得削弱这两条。
-- **③ 约束与非目标**：本项**只登记不接线**（避免与在途的 `walkforward.go` / `batch.go` 改造撞包）；不改 `shadow_spec.go` 现有三态语义与锁档指纹；不做影子对照的指标计算（归 analytics `I-V25.P3/P5`）；不把换手上限并入 contracts `risk.ParameterBounds.DailyTurnoverCap`（口径合并另立单，须走契约变更评审）。
-- **重开条件**：① 任一仓开始消费 `ShadowSpec`（接线 / 落盘 / 跨进程传递）；或 ② `E-V25-1` 的证据要求从「库层判据」升级为「run 级证据」；或 ③ 有人提出把换手上限并入契约 `DailyTurnoverCap`（口径合并）。三条任一成立即重开。
+- **① 现象（读码取证，两处，同一个根因的两个面）**：
+  - **(a) 数据在、链断了（本单最值钱的发现）**：contracts 的 `evidence.ShadowComparisonPayload` **一直带着** `shadow_spec_hash`，证据包也把它原样送上来；但 core 的 `shadowComparisonOf`（`cmd/analysis/champion_evidence.go`）**没有映射这个字段** —— 于是即使上游某天真的带了口径指纹，闸门今天也看不见它，而且**不报错**。这不是「补字段」，是链在 core 内部静默断掉：证据到了、判据看不见。
+  - **(b) 库层契约已立、生产接线为零**：`pkg/backtest/walkforward/shadow_spec.go` 的 `ShadowCaliber` / `LockShadowCaliber` / `ShadowSpec.Verify` 三态齐备（nil = 未配置 ⇒ 拒跑；`0` / 负数 / NaN / Inf = 非法；锁档存值副本；指纹 `turnover:%g` 与三态化前逐字节一致），但**全仓除自身测试外没有任何调用点**。
+  - **谁是影子对照的执行方（核清结论）**：core **没有**影子执行点 —— `internal/champion` 只有晋级闸门与**只读** GET（`/api/champion/strategies/:s/stage|transitions/:to`），没有可注入口径的写面；`reporting.CompareReports` 是 UI 多策略对比（不带 run 口径）；`pkg/backtest/batch` 是参数扫描。真实链在 **orchestration**（`ShadowService.Submit` 调度 + `kind=shadow` 入账）与 **analytics**（`EvaluateShadow` 算 Δ、`BuildComparisonEvidence` 出载荷）。
+- **② 要求（两段式，不许合并成一顶「已接线」的帽子）**：
+  - **第一段（本段，已做）· core 侧证据面不再丢指纹**：`champion.ShadowComparison` 承载 `ShadowSpecHash`；`checkShadow` 只判**在场**（缺则点名 `shadow_comparison.shadow_spec_hash`，空白串同缺席），并在注释里写清「格式不在这里校验——指纹的生产者不在 core 闸门」；`shadowComparisonOf` 原样过桥。**本段不是「已接线」**：闸门只看得见指纹在不在，看不见口径内容，也无法复算。
+  - **第二段（待建，已单独立条）**：见下一条 `ORCH-V2-V25-P2-SHADOW-SPEC-HASH-PRODUCER` —— `shadow_spec_hash` 的生产位在 orchestration 的 `POST /api/runs/shadow` 收单面，归属 orchestration；本仓只提供可复算的 `LockShadowCaliber` 与指纹语义。
+  - **判据（第一段）**：`TestStageGate/影子对照缺口径指纹被拒`（缺 / 空白 ⇒ 点名 `shadow_comparison.shadow_spec_hash` 且不放行）、`TestShadowComparisonOfCarriesSpecHash`（包里有什么，闸门输入就必须有什么）、锁档线形状四态 `TestShadowSpec_JSONTurnoverCapOffWire`（负值可上线 ⇒ 读回非 nil 后判非法；NaN/Inf 上不了线 ⇒ `json.Marshal` 直接红）、落盘往返 `TestShadowSpec_FileRoundTrip`（显式 0 落盘读回仍非 nil 0）。既有 `TestShadowSpec_JSONTurnoverCapTriState` 与 `TestTurnoverCapRenderingAndEquality` **未削弱**（接线单的硬要求）。
+- **③ 约束与非目标**：不改 `shadow_spec.go` 现有三态语义与锁档指纹；不做影子对照的指标计算（归 analytics `I-V25.P3/P5`）；不把换手上限并入 contracts `risk.ParameterBounds.DailyTurnoverCap`（口径合并另立单，须走契约变更评审）；**不新增 HTTP 写面 / 持久化列 / 契约字段来「造一个入口」**。
+- **为什么不硬接（留档，供第二段的人省一遍路）**：换手上限既不在 `contracts.RunSpecInput`（`shadow_spec.go:32-33` 明说），也不在 `persistence.RunProvenanceRecord`，也不在 `BacktestResponse` ⇒ core 从任何已落盘数据都复算不出 `ShadowSpec`；任何「从 run 记录复算口径」的接法只可能得到 nil 换手上限，`LockShadowCaliber` 会拒绝每一次真实 run。所以四态（nil / 显式 0 / 负值 / NaN）在**真实调用路径**上的判据今天做不到 —— 这条路径在 core 里不存在，缺口即第二段。
+- **重开条件**：① orchestration 开始生产 `shadow_spec_hash`（第二段开工）；或 ② `E-V25-1` 的证据要求升级为「Δ 归因须附同口径证明」（闸门从「判在场」升级为「判同口径」，需要口径内容随证据上链）；或 ③ 有人提出把换手上限并入契约 `DailyTurnoverCap`。三条任一成立即重开。
+
+### ORCH-V2-V25-P2-SHADOW-SPEC-HASH-PRODUCER · 影子口径指纹没有生产者（core 接线第二段）[P2] ⏸
+
+> 2026-12-01 由 `CORE-V2-V25-P2-SHADOW-CALIBER-WIRING` 第一段拆出 · 来源：V-25.P2 / E-V25-1 · 归属：orchestration
+
+- **① 现象（读码取证）**：`shadow_spec_hash` 在两个真实消费点上**都是外部调用方传进来的**，仓内无生产者 —— orchestration `internal/queue/shadow.go` 的 `ShadowRequest.Validate()` 只校验 `strings.TrimSpace(r.ShadowSpecHash) == ""`，不计算；`internal/httpapi/shadow.go` 的 `POST /api/runs/shadow` 请求体直接收 `shadow_spec_hash`；analytics `internal/analysis/shadow_evidence.go` 的 `BuildComparisonEvidence(..., shadowSpecHash, ...)` 同样原样入载荷。两侧 `go.mod` 都只依赖 `tellurion-contracts` / `tellurion-kit`，**不依赖 core**，所以「算法在 core、调用方在外仓」这件事今天没有任何合法调用路径。
+- **② 要求（接线，含未决点）**：在 `POST /api/runs/shadow` 收单时**计算** `shadow_spec_hash`，并拒绝「提交方自带哈希」的写法（自证同口径等于没锁）。**未决点：算法归属，二选一，须先定再动手** —— (a) 由 core 提供影子提交入口（core 侧新增 `POST /api/runs/shadow` 转发，算法留在 `walkforward.LockShadowCaliber`）；(b) 把 `ShadowSpec` 计算下沉 contracts/kit（**需走冻结契约变更评审**，`ResultSpec`/`RunSpec` 不动，另立新包）。判定依据：谁持有两端 `contracts.RunSpecInput` 与换手上限——今天只有 core 的 run 执行路径（`pkg/backtest/provenance.go` 的 `spec` 构造点）同时具备，但换手上限需先从引擎实际生效值接线取值。
+- **③ 约束与非目标**：不改 core `shadow_spec.go` 的三态语义与锁档指纹；不做 Δ 指标计算（归 analytics `I-V25.P3/P5`）；不把换手上限并入 contracts `risk.ParameterBounds.DailyTurnoverCap`（口径合并另立单）；不做「调用方自算哈希再传上来」的兼容路径（那正是本项要消灭的自证）。
+- **重开条件**：① `POST /api/runs/shadow` 出现第一个真实提交方；或 ② 有人提出把换手上限并入契约 `DailyTurnoverCap`；或 ③ core 侧新增影子提交入口。三条任一成立即开工。
 
 ## 维护本文件
 
