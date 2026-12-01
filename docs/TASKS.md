@@ -285,6 +285,40 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **破坏验证（临时 worktree `tw-leak-verify` @ `e4e13ac`，用完即删，共享树只留终态）**：① 把 handler 的 `purge_embargo` 守卫拆掉 ⇒ `TestADV_BandCanNeverBeSkippedSilently` 复红（缺隔离带的请求从 400 变 500）；② 把 `runSingleTask` 的 `wfErr` 改回「只记 Debug、照常 completed」⇒ `TestADV_BatchWalkForwardFailureFailsTask` 与 `...ConfigMissingIsTaskFailure` 复红（`got "completed"`）。两处逐字节还原后复绿。
   - **顺带发现（登记不实施，属 contracts 仓）**：`domain.WalkForwardParams` 没有 json tag，`encoding/json` 只做大小写不敏感匹配 ⇒ 原 handler 直接绑 `backtest.WalkForwardRequest` 时，openapi/前端/agent 发的 `walk_forward_params`（snake_case）**整段被静默丢弃**、按默认 250/60/60 跑。本单在 handler 侧新增线上形状 DTO（`walkForwardRequestPayload`）显式绑定，使「请求里写的窗口参数」真的生效；contracts 加 tag 属另一仓，未动。
 
+### CORE-V2-V40-LOCKED-PARAMS-ENTRY · 回测入口强制 `locked_params`：未锁定拒跑 + 锁定但改过检出 [P1] 🔶 core 腿已落，消费方待跟
+
+> 档 5（v2 门禁）· 来源：`tellurion-docs:docs/design/v2-0-implementation-design.md` §W5 `I-V40.P2` / 判据 `E-V40-1`；高层设计 V-40.P2「锁定不可改：调用方只能提供允许变化的输入；试图覆盖锁定参数即失败」· 依赖：无（`I-V40.P1` 的 Skill 契约是锁的**来源**，不是本单前置 —— 本单只保证「声明值 == 实际值」）
+
+- **① 目标**：`POST /api/backtest`（同步 legacy 与异步 job 两条腿）在**执行/提交之前**强制参数锁定：没有 `locked_params` 的运行不得被当作可复现结果（拒跑，不产出任何产物）；声明了锁定但与实际运行参数不一致的，必须被检出并拒绝。
+- **② 上下文（门禁未建时的实测口径）**：入口此前对「这次 run 用什么测量口径跑」没有任何前置声明 —— `slippage_rate` / `commission_rate` 来自部署配置、`fill_timing` 来自请求或默认，结果面与 provenance 都没有可区分「同一口径下的两个样本」与「两个口径」的声明。更要紧的是**部署配置里的 `slippage_rate` 不是撮合实际用的值**：未显式配置时撮合走执行服务 fixed 模型的 `fees.FixedSlippageRate=0.001`，而 `config.SlippageRate` 的默认是 `0.0001`（`pkg/backtest/provenance.go` 的 `effectiveExecutionCost`），所以「照着配置写锁定」本身就会错。
+- **③ 要求**：① 三个键全部必填（`fill_timing` / `slippage_rate` / `commission_rate`），半套锁定等于没锁；② 缺锁定 ⇒ `params_unlocked` + 400，**不执行、不落库、不提交编排**；③ 锁定值 ≠ 实际值 ⇒ `locked_params_drift` + 400，点名键、锁定值、实际值；④ 未知键 / 缺项 / 非已知成交口径 ⇒ `locked_params_invalid` + 400（fail-closed，不静默忽略）；⑤ 「实际值」单源取自引擎读口（`EffectiveCostCaliber` + `EffectiveFillTiming`），闸门不得自己另算一套。
+- **④ 约束与非目标**：只动 `cmd/analysis`、`pkg/backtest`（新增只读访问器）、`docs/openapi.yaml` 与对应测试、`e2e/tests` 的那条真栈用例；不动 `pkg/risk` / `pkg/ledger` / `internal/repoguard/**` / `pkg/backtest/walkforward`；**不改**冻结四契约（`locked_params` 是 API 层声明，不进 `BacktestRequest`、不进 `run_spec_hash`）；不改引擎算法与指标口径；不新增存储（provenance 列清单仍冻结在 QT-63）。
+- **⑤ 验收（可机械执行）**：`go test ./cmd/analysis/ -run TestLockedParams -v` 全绿（11 条：缺块拒跑 / 覆盖检出 / 配置旋钮≠实际口径 / 一致放行 / 未知键 / 缺项 / 空块 / 野成交口径 / 异步缺块不提交 / 异步改过不提交 / 异步一致提交）；两条腿都断言「零执行、零落库、零提交」。
+- **⑥ 边界 / 跨仓消费方（破坏性变更）**：core 的锁只保证「声明值 == 实际值」，**锁的来源可信性**（谁能签发锁定值）归 `tellurion-agent` 的 Skill 契约（`I-V40.P1`）。当前入口要求锁定块 ⇒ 任何还没带 `locked_params` 的消费方会 400。**待跟**：`tellurion-agent:AGENT-V2-V40-LOCKED-PARAMS`（`pkg/ai/tools/builtin` 的回测工具未带 `locked_params`，部署后会 400；同时是 Skill 契约的落点）、`tellurion-ui:UI-V2-V40-LOCKED-PARAMS`（`web/src/pages` 的回测提交未带 `locked_params`）。**挂起（本仓后续单）**：见 `CORE-V2-V40-LOCKED-PARAMS-RECORD`。
+
+- **施工记录（2026-12-01，`754cfd9`）**：
+  - `cmd/analysis/backtest_locked_params.go`（新）：闸门本体。三个 wire code 分开（`params_unlocked` / `locked_params_invalid` / `locked_params_drift`），`DisallowUnknownFields` + 三键必填 + 成交口径枚举校验；费率比对容差 1e-12（只为吸收末位浮点差，远小于任何有经济含义的档位）。
+  - `pkg/backtest/cost_caliber.go`（新）：`Engine.EffectiveCostCaliber()` —— 实际口径的唯一读口，滑点复用 `effectiveExecutionCost`（与 provenance 的 `run_spec_hash` 同源）、佣金取 `WithDefaults` 后的 `config.CommissionRate`；零值引擎（`&backtest.Engine{}`）不 panic，如实回落 `config`（0/0）。
+  - `cmd/analysis/handlers_backtest.go`：`backtestRequestEnvelope` / `asyncBacktestRequest` 各加 `locked_params`（API 层字段，同 `market` 的理由不进冻结契约）；同步腿在 `runner.RunBacktest` 与放宽写超时**之前**过闸门，异步腿在 `tasks.Submit` **之前**过闸门；通过后记一条 Info（成交口径 + 两项费率）作为审计留痕的起点。`api_index.go` 描述同步更新。
+  - `docs/openapi.yaml`：`BacktestRequest` / `CreateJobRequest` 增 `locked_params`（指向新 `components/schemas/LockedParams`），`POST /api/backtest` 的 `400` 写明三种 code 的语义与「两条腿同一道闸门」。
+  - **判据（实跑）**：`go test ./cmd/analysis/ -run TestLockedParams -count=1 -v` → 11/11 通过；`go test ./cmd/analysis/ -count=1` → `ok 6.622s`；`go build ./... && go vet ./...` 全绿。
+  - **本仓全量（实跑）**：`go test ./... -count=1` → 除 `tellurion/e2e/tests` 外全绿；该包含两条**需要活栈**的用例（`TestOHLCVAPI_DataRetrieval` 报 `start_date and end_date required`、`TestExecutionService_OrderPersistence` 报 `OHLCV not found`），失败原因是本机没有已同步数据的 e2e 栈，与本单无关（同包含 `TestBacktestAPI_EndToEnd`，本单已给它补上锁定块，待活栈复跑）。
+  - **破坏验证（临时 worktree `tw-v40-verify` @ `754cfd9`，用完即删，共享树只留终态）**：① 让 `enforceLockedParams` 直接 `return nil`（闸门未建）⇒ 9 条拒跑/检出用例复红（`MissingBlock` / `Override` / `ConfiguredRate` / `UnknownKey` / `Partial` / `Empty` / `UnknownFillTiming` / `AsyncUnlocked` / `AsyncDrift`），3 条放行型用例仍绿（符合预期）；② 把 `EffectiveCostCaliber` 的滑点源从 `effectiveExecutionCost()` 改成 `e.config.SlippageRate`（比对了但比错了）⇒ `ConfiguredRateIsNotEffectiveRate` 与两条放行用例复红。两处逐字节还原后复绿。
+  - **顺带发现（登记不实施，属其他仓/其他单）**：异步信封仍接收 `commission_rate` / `slippage_rate` 却**不写进 run_spec**（`buildAsyncRunSpec` 不转发），所以这两个字段在异步腿上一直是装饰；本条不改它的语义，只把「声明值 == 实际值」钉死 —— 异步腿的锁定口径因此按部署实际值比对。
+
+### CORE-V2-V40-LOCKED-PARAMS-RECORD · 锁定值的持久化与执行侧复验 [P2] ⏸ 前置：需先定 provenance 记账落点
+
+> 档 5（v2 门禁）· 来源：`CORE-V2-V40-LOCKED-PARAMS-ENTRY` 施工中实测的两处缺口 · 跨仓：`tellurion-agent`（`I-V40.P6` 审计）· 依赖：无硬前置，但与「provenance 列冻结」裁决（QT-63 / ADR-043）冲突，需先定落点
+
+- **① 目标**：一次 run 的锁定值能被**事后审计**（不是只留在入口日志里），且异步腿在**执行期**（worker 领取后）再验一次口径，防止「创建期口径一致、执行期部署配置被改」。
+- **② 上下文**：本条（`754cfd9`）只在入口比对一次并打结构化日志；`run.quant.run_provenance` 的列清单冻结（14 列，QT-63），加列要 core/data/orchestration 三仓同批，故未落库。异步腿的真实执行在 worker 进程（`internal/orchestrationworker/executor.go`），入口无法替它复验。
+- **③ 要求**：① 锁定值（或它的摘要）+ 校验结论进入 run 的机器可读身份面；② worker 执行前按同一读口复验，不一致即让作业失败并点名键，不得「照跑」；③ 读面若新增字段，须同时更新 openapi 与跨仓消费口径。
+- **④ 约束与非目标**：不为此解冻 provenance 列；不在入口重复实现执行期校验；不改变 `run_spec_hash` 口径。
+- **⑤ 验收**：执行期改配置的用例（创建后改 `slippage_rate` ⇒ 作业 failed + 点名键）与「锁定值可读出」的读面用例各一条，且都有破坏验证（去掉复验 ⇒ 复红）。
+- **⑥ 边界**：审计读面归 `tellurion-agent`（`I-V40.P6`）；本仓只出执行期复验与身份写入。
+- **重开条件**：确定锁定值的记账落点（provenance 加列 vs 独立表 vs run_spec 携带）并与 data / orchestration 对齐后开工。
+
+
 
 ### CORE-S1-EXIT-EVIDENCE · S1 出口整链验收：无人干预连续 100 次实验 [P1] ⏸ 前置不成立（等隔离全栈 + LLM 配额）
 
