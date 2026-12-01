@@ -1,0 +1,37 @@
+# E-V01-3 · 破坏验证日志（2026-12-01）
+
+破坏验证在**独立 git worktree** 内进行（`git worktree add C:\Users\ruoxi\AppData\Local\Temp\wt-v2w3 --detach HEAD`），
+主工作树的源文件从未被改坏；「还原后 sha256 与改坏前一致」是逐字节一致的直接证据。
+
+## 破坏 —— DSR 的样本量校正项
+
+- 改坏点：`pkg/backtest/metrics/deflated_sharpe.go` →
+  `z := (sharpe - sr0) * math.Sqrt(n-1) / math.Sqrt(denomSq)` 改成 `math.Sqrt(n)`
+- 命令：`go test ./pkg/backtest/metrics -run TestDeflatedSharpe -count=1`
+- 改坏后 sha256：`8272BD97212863D88AF2C336DF8AACA4B92760332A1501BF892506744B8026B5`
+- 结果：**exit 1**（FAIL）
+
+```
+    deflated_sharpe_test.go:116:
+        	Error:      	Max difference between 1.9137067228317435 and 1.917515098164496 allowed is 1e-09, but difference was -0.003808375332752467
+        	Messages:   	DSR 分位点必须与公式一致
+    deflated_sharpe_test.go:117:
+        	Error:      	Max difference between 0.9721711802131496 and 0.9724137376305624 allowed is 1e-09, but difference was -0.0002425574174127476
+        	Messages:   	DSR 必须与公式一致
+    deflated_sharpe_test.go:125: DSR 实测：n=252 N=50 SR=0.127841 SR0=0.006688 z=1.917515 DSR=0.972414
+FAIL
+FAIL	tellurion/pkg/backtest/metrics	0.061s
+mutation-exit=1
+```
+
+- 还原：把主工作树的 `deflated_sharpe.go` 原文件覆盖回 worktree
+- 原文件 sha256（主工作树，改坏前）：`519FBB051BE7C72C4908CC8B6529BD6FE9780414A6EEFDB168608970A2747AD4`
+- 还原后 sha256（worktree）：`519FBB051BE7C72C4908CC8B6529BD6FE9780414A6EEFDB168608970A2747AD4`
+  —— 两处 sha256 逐字节一致（byte-identical）
+- 复绿：`go test ./pkg/backtest/metrics -run TestDeflatedSharpe -count=1` → `ok`，**exit 0**
+
+## 汇总
+
+| 改坏点 | 改坏后 | 还原后 | 复绿 |
+|---|---|---|---|
+| `sqrt(n-1)` → `sqrt(n)` | exit 1 + FAIL（数值与独立复算同时偏差） | sha256 与改坏前逐字节一致 | exit 0 |

@@ -1,0 +1,36 @@
+# E-V25-1 · 破坏验证日志（2026-12-01）
+
+破坏验证在**独立 git worktree** 内进行（`git worktree add C:\Users\ruoxi\AppData\Local\Temp\wt-v2w3 --detach HEAD`），
+主工作树的源文件从未被改坏；「还原后 sha256 与改坏前一致」因此是逐字节一致的直接证据。
+
+## 破坏 —— 影子对照口径锁的「成本」维度
+
+- 改坏点：`pkg/backtest/walkforward/shadow_spec.go` → `Verify` 的
+  `if got.Cost != s.Cost {` 改成 `if false && got.Cost != s.Cost {`（费率/滑点漂移被放行）
+- 命令：`go test ./pkg/backtest/walkforward -run TestShadowSpec -count=1`
+- 改坏后 sha256：`036042C75864A6B4F47784FF1C209F28DF24630A03522452B91D1BFD45C401A4`
+- 结果：**exit 1**（FAIL）
+
+```
+        shadow_spec_test.go:98:
+            	Error:      	An error is expected but got nil.
+            	Test:       	TestShadowSpec/改滑点拒绝
+    --- FAIL: TestShadowSpec/多处同时改：错误里逐项列出 (0.00s)
+        shadow_spec_test.go:135:
+            	Error:      	"影子对照口径在锁定后被改动，本次任务失败 —— 时间窗 2021-01-04~2023-12-29 → 2021-01-04~2024-01-03；换手上限 0.3 → 0.9" does not contain "成本"
+FAIL
+FAIL	tellurion/pkg/backtest/walkforward	0.053s
+mutation-exit=1
+```
+
+- 还原：把主工作树的 `shadow_spec.go` 原文件覆盖回 worktree
+- 原文件 sha256（主工作树，改坏前）：`47B05B015DBDED9C389613C4A918DA7BB8F1751D833619C0596298A309EAD5C2`
+- 还原后 sha256（worktree）：`47B05B015DBDED9C389613C4A918DA7BB8F1751D833619C0596298A309EAD5C2`
+  —— 两处 sha256 逐字节一致（byte-identical）
+- 复绿：`go test ./pkg/backtest/walkforward -run TestShadowSpec -count=1` → `ok`，**exit 0**
+
+## 汇总
+
+| 改坏点 | 改坏后 | 还原后 | 复绿 |
+|---|---|---|---|
+| 成本维度判等 | exit 1 + FAIL（滑点/费率漂移被放行） | sha256 与改坏前逐字节一致 | exit 0 |
