@@ -5473,9 +5473,10 @@ components:
         三个键全部必填 —— 半套锁定等于没锁：
           - `fill_timing`：生效成交口径（同步腿取请求值，空声明回落默认；
             异步腿 run_spec 不带该字段，实际值恒为默认口径）。
-          - `slippage_rate`：**撮合实际用的**滑点。注意这不是配置里的
-            `slippage_rate` 旋钮：未显式配置时撮合走执行服务 fixed 模型的
-            0.001，而配置默认值是 0.0001 —— 闸门比的是前者（实际运行参数）。
+          - `slippage_rate`：**撮合实际用的**滑点。默认值与撮合同源
+            （`fees.FixedSlippageRate` = 0.001）：未配置 `backtest.slippage_rate`
+            时两条成交路径（执行服务与 tracker 出场）都是 0.001；显式配置
+            0.0001 则两条路径都是 0.0001。不存在「配置默认值 ≠ 生效值」。
           - `commission_rate`：实际佣金（`WithDefaults` 之后的配置值）。
 
         锁定来源可信性不在此层：谁能签发锁定值归 `tellurion-agent` 的 Skill

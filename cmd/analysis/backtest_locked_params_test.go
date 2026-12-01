@@ -33,9 +33,10 @@ import (
 // 两个夹具口径：锁定值必须与**引擎实际生效的口径**逐位相等。
 //
 // lockReadPath 对应 newReadPathEngine(t)（`NewEngineWithOptions(Config{})`）：
-// 滑点走执行服务的 fixed 模型（fees.FixedSlippageRate = 0.001），**不是** config
-// 里的 slippage_rate 默认 0.0001；佣金是 DefaultCommissionRate 0.0003。
-// 这两个数字是「实际运行参数」，所以写死在这里比引用默认常量更能钉住语义。
+// 滑点 = 0.001（`fees.FixedSlippageRate`，也是引擎的默认值 —— 单一口径，
+// 见 pkg/backtest/constants.go 的 V-40 注释）；佣金 = 0.0003
+// （`DefaultCommissionRate`）。写死在这里是为了让「实际运行参数」这个语义
+// 一眼可见，而不是引用常量后失去对照。
 //
 // lockZeroEngine 对应 `&backtest.Engine{}`（只走错误映射/路由腿的零值引擎）：
 // 没有装配执行桥，口径是 0/0。
@@ -89,23 +90,24 @@ func TestLockedParams_OverrideIsDetectedNotIgnored(t *testing.T) {
 	assert.Equal(t, 0, store.count(), "被拒的请求不得留下产物")
 }
 
-// 腿 3：闸门比的是**实际运行参数**，不是配置旋钮。
+// 腿 3：锁定值必须等于**这次 run 的生效值**，不是「某个常见/历史默认值」。
 //
-// 锁定值取 config 的 slippage_rate 默认（0.0001）必被拒：撮合实际用的是
-// 执行服务 fixed 模型的 0.001。若闸门改成「读 config 自己算一遍」，这条腿
-// 会变成绿 —— 那正是「比对了但比错了」的失败模式。
-func TestLockedParams_ConfiguredRateIsNotEffectiveRate(t *testing.T) {
+// 0.0001 是 contracts 里模拟盘的建议默认（`fees.DefaultSlippageRate`），不是
+// 引擎的生效口径（0.001）；拿它当锁定值必须被拒，否则一份「按老默认写的
+// 锁定」会安静地放过一次 10 倍的滑点差。若闸门改成「拿锁定值反填运行参数」
+// 或「配置值即口径」，这条腿会变绿 —— 那正是「声明与执行不一致」的失败模式。
+func TestLockedParams_NonEffectiveRateIsRejected(t *testing.T) {
 	r, store, fake := newBacktestKernelRouter(t)
 
 	w := postBacktestKernel(t, r,
 		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","kernel":"fake",`+
 			`"locked_params":{"fill_timing":"next_open","slippage_rate":0.0001,"commission_rate":0.0003}}`)
 
-	require.Equal(t, http.StatusBadRequest, w.Code, "配置旋钮不是实际口径, body=%s", w.Body.String())
+	require.Equal(t, http.StatusBadRequest, w.Code, "非生效值必须拒, body=%s", w.Body.String())
 	assert.Equal(t, codeLockedParamsDrift, lockCodeOf(t, w.Body.Bytes()))
 	assert.Contains(t, w.Body.String(), "slippage_rate")
 	assert.Contains(t, w.Body.String(), "0.0001", "错误必须给出锁定值")
-	assert.Contains(t, w.Body.String(), "0.001", "错误必须给出实际撮合用的滑点")
+	assert.Contains(t, w.Body.String(), "0.001", "错误必须给出这次 run 的生效滑点")
 	assert.Equal(t, 0, fake.callCount())
 	assert.Equal(t, 0, store.count())
 }

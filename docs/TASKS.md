@@ -290,7 +290,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 > 档 5（v2 门禁）· 来源：`tellurion-docs:docs/design/v2-0-implementation-design.md` §W5 `I-V40.P2` / 判据 `E-V40-1`；高层设计 V-40.P2「锁定不可改：调用方只能提供允许变化的输入；试图覆盖锁定参数即失败」· 依赖：无（`I-V40.P1` 的 Skill 契约是锁的**来源**，不是本单前置 —— 本单只保证「声明值 == 实际值」）
 
 - **① 目标**：`POST /api/backtest`（同步 legacy 与异步 job 两条腿）在**执行/提交之前**强制参数锁定：没有 `locked_params` 的运行不得被当作可复现结果（拒跑，不产出任何产物）；声明了锁定但与实际运行参数不一致的，必须被检出并拒绝。
-- **② 上下文（门禁未建时的实测口径）**：入口此前对「这次 run 用什么测量口径跑」没有任何前置声明 —— `slippage_rate` / `commission_rate` 来自部署配置、`fill_timing` 来自请求或默认，结果面与 provenance 都没有可区分「同一口径下的两个样本」与「两个口径」的声明。更要紧的是**部署配置里的 `slippage_rate` 不是撮合实际用的值**：未显式配置时撮合走执行服务 fixed 模型的 `fees.FixedSlippageRate=0.001`，而 `config.SlippageRate` 的默认是 `0.0001`（`pkg/backtest/provenance.go` 的 `effectiveExecutionCost`），所以「照着配置写锁定」本身就会错。
+- **② 上下文（门禁未建时的实测口径）**：入口此前对「这次 run 用什么测量口径跑」没有任何前置声明 —— `slippage_rate` / `commission_rate` 来自部署配置、`fill_timing` 来自请求或默认，结果面与 provenance 都没有可区分「同一口径下的两个样本」与「两个口径」的声明。施工中还实测到一个更要紧的缺陷：**滑点有两套默认值并存** —— 撮合（执行服务 fixed 模型）未配置时用 `fees.FixedSlippageRate`（0.1%），`backtest.Config` 的默认却是 `fees.DefaultSlippageRate`（0.01%），于是①同一个 run 里进场走执行服务付 0.1%、止损/止盈出场走 `Tracker.ExecuteTrade` 只付 0.01%；②配置里写 0.0001 既不等于「不配置」，也不等于文档声称的默认值 —— 配置项在骗人。已在同一收口批次里合并为单一口径（见下条施工记录）。
 - **③ 要求**：① 三个键全部必填（`fill_timing` / `slippage_rate` / `commission_rate`），半套锁定等于没锁；② 缺锁定 ⇒ `params_unlocked` + 400，**不执行、不落库、不提交编排**；③ 锁定值 ≠ 实际值 ⇒ `locked_params_drift` + 400，点名键、锁定值、实际值；④ 未知键 / 缺项 / 非已知成交口径 ⇒ `locked_params_invalid` + 400（fail-closed，不静默忽略）；⑤ 「实际值」单源取自引擎读口（`EffectiveCostCaliber` + `EffectiveFillTiming`），闸门不得自己另算一套。
 - **④ 约束与非目标**：只动 `cmd/analysis`、`pkg/backtest`（新增只读访问器）、`docs/openapi.yaml` 与对应测试、`e2e/tests` 的那条真栈用例；不动 `pkg/risk` / `pkg/ledger` / `internal/repoguard/**` / `pkg/backtest/walkforward`；**不改**冻结四契约（`locked_params` 是 API 层声明，不进 `BacktestRequest`、不进 `run_spec_hash`）；不改引擎算法与指标口径；不新增存储（provenance 列清单仍冻结在 QT-63）。
 - **⑤ 验收（可机械执行）**：`go test ./cmd/analysis/ -run TestLockedParams -v` 全绿（11 条：缺块拒跑 / 覆盖检出 / 配置旋钮≠实际口径 / 一致放行 / 未知键 / 缺项 / 空块 / 野成交口径 / 异步缺块不提交 / 异步改过不提交 / 异步一致提交）；两条腿都断言「零执行、零落库、零提交」。
@@ -305,6 +305,10 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **本仓全量（实跑）**：`go test ./... -count=1` → 除 `tellurion/e2e/tests` 外全绿；该包含两条**需要活栈**的用例（`TestOHLCVAPI_DataRetrieval` 报 `start_date and end_date required`、`TestExecutionService_OrderPersistence` 报 `OHLCV not found`），失败原因是本机没有已同步数据的 e2e 栈，与本单无关（同包含 `TestBacktestAPI_EndToEnd`，本单已给它补上锁定块，待活栈复跑）。
   - **破坏验证（临时 worktree `tw-v40-verify` @ `754cfd9`，用完即删，共享树只留终态）**：① 让 `enforceLockedParams` 直接 `return nil`（闸门未建）⇒ 9 条拒跑/检出用例复红（`MissingBlock` / `Override` / `ConfiguredRate` / `UnknownKey` / `Partial` / `Empty` / `UnknownFillTiming` / `AsyncUnlocked` / `AsyncDrift`），3 条放行型用例仍绿（符合预期）；② 把 `EffectiveCostCaliber` 的滑点源从 `effectiveExecutionCost()` 改成 `e.config.SlippageRate`（比对了但比错了）⇒ `ConfiguredRateIsNotEffectiveRate` 与两条放行用例复红。两处逐字节还原后复绿。
   - **顺带发现（登记不实施，属其他仓/其他单）**：异步信封仍接收 `commission_rate` / `slippage_rate` 却**不写进 run_spec**（`buildAsyncRunSpec` 不转发），所以这两个字段在异步腿上一直是装饰；本条不改它的语义，只把「声明值 == 实际值」钉死 —— 异步腿的锁定口径因此按部署实际值比对。
+  - **同批收掉的缺陷（`滑点两套默认值`）**：`pkg/backtest/constants.go` 的 `DefaultSlippageRate` 改为别名 `fees.FixedSlippageRate`（0.1%，= 撮合口径），`engine.go` 的 `NewEngine` / `NewEngineWithOptions` 都把 config 的生效值显式交给执行服务（删掉 REV-19 的 `explicitSlippageRate` 与「传 0 让执行服务回落」）。效果：未配置 ⇒ 两条成交路径都 0.1%（生产进场数值不变）；显式配 0.0001 ⇒ 两条路径都 0.01%（此前 tracker 那条是否跟随纯属巧合）。**行为变更只有一处**：止损/止盈出场与无执行服务兜底路径从 0.01% 提到 0.1%（更保守），已写进 `docs/SPEC.md`「滑点口径」。
+    - 用例：新 `pkg/backtest/slippage_caliber_test.go` 钉「未配置时 配置默认值 == 执行服务值 == 闸门读口值 == fees.FixedSlippageRate」、「显式 0.0001 两条路径同值」、两个构造器同默认；`constants_drift_test.go` 把该常量的别名目标改为 `fees.FixedSlippageRate` 并加 `NotEqual(fees.DefaultSlippageRate, ...)`；原 `engine_rev19_slippage_test.go` 被上述用例取代后删除（REV-19 的装配语义仍在，只是不再需要「抓默认值覆盖前的原始值」这套绕法）。
+    - **破坏验证**：① 把 `DefaultSlippageRate` 改回 `fees.DefaultSlippageRate` ⇒ `TestSlippageCaliber_*` 与 constants 漂移守卫复红；② 删掉 `NewEngine` 里 `SlippageRate: config.SlippageRate` 那一行（回到「传 0 回落」）⇒ 两条 `TestSlippageCaliber_*` 复红。逐字节还原后复绿（在隔离 worktree `tw-v40-caliber` 做，共享树只留终态）。
+  - **顺带发现的残留（登记不修，属 contracts 仓）**：`fees.DefaultSlippageRate`（0.01%）仍留在 contracts 作为模拟盘/paper 的建议值；它是另一个消费者（paper 替身）的默认，不是引擎默认，故本仓不改。若主任要求「全系统只有一个滑点默认值」，那是一条 contracts 单。
 
 ### CORE-V2-V40-LOCKED-PARAMS-RECORD · 锁定值的持久化与执行侧复验 [P2] ⏸ 前置：需先定 provenance 记账落点
 
@@ -316,7 +320,11 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **④ 约束与非目标**：不为此解冻 provenance 列；不在入口重复实现执行期校验；不改变 `run_spec_hash` 口径。
 - **⑤ 验收**：执行期改配置的用例（创建后改 `slippage_rate` ⇒ 作业 failed + 点名键）与「锁定值可读出」的读面用例各一条，且都有破坏验证（去掉复验 ⇒ 复红）。
 - **⑥ 边界**：审计读面归 `tellurion-agent`（`I-V40.P6`）；本仓只出执行期复验与身份写入。
-- **重开条件**：确定锁定值的记账落点（provenance 加列 vs 独立表 vs run_spec 携带）并与 data / orchestration 对齐后开工。
+- **重开条件（可判定，三条同时成立才开工；任一条不成立则本条保持挂起，不得只落一半）**：
+  1. **落点定了**：`tellurion-orchestration` 的 run_spec 能携带锁定块（或编排侧等价物）且 `run_spec_hash` 口径不变 —— 判据：orch 一条用例 pin「同一份 spec 带/不带锁定块时 hash 不变」，core 的 provenance hash 用例不红。
+  2. **审计读面有承接方**：`tellurion-agent:AGENT-V2-V40-LOCKED-PARAMS` 的 Skill 契约明确了「锁定值从哪个读面取」，且该读面在 core 有对应写入点（provenance 冻结列之外的新表，或 run_spec 回读）。
+  3. **失败语义先写死，不留给施工者临场决定**：执行期复验不一致 ⇒ 作业终态 `failed`、`error.code = locked_params_drift`、消息点名键/锁定值/实际值；**不得**降级成 completed + 警告，**不得**自动重试（重试只会把漂移掩盖成偶发）；入口闸门与执行期闸门必须共用同一个 `enforceLockedParams` 实现，两处 code 与文案逐字相同 —— 判据：同一份不一致输入分别打同步入口与 worker 执行，断言 code/键名/文案一致。
+  - **谁做**：core（本仓）出执行期复验与身份写入 + 上述第 3 条的两路一致性用例；`tellurion-agent` 出审计读面（第 2 条）；`tellurion-orchestration` 出 run_spec 携带与 hash 不变量（第 1 条）。
 
 
 

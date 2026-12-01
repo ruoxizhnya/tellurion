@@ -322,15 +322,18 @@ func NewEngine(v *viper.Viper, provider marketdata.Provider, logger zerolog.Logg
 	// strategy_service.url 已随 OBS-11 删除（策略信号只走本地注册表）。
 	// risk_service.url 已随 CORE-RISK-REMOTE-FALLBACK-DEAD 删除（回落不可达）。
 
-	// REV-19：**在执行服务默认值覆盖之前**抓住用户显式配置的滑点。
+	// V-40 收口（2026-12-01）：滑点默认值只剩一个真相。
 	//
-	// 为什么要抓原始值：下面 `if config.SlippageRate == 0` 会给它填
-	// DefaultSlippageRate（0.0001，tracker/paper 口径），此后无法区分
-	// 「用户配了 0.0001」与「用户没配」。而执行服务的 fixed 分支默认是
-	// fees.FixedSlippageRate（0.001，0.1%）——两个默认值本就不同（见 SPEC
-	// 「成本口径」节）。语义取「只有用户显式配置时才让执行服务跟随」，
-	// 未配置 → 传 0 → 执行服务回落 0.001（**现行为不变**）。
-	explicitSlippageRate := config.SlippageRate
+	// 历史（REV-19）：这里曾先抓住「用户显式配置的滑点」，再给 config 填
+	// DefaultSlippageRate（0.0001，tracker/paper 口径），执行服务拿到的是
+	// 原始值（未配置时 0 ⇒ 回落 fees.FixedSlippageRate 0.001）。于是同一个
+	// run 里两条成交路径有两种滑点：进场走执行服务付 0.1%，止损/止盈出场走
+	// tracker.ExecuteTrade 只付 0.01%（见 engine_daily.go 的 stop-loss 分支）。
+	//
+	// 现在 DefaultSlippageRate 本身就是 fees.FixedSlippageRate（0.1%），
+	// 默认值填进 config 之后直接交给执行服务：未配置 ⇒ 0.1%（与 REV-19 的
+	// 生产行为一致），显式配 0.0001 ⇒ 两条路径同为 0.01%（此前只有执行服务
+	// 跟随，tracker 那条仍是 0.01% 纯属巧合）。
 
 	// Set defaults
 	if config.InitialCapital == 0 {
@@ -380,7 +383,9 @@ func NewEngine(v *viper.Viper, provider marketdata.Provider, logger zerolog.Logg
 		CommissionRate: config.CommissionRate,
 		MinCommission:  config.Trading.MinCommission,
 		InitialCapital: config.InitialCapital,
-		SlippageRate:   explicitSlippageRate, // REV-19
+		// V-40：交给执行服务的就是 config 里的生效值（默认已由
+		// DefaultSlippageRate 填好），不再走「传 0 让执行服务回落」的第二套默认。
+		SlippageRate: config.SlippageRate,
 	}
 	executionService := NewBacktestExecutionService(execConfig)
 	componentLogger := logger.With().Str("component", "backtest_engine").Logger()
@@ -459,6 +464,10 @@ func NewEngineWithOptions(cfg Config, provider marketdata.Provider, opts ...Engi
 		CommissionRate: cfg.CommissionRate,
 		MinCommission:  cfg.Trading.MinCommission,
 		InitialCapital: cfg.InitialCapital,
+		// V-40：此前这里**没有**传 SlippageRate，执行服务拿 0 后回落到
+		// fees.FixedSlippageRate —— 与 cfg.SlippageRate（当时 0.0001）分叉。
+		// 现在两条路径同取一个值。
+		SlippageRate: cfg.SlippageRate,
 	}
 	executionBridge := NewExecutionBridge(componentLogger)
 	executionBridge.Set(NewBacktestExecutionService(execConfig))

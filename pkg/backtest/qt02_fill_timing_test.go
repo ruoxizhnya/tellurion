@@ -155,10 +155,10 @@ func (p *qt02Probe) GenerateSignals(_ context.Context, bars map[string][]domain.
 
 // qt02FillFactor 是成交价的滑点系数。
 //
-// 测试里 backtest.slippage_rate 设 0，但 ExecutionService 拿的是**原始配置值**
-// （engine.go 的 explicitSlippageRate），零值会落到它自己的默认 fixed 滑点
-// 0.001（fees.FixedSlippageRate）。本单不动滑点，所以断言按「基准价 ×1.001」
-// 写：基准价才是被测对象（开盘 vs 收盘），系数是既有的成本核。
+// 测试里 backtest.slippage_rate 设 0 ⇒ 引擎填默认值 DefaultSlippageRate
+// （V-40 单一口径后等于 fees.FixedSlippageRate = 0.001）并原样交给
+// ExecutionService。本单不动滑点，所以断言按「基准价 ×1.001」写：基准价才是
+// 被测对象（开盘 vs 收盘），系数是既有的成本核。
 // 哪天这个默认值变了，这几条断言会当场红 —— 那是应该知道的变更，不是脆弱。
 const qt02FillFactor = 1 + 0.001
 
