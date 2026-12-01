@@ -177,7 +177,7 @@ type TargetPosition struct {
 type RiskManager interface {
 	CalculatePosition(ctx context.Context, signal Signal, portfolio *Portfolio, regime *cdom.MarketRegime, currentPrice float64, ohlcv []OHLCV) (PositionSize, error)
 	DetectRegime(ctx context.Context, ohlcv []OHLCV) (*cdom.MarketRegime, error)
-	CheckStopLoss(ctx context.Context, positions []Position, prices map[string]float64) ([]StopLossEvent, error)
+	CheckStopLoss(ctx context.Context, positions []Position, prices map[string]float64, regime *cdom.MarketRegime) ([]StopLossEvent, error)
 }
 
 // PositionSize contains the calculated position size
@@ -187,6 +187,11 @@ type PositionSize struct {
 	StopLoss   float64 `json:"stop_loss"`
 	TakeProfit float64 `json:"take_profit"`
 	RiskScore  float64 `json:"risk_score"`
+	// CapBinding 表示这次权重被单票上限（MaxPositionWeight）截断过。
+	//
+	// 为什么必须带出来：bull 乘数在上限之前施加，被截断时乘数对权重没有效果；
+	// 不记这个标志，读报告的人会以为「趋势加仓生效了」。
+	CapBinding bool `json:"cap_binding"`
 }
 
 // StopLossEvent represents a stop loss trigger event

@@ -53,6 +53,12 @@ func assertSizingInvariants(t *testing.T, label string, ps domain.PositionSize, 
 	assert.GreaterOrEqual(t, ps.Size, 0.0, "%s: 数量不得为负", label)
 	assert.Less(t, ps.StopLoss, price, "%s: 多头止损价必须在当前价之下（trend 分支不得把方向翻掉）", label)
 	assert.Greater(t, ps.TakeProfit, price, "%s: 多头止盈价必须在当前价之上", label)
+	// cap_binding 只标记「基数被单票上限截断」：此时最终权重未必等于上限
+	// （信号强度在上限之后还会缩一次），但绝不能突破上限。
+	if ps.CapBinding {
+		assert.LessOrEqual(t, ps.Weight, cfg.MaxPositionWeight,
+			"%s: cap_binding=true 时权重不得突破单票上限", label)
+	}
 }
 
 func TestReachableTrendBranchesProduceValidSizing(t *testing.T) {
@@ -70,35 +76,66 @@ func TestReachableTrendBranchesProduceValidSizing(t *testing.T) {
 			single, err := rm.CalculatePosition(context.Background(), signal, portfolio, regime, price, sizingBars(signal.Symbol))
 			require.NoError(t, err, label)
 			assertSizingInvariants(t, "single "+label, single, price, cfg)
+			// cap_binding 的格子归属：只有「乘数会把基数推过上限」的格子才为真
+			// —— bull/sideways 在 low/medium 档撞上限；bear 在上限之后减仓，
+			// 永远不截断；high 档基数低于上限。
+			wantCap := (volatility == "low" || volatility == "medium") && trend != "bear"
+			assert.Equal(t, wantCap, single.CapBinding, "single %s: cap_binding 格子归属", label)
+			if trend == "bear" {
+				// 减仓不能被单票上限吞掉：bear 的权重必须严格低于上限，
+				// 且不得被标成「被截断」（那会让记账自相矛盾）。
+				assert.Less(t, single.Weight, cfg.MaxPositionWeight,
+					"single %s: bear 减仓必须可观测（权重不得等于单票上限）", label)
+				assert.False(t, single.CapBinding, "single %s: bear 减仓后不应标 cap_binding", label)
+			}
 
 			batch, err := rm.CalculatePositionsBatch(context.Background(), []domain.Signal{signal}, portfolio, regime,
 				map[string]float64{signal.Symbol: price},
 				map[string][]domain.OHLCV{signal.Symbol: sizingBars(signal.Symbol)})
 			require.NoError(t, err, label)
 			assertSizingInvariants(t, "batch "+label, batch[signal.Symbol], price, cfg)
+			assert.Equal(t, wantCap, batch[signal.Symbol].CapBinding, "batch %s: cap_binding 格子归属", label)
 		}
 	}
 }
 
-// TestTrendMultiplierIsLiveWhereObservable 记录「趋势乘数在哪个波动档真的生效」。
+// TestTrendMultiplierIsLiveWhereObservable 钉住「趋势乘数在哪些格子里可观测、
+// 哪些被单票上限截断」，并证明截断**被记账**（不许静默消失）。
 //
-// 这不是风格断言，而是把**现状口径**钉住：`TargetVolatility`（默认 0.15）作为基数、
-// 最后再按 `MaxPositionWeight`（默认 0.10）截断，于是 medium/low 波动档下 bull/bear
-// 乘出来的基数都会撞上限、彼此相等；只有 high 波动档（0.15×0.5×系数）落在上限之下，
-// 趋势乘数才真正改变权重。若将来调整了「乘数/截断」的顺序，这条会自动提醒。
+// 口径（裁决 CORE-RISK-TREND-MULTIPLIER-CAP-ORDER）：
+//   - bull 乘数在上限**之前**施加，medium/low 档基数撞上限 ⇒ 乘数在结果里消失，
+//     必须返回 capBinding=true 由监控/报告带出；
+//   - bear 乘数在上限**之后**施加，最终权重必然低于上限 ⇒ 减仓在任何波动档都
+//     可观测，且此时不得再标 cap_binding（否则读面分不清「被吃掉」与「减仓生效」）。
 func TestTrendMultiplierIsLiveWhereObservable(t *testing.T) {
 	rm := newSizingManager(t)
+	cfg := rm.config
 
-	bull := rm.calculateBaseWeightFromRegime(&cdom.MarketRegime{Trend: "bull", Volatility: "high"})
-	bear := rm.calculateBaseWeightFromRegime(&cdom.MarketRegime{Trend: "bear", Volatility: "high"})
-	sideways := rm.calculateBaseWeightFromRegime(&cdom.MarketRegime{Trend: "sideways", Volatility: "high"})
-	assert.Greater(t, bull, sideways, "high 波动档：bull 乘数必须可观测")
-	assert.Less(t, bear, sideways, "high 波动档：bear 乘数必须可观测")
+	bullHigh, capBullHigh := rm.calculateBaseWeightFromRegime(&cdom.MarketRegime{Trend: "bull", Volatility: "high"})
+	bearHigh, capBearHigh := rm.calculateBaseWeightFromRegime(&cdom.MarketRegime{Trend: "bear", Volatility: "high"})
+	sidewaysHigh, capSidewaysHigh := rm.calculateBaseWeightFromRegime(&cdom.MarketRegime{Trend: "sideways", Volatility: "high"})
+	assert.Greater(t, bullHigh, sidewaysHigh, "high 波动档：bull 乘数必须可观测")
+	assert.Less(t, bearHigh, sidewaysHigh, "high 波动档：bear 乘数必须可观测")
+	assert.False(t, capBullHigh || capBearHigh || capSidewaysHigh,
+		"high 波动档基数低于上限，任何趋势都不该标 cap_binding")
 
 	for _, volatility := range []string{"low", "medium"} {
-		equal := rm.calculateBaseWeightFromRegime(&cdom.MarketRegime{Trend: "bull", Volatility: volatility}) ==
-			rm.calculateBaseWeightFromRegime(&cdom.MarketRegime{Trend: "bear", Volatility: volatility})
-		assert.True(t, equal,
-			"%s 波动档：基数乘完仍高于单票上限，趋势乘数被截断吞掉（现状口径，需校准才改）", volatility)
+		bull, capBull := rm.calculateBaseWeightFromRegime(&cdom.MarketRegime{Trend: "bull", Volatility: volatility})
+		bear, capBear := rm.calculateBaseWeightFromRegime(&cdom.MarketRegime{Trend: "bear", Volatility: volatility})
+		sideways, capSideways := rm.calculateBaseWeightFromRegime(&cdom.MarketRegime{Trend: "sideways", Volatility: volatility})
+
+		assert.InDelta(t, cfg.MaxPositionWeight, bull, 1e-12,
+			"%s 波动档：bull 乘出来的基数高于上限，结果必然落在上限", volatility)
+		assert.True(t, capBull,
+			"%s 波动档：bull 被单票上限截断必须记 cap_binding，不许静默消失", volatility)
+		assert.True(t, capSideways,
+			"%s 波动档：基数本身已撞上限，同样要记账", volatility)
+
+		assert.Less(t, bear, sideways,
+			"%s 波动档：bear 减仓不得被单票上限抵消（必须低于 sideways）", volatility)
+		assert.InDelta(t, sideways*bearTrendWeightFactor, bear, 1e-12,
+			"%s 波动档：bear 乘数必须在上限之后施加", volatility)
+		assert.False(t, capBear,
+			"%s 波动档：bear 减仓后最终权重离开上限，不得标 cap_binding", volatility)
 	}
 }

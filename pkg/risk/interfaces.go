@@ -67,7 +67,7 @@ type Verdict struct {
 type RiskEngine interface {
 	CalculatePosition(ctx context.Context, signal domain.Signal, portfolio *domain.Portfolio, regime *cdom.MarketRegime, currentPrice float64, ohlcv []domain.OHLCV) (domain.PositionSize, error)
 	DetectRegime(ctx context.Context, ohlcv []domain.OHLCV) (*cdom.MarketRegime, error)
-	CheckStopLoss(ctx context.Context, positions []domain.Position, prices map[string]float64) ([]domain.StopLossEvent, error)
+	CheckStopLoss(ctx context.Context, positions []domain.Position, prices map[string]float64, regime *cdom.MarketRegime) ([]domain.StopLossEvent, error)
 	CheckOrder(ctx context.Context, intent OrderIntent) (Verdict, error)
 }
 
@@ -87,7 +87,7 @@ func (r *StandardRiskEngine) DetectRegime(ctx context.Context, ohlcv []domain.OH
 }
 
 // CheckStopLoss 检查止损 / 止盈触发（冻结自 domain.RiskManager）。
-func (r *StandardRiskEngine) CheckStopLoss(ctx context.Context, positions []domain.Position, prices map[string]float64) ([]domain.StopLossEvent, error) {
+func (r *StandardRiskEngine) CheckStopLoss(ctx context.Context, positions []domain.Position, prices map[string]float64, regime *cdom.MarketRegime) ([]domain.StopLossEvent, error) {
 	panic("contract stub: not implemented")
 }
 
@@ -115,6 +115,6 @@ var (
 
 	_ func(RiskEngine, context.Context, domain.Signal, *domain.Portfolio, *cdom.MarketRegime, float64, []domain.OHLCV) (domain.PositionSize, error) = RiskEngine.CalculatePosition
 	_ func(RiskEngine, context.Context, []domain.OHLCV) (*cdom.MarketRegime, error)                                                                 = RiskEngine.DetectRegime
-	_ func(RiskEngine, context.Context, []domain.Position, map[string]float64) ([]domain.StopLossEvent, error)                                      = RiskEngine.CheckStopLoss
+	_ func(RiskEngine, context.Context, []domain.Position, map[string]float64, *cdom.MarketRegime) ([]domain.StopLossEvent, error)                  = RiskEngine.CheckStopLoss
 	_ func(RiskEngine, context.Context, OrderIntent) (Verdict, error)                                                                               = RiskEngine.CheckOrder
 )

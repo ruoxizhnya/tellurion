@@ -306,45 +306,6 @@ func TestRiskManager_CalculatePositionsBatch_ConsistencyWithSingle(t *testing.T)
 	assert.Equal(t, singleResult.Weight, batchPS.Weight, "batch weight should match single")
 }
 
-func TestInferRegimeFromMarket_Bull(t *testing.T) {
-	positions := []domain.Position{
-		{Symbol: "600000.SH", AvgCost: 10.0, Quantity: 100},
-	}
-	prices := map[string]float64{"600000.SH": 10.6}
-
-	regime := InferRegimeFromMarket(positions, prices)
-	require.NotNil(t, regime)
-	assert.Equal(t, "bull", regime.Trend)
-}
-
-func TestInferRegimeFromMarket_Bear(t *testing.T) {
-	positions := []domain.Position{
-		{Symbol: "600000.SH", AvgCost: 10.0, Quantity: 100},
-	}
-	prices := map[string]float64{"600000.SH": 9.3}
-
-	regime := InferRegimeFromMarket(positions, prices)
-	require.NotNil(t, regime)
-	assert.Equal(t, "bear", regime.Trend)
-}
-
-func TestInferRegimeFromMarket_Sideways(t *testing.T) {
-	positions := []domain.Position{
-		{Symbol: "600000.SH", AvgCost: 10.0, Quantity: 100},
-	}
-	prices := map[string]float64{"600000.SH": 10.05}
-
-	regime := InferRegimeFromMarket(positions, prices)
-	require.NotNil(t, regime)
-	assert.Equal(t, "sideways", regime.Trend)
-}
-
-func TestInferRegimeFromMarket_EmptyPositions(t *testing.T) {
-	regime := InferRegimeFromMarket(nil, nil)
-	require.NotNil(t, regime)
-	assert.Equal(t, "sideways", regime.Trend)
-}
-
 func TestRiskManager_RegimeDetector_SidewaysMarket(t *testing.T) {
 	logger := zerolog.Nop()
 	rd := NewRegimeDetector(RegimeConfig{
@@ -374,7 +335,7 @@ func TestRiskManager_CheckStopLoss_Basic(t *testing.T) {
 	}
 	prices := map[string]float64{"600000.SH": 8.5} // Below stop loss
 
-	events, err := rm.CheckStopLoss(context.Background(), positions, prices)
+	events, err := rm.CheckStopLoss(context.Background(), positions, prices, &cdom.MarketRegime{Trend: "sideways"})
 	require.NoError(t, err)
 	if len(events) > 0 {
 		assert.Equal(t, "600000.SH", events[0].Symbol)

@@ -387,6 +387,9 @@ func TestRiskHandler_CheckStopLoss_EmptyPositions(t *testing.T) {
 	body, _ := json.Marshal(map[string]interface{}{
 		"positions": []domain.Position{},
 		"prices":    map[string]float64{},
+		// regime 必填（止损宽度只认市场 regime，缺它 fail-closed）；本用例的
+		// 意图是「空持仓 → 200/0 事件」，与 regime 取值无关。
+		"regime": map[string]interface{}{"trend": "sideways", "volatility": "medium"},
 	})
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "/api/risk/check_stoploss", bytes.NewReader(body))

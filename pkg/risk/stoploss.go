@@ -173,7 +173,16 @@ func (slc *StopLossChecker) GetStopLossLevels(entryPrice, atr float64, regime *c
 }
 
 // CheckStopLoss checks all positions against current prices and returns triggered stop loss events.
-func (slc *StopLossChecker) CheckStopLoss(ctx context.Context, positions []domain.Position, prices map[string]float64, atrData map[string]float64) ([]domain.StopLossEvent, error) {
+//
+// regime 必须是**市场 regime**（判断当前行情用的那一个），且必填。
+// 这里曾经按持仓浮盈亏反推一个 regime 来决定 ATR 倍数 —— 那是自我强化回路：
+// 亏 → 判 bear → 放宽止损 → 亏更多。止损宽度是风险参数，不能由结果反推；
+// 缺失时 fail-closed，不猜。
+func (slc *StopLossChecker) CheckStopLoss(ctx context.Context, positions []domain.Position, prices map[string]float64, atrData map[string]float64, regime *cdom.MarketRegime) ([]domain.StopLossEvent, error) {
+	if regime == nil {
+		return nil, errors.InvalidInput(
+			"market regime is required for stop loss width (no P&L-derived fallback)", "CheckStopLoss")
+	}
 	var events []domain.StopLossEvent
 
 	for _, pos := range positions {
@@ -192,14 +201,6 @@ func (slc *StopLossChecker) CheckStopLoss(ctx context.Context, positions []domai
 			// If ATR is not available, use a default percentage-based approach
 			slc.logger.Warn().Str("symbol", pos.Symbol).Msg("no ATR data available, using default")
 			atr = pos.AvgCost * 0.02 // 2% of entry price as default ATR
-		}
-
-		// Determine regime (would be passed in or fetched - using a simplified approach)
-		// For now, we use a default regime
-		// In production, this would come from the regime detector
-		regime := &cdom.MarketRegime{
-			Trend:      slc.inferTrend(pos, currentPrice),
-			Volatility: slc.inferVolatility(pos, atr),
 		}
 
 		stopLossPrice := slc.CalculateStopLossPrice(pos.AvgCost, atr, regime)
@@ -252,87 +253,6 @@ func (slc *StopLossChecker) CheckStopLoss(ctx context.Context, positions []domai
 	}
 
 	return events, nil
-}
-
-// CheckStopLossWithRegime checks positions with explicit regime information.
-func (slc *StopLossChecker) CheckStopLossWithRegime(ctx context.Context, positions []domain.Position, prices map[string]float64, atrData map[string]float64, regime *cdom.MarketRegime) ([]domain.StopLossEvent, error) {
-	var events []domain.StopLossEvent
-
-	for _, pos := range positions {
-		if pos.Quantity <= 0 {
-			continue
-		}
-
-		currentPrice, exists := prices[pos.Symbol]
-		if !exists {
-			slc.logger.Warn().Str("symbol", pos.Symbol).Msg("no current price available")
-			continue
-		}
-
-		atr := atrData[pos.Symbol]
-		if atr <= 0 {
-			atr = pos.AvgCost * 0.02 // Default 2% if ATR unavailable
-		}
-
-		stopLossPrice := slc.CalculateStopLossPrice(pos.AvgCost, atr, regime)
-		takeProfitPrice := slc.CalculateTakeProfitPrice(pos.AvgCost, atr, regime)
-
-		// Check for stop loss trigger
-		if currentPrice <= stopLossPrice && stopLossPrice > 0 {
-			event := domain.StopLossEvent{
-				Symbol:   pos.Symbol,
-				Type:     "stop_loss",
-				Price:    stopLossPrice,
-				Quantity: pos.Quantity,
-				Reason:   "price dropped below stop loss level",
-			}
-			events = append(events, event)
-		}
-
-		// Check for take profit trigger
-		if currentPrice >= takeProfitPrice && takeProfitPrice > 0 {
-			event := domain.StopLossEvent{
-				Symbol:   pos.Symbol,
-				Type:     "take_profit",
-				Price:    takeProfitPrice,
-				Quantity: pos.Quantity,
-				Reason:   "price reached take profit level",
-			}
-			events = append(events, event)
-		}
-	}
-
-	return events, nil
-}
-
-// inferTrend infers the current trend based on position state.
-func (slc *StopLossChecker) inferTrend(pos domain.Position, currentPrice float64) string {
-	// If current price is significantly above entry, likely bull
-	// If below, likely bear
-	pnlPercent := (currentPrice - pos.AvgCost) / pos.AvgCost
-
-	if pnlPercent > 0.05 {
-		return "bull"
-	} else if pnlPercent < -0.05 {
-		return "bear"
-	}
-	return "sideways"
-}
-
-// inferVolatility infers volatility regime from ATR relative to price.
-func (slc *StopLossChecker) inferVolatility(pos domain.Position, atr float64) string {
-	if pos.AvgCost <= 0 || atr <= 0 {
-		return "medium"
-	}
-
-	atrPercent := atr / pos.AvgCost
-
-	if atrPercent > 0.03 {
-		return "high"
-	} else if atrPercent < 0.015 {
-		return "low"
-	}
-	return "medium"
 }
 
 // ATRFromOHLCV calculates ATR values for multiple symbols from OHLCV data.

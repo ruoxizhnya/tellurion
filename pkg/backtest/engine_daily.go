@@ -934,6 +934,7 @@ func (e *Engine) processStopLosses(
 	pricesCache map[string]float64,
 	marketDataCache map[string][]domain.OHLCV,
 	suspended map[string]bool,
+	regime *cdom.MarketRegime,
 	date time.Time,
 	logger zerolog.Logger,
 ) {
@@ -955,7 +956,7 @@ func (e *Engine) processStopLosses(
 	// REV-22-(8)：止损检查与撮合环都吃 run ctx——旧代码这里用裸
 	// Background ctx，取消语义不一致：作业已取消仍可能撮入止损成交。
 	// 检查与成交之间的窗口也在循环内逐事件检查（见下）。
-	stopLossEvents, err := e.checkStopLossesWithATR(ctx, state.Tracker, pricesCache, precomputedATR)
+	stopLossEvents, err := e.checkStopLossesWithATR(ctx, state.Tracker, pricesCache, precomputedATR, regime)
 	if err != nil {
 		logger.Warn().Err(err).Msg("Failed to check stop losses")
 	}

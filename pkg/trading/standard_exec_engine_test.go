@@ -185,7 +185,7 @@ func (errRiskEngine) DetectRegime(context.Context, []domain.OHLCV) (*cdom.Market
 	return nil, nil
 }
 
-func (errRiskEngine) CheckStopLoss(context.Context, []domain.Position, map[string]float64) ([]domain.StopLossEvent, error) {
+func (errRiskEngine) CheckStopLoss(context.Context, []domain.Position, map[string]float64, *cdom.MarketRegime) ([]domain.StopLossEvent, error) {
 	return nil, nil
 }
 

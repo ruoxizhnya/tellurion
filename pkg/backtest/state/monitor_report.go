@@ -81,6 +81,22 @@ type ProcessEstimateSummary struct {
 	LastReasons     []string `json:"last_reasons,omitempty"`
 }
 
+// SizingSummary 是一次 run 的仓位裁剪记账（CORE-RISK-TREND-MULTIPLIER-CAP-ORDER）。
+//
+// 为什么必须进监控面：趋势乘数（bull 1.1 / bear 0.7）在 medium/low 波动档会被
+// 单票上限截断；只报最终权重的话，「乘数生效」与「乘数被上限吃掉」两种 run
+// 完全同形。CapBinding 就是那条分界线 —— 非零表示本 run 的权重确实撞过上限，
+// 读面不得把它当成零（零 = 没截断过，不是「没记」；没接线时整个对象为零值，
+// 由 Orders==0 与其它 unavailable 项区分）。
+//
+// BearReduced 单独计数：bear 的减仓在上限**之后**施加（减仓不得被上限抵消），
+// 所以它与 CapBinding 是两条独立的腿，对账时要能分开看。
+type SizingSummary struct {
+	Orders      int `json:"orders"`
+	CapBinding  int `json:"cap_binding"`
+	BearReduced int `json:"bear_reduced"`
+}
+
 // RegimeSummary 是 run 级 regime 分布。
 type RegimeSummary struct {
 	Observations       int            `json:"observations"`
@@ -127,6 +143,9 @@ type RunMonitorReport struct {
 	Performance PerformanceSummary `json:"performance"`
 	// Process 是 OU 估计的 run 级汇总（V-06.P3/P4）。零值 = 本 run 的日循环
 	// 没有产生任何估计观测，读面据此报 unavailable，而不是「估计很好」。
-	Process     ProcessEstimateSummary `json:"process"`
-	Unavailable []string               `json:"unavailable,omitempty"`
+	Process ProcessEstimateSummary `json:"process"`
+	// Sizing 是本 run 的仓位裁剪记账。由 run 收尾时填（engine.go 的
+	// runBacktestInternal）；零值 = 本 run 没有产出任何 sizing 结果。
+	Sizing      SizingSummary `json:"sizing"`
+	Unavailable []string      `json:"unavailable,omitempty"`
 }

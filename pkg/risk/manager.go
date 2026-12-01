@@ -43,6 +43,15 @@ type RiskManager struct {
 	breaker *BreakerState
 }
 
+// 趋势档对仓位基准的乘数。
+//
+// bull 乘数在上限之前施加（截断时记 cap_binding）；bear 乘数在上限之后施加
+// （减仓不得被单票上限吞掉）。见 calculateBaseWeightFromRegime。
+const (
+	bullTrendWeightFactor = 1.1
+	bearTrendWeightFactor = 0.7
+)
+
 // NewRiskManager creates a new RiskManager with all components.
 func NewRiskManager(cfg RiskManagerConfig, logger zerolog.Logger) (*RiskManager, error) {
 	// Initialize volatility sizer
@@ -119,7 +128,7 @@ func (rm *RiskManager) CalculatePosition(ctx context.Context, signal domain.Sign
 			"regime is required (trend/volatility drive base weight)", "CalculatePosition")
 	}
 
-	baseWeight := rm.calculateBaseWeightFromRegime(regime)
+	baseWeight, capBinding := rm.calculateBaseWeightFromRegime(regime)
 	weight := baseWeight * signal.Strength
 
 	if weight < rm.config.MinPositionWeight {
@@ -127,6 +136,7 @@ func (rm *RiskManager) CalculatePosition(ctx context.Context, signal domain.Sign
 	}
 	if weight > rm.config.MaxPositionWeight {
 		weight = rm.config.MaxPositionWeight
+		capBinding = true
 	}
 
 	positionValue := portfolio.TotalValue * weight
@@ -192,6 +202,7 @@ func (rm *RiskManager) CalculatePosition(ctx context.Context, signal domain.Sign
 		StopLoss:   stopLoss,
 		TakeProfit: takeProfit,
 		RiskScore:  riskScore,
+		CapBinding: capBinding,
 	}, nil
 }
 
@@ -220,7 +231,7 @@ func (rm *RiskManager) CalculatePositionsBatch(
 			"regime is required (trend/volatility drive base weight)", "CalculatePositionsBatch")
 	}
 
-	baseWeight := rm.calculateBaseWeightFromRegime(regime)
+	baseWeight, capBinding := rm.calculateBaseWeightFromRegime(regime)
 	precomputedATR, _ := rm.stopLossChecker.ATRFromOHLCV(ohlcvData)
 
 	results := make(map[string]domain.PositionSize, len(signals))
@@ -234,8 +245,10 @@ func (rm *RiskManager) CalculatePositionsBatch(
 		if weight < rm.config.MinPositionWeight {
 			weight = rm.config.MinPositionWeight
 		}
+		signalCapBinding := capBinding
 		if weight > rm.config.MaxPositionWeight {
 			weight = rm.config.MaxPositionWeight
+			signalCapBinding = true
 		}
 
 		currentPrice := currentPrices[signal.Symbol]
@@ -277,6 +290,7 @@ func (rm *RiskManager) CalculatePositionsBatch(
 			StopLoss:   stopLoss,
 			TakeProfit: takeProfit,
 			RiskScore:  riskScore,
+			CapBinding: signalCapBinding,
 		}
 	}
 
@@ -287,11 +301,16 @@ func (rm *RiskManager) CalculatePositionsBatch(
 	return results, nil
 }
 
-// calculateBaseWeightFromRegime calculates base weight based on market regime.
-func (rm *RiskManager) calculateBaseWeightFromRegime(regime *cdom.MarketRegime) float64 {
-	base := rm.config.TargetVolatility // Start with target volatility as base
+// calculateBaseWeightFromRegime 计算仓位基准权重，并报告是否被单票上限截断。
+//
+// 语义（裁决口径）：
+//   - bull 乘数在上限**之前**施加：被上限截断时返回 capBinding=true，由监控/报告记账，
+//     不允许静默消失；
+//   - bear 乘数在上限**之后**施加：减仓是风险约束，绝不能被单票上限吞掉
+//     （先按风险预算定上限、再减仓，两者不是同一量纲的对抗）。
+func (rm *RiskManager) calculateBaseWeightFromRegime(regime *cdom.MarketRegime) (weight float64, capBinding bool) {
+	base := rm.config.TargetVolatility
 
-	// Adjust based on volatility regime
 	switch regime.Volatility {
 	case "high":
 		base *= 0.5
@@ -299,20 +318,27 @@ func (rm *RiskManager) calculateBaseWeightFromRegime(regime *cdom.MarketRegime) 
 		base *= 1.2
 	}
 
-	// Adjust based on trend
+	reduceForBear := false
 	switch regime.Trend {
 	case "bull":
-		base *= 1.1
+		base *= bullTrendWeightFactor
 	case "bear":
-		base *= 0.7
+		reduceForBear = true
 	}
 
-	// Cap at max position weight
-	if base > rm.config.MaxPositionWeight {
-		base = rm.config.MaxPositionWeight
+	weight = base
+	if weight > rm.config.MaxPositionWeight {
+		weight = rm.config.MaxPositionWeight
+		capBinding = true
 	}
-
-	return base
+	if reduceForBear {
+		weight *= bearTrendWeightFactor
+		// 减仓之后最终权重必然离开上限（0.7 × 上限 < 上限）：趋势乘数在结果里
+		// 可观测，不能再标 cap_binding —— 否则读面分不清「被上限吃掉」与
+		// 「减仓正常生效」，记账本身就成了新的静默。
+		capBinding = false
+	}
+	return weight, capBinding
 }
 
 // DetectRegime detects the current market regime from OHLCV data.
@@ -367,7 +393,10 @@ func (rm *RiskManager) AssessRegime(ctx context.Context, ohlcv []domain.OHLCV) (
 }
 
 // CheckStopLoss checks positions for stop loss and take profit triggers.
-func (rm *RiskManager) CheckStopLoss(ctx context.Context, positions []domain.Position, prices map[string]float64) ([]domain.StopLossEvent, error) {
+//
+// regime 必须是市场 regime 且必填：止损宽度是风险参数，不能由持仓浮盈亏反推
+// （亏 → 判 bear → 放宽止损 → 亏更多，是自我强化回路）。
+func (rm *RiskManager) CheckStopLoss(ctx context.Context, positions []domain.Position, prices map[string]float64, regime *cdom.MarketRegime) ([]domain.StopLossEvent, error) {
 	rm.logger.Debug().
 		Int("positions", len(positions)).
 		Int("prices", len(prices)).
@@ -378,6 +407,11 @@ func (rm *RiskManager) CheckStopLoss(ctx context.Context, positions []domain.Pos
 	}
 	if len(prices) == 0 {
 		return nil, kiterrors.InvalidInput("prices map cannot be empty", "CheckStopLoss")
+	}
+
+	if regime == nil {
+		return nil, kiterrors.InvalidInput(
+			"market regime is required for stop loss width (no P&L-derived fallback)", "CheckStopLoss")
 	}
 
 	// Calculate ATR for each symbol
@@ -394,10 +428,7 @@ func (rm *RiskManager) CheckStopLoss(ctx context.Context, positions []domain.Pos
 		atrData[pos.Symbol] = currentPrice * 0.02
 	}
 
-	// Infer regime from positions (simplified)
-	regime := InferRegimeFromMarket(positions, prices)
-
-	events, err := rm.stopLossChecker.CheckStopLossWithRegime(ctx, positions, prices, atrData, regime)
+	events, err := rm.stopLossChecker.CheckStopLoss(ctx, positions, prices, atrData, regime)
 	if err != nil {
 		rm.logger.Error().Err(err).Msg("stop loss check failed")
 		return nil, err
@@ -408,52 +439,6 @@ func (rm *RiskManager) CheckStopLoss(ctx context.Context, positions []domain.Pos
 		Msg("stop loss check completed")
 
 	return events, nil
-}
-
-// InferRegimeFromMarket infers market regime from position performance.
-func InferRegimeFromMarket(positions []domain.Position, prices map[string]float64) *cdom.MarketRegime {
-	totalPnL := 0.0
-	count := 0
-
-	for _, pos := range positions {
-		currentPrice, exists := prices[pos.Symbol]
-		if !exists {
-			continue
-		}
-		pnlPercent := (currentPrice - pos.AvgCost) / pos.AvgCost
-		totalPnL += pnlPercent
-		count++
-	}
-
-	if count == 0 {
-		return &cdom.MarketRegime{
-			Trend:      "sideways",
-			Volatility: "medium",
-			Sentiment:  0.0,
-		}
-	}
-
-	avgPnL := totalPnL / float64(count)
-
-	var trend string
-	var sentiment float64
-
-	if avgPnL > 0.02 {
-		trend = "bull"
-		sentiment = 0.5
-	} else if avgPnL < -0.02 {
-		trend = "bear"
-		sentiment = -0.5
-	} else {
-		trend = "sideways"
-		sentiment = 0.0
-	}
-
-	return &cdom.MarketRegime{
-		Trend:      trend,
-		Volatility: "medium",
-		Sentiment:  sentiment,
-	}
 }
 
 // GetVolatilitySizer returns the volatility sizer for direct access.

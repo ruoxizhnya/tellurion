@@ -68,6 +68,17 @@ func TestP2A_MonitorWired(t *testing.T) {
 	require.True(t, report.Drift.Available, "默认装配了确定性两窗检测器")
 	require.NotZero(t, report.Performance.Observations)
 	require.False(t, report.ComputedAt.IsZero(), "结论必须带计算时间")
+
+	// CORE-RISK-TREND-MULTIPLIER-CAP-ORDER：仓位裁剪记账必须挂在读面上。
+	// 本夹具的 regime 逐日回落 {sideways, medium}，基数 0.15 撞单票上限
+	// 0.10 ⇒ 趋势乘数在结果里不可观测，cap_binding 必须如实带出 ——
+	// 记账不进报告，这条裁决就退化回「参数看起来生效」。
+	require.Greater(t, report.Sizing.Orders, 0,
+		"本 run 产出了 sizing 结果，裁剪记账必须进监控报告")
+	require.Greater(t, report.Sizing.CapBinding, 0,
+		"sideways/medium 档基数撞上限，cap_binding 必须可见（不许静默消失）")
+	require.Zero(t, report.Sizing.BearReduced,
+		"回落 regime 是 sideways，不该产生 bear 减仓计数")
 }
 
 func TestP2A_MonitorFailureVisible(t *testing.T) {

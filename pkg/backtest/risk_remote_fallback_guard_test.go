@@ -169,7 +169,8 @@ func TestCheckStopLossesFailsClosedWithoutRiskManager(t *testing.T) {
 	require.NoError(t, err, "夹具建仓失败，护栏测不到回落分支")
 
 	eng := newEngineWithoutRiskManager()
-	events, err := eng.checkStopLosses(context.Background(), tracker, map[string]float64{"600000.SH": 10.0})
+	events, err := eng.checkStopLosses(context.Background(), tracker,
+		map[string]float64{"600000.SH": 10.0}, &cdom.MarketRegime{Trend: "sideways"})
 
 	require.Error(t, err)
 	assert.Nil(t, events)

@@ -180,7 +180,8 @@ func TestFreezeScope(t *testing.T) {
 			MarketValue:  9000,
 			CurrentPrice: 9,
 		}}
-		events, err := rm.CheckStopLoss(context.Background(), positions, map[string]float64{"600000.SH": 8})
+		events, err := rm.CheckStopLoss(context.Background(), positions,
+			map[string]float64{"600000.SH": 8}, &cdom.MarketRegime{Trend: "sideways"})
 		require.NoError(t, err, "冻结不得让止损检查失败/跳过")
 		assert.NotEmpty(t, events, "跌 20% 必须触发止损事件")
 	})

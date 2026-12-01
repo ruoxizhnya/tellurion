@@ -235,9 +235,13 @@ func (h *RiskHandler) detectRegimeByRange(c *gin.Context, ctx context.Context, r
 }
 
 // checkStopLossRequest mirrors the original cmd/risk request shape.
+//
+// regime 必填（裁决口径）：止损宽度是风险参数，只能由**市场 regime** 决定；
+// 服务端不再按持仓浮盈亏反推 regime（那是自我强化回路），缺它就 400。
 type checkStopLossRequest struct {
 	Positions []domain.Position  `json:"positions"`
 	Prices    map[string]float64 `json:"prices"`
+	Regime    *cdom.MarketRegime `json:"regime" binding:"required"`
 }
 
 func (h *RiskHandler) checkStopLoss(c *gin.Context) {
@@ -249,7 +253,7 @@ func (h *RiskHandler) checkStopLoss(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
-	events, err := h.manager.CheckStopLoss(ctx, req.Positions, req.Prices)
+	events, err := h.manager.CheckStopLoss(ctx, req.Positions, req.Prices, req.Regime)
 	if err != nil {
 		httpserver.Error(c, http.StatusInternalServerError, err)
 		return

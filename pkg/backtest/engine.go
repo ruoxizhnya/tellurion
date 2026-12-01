@@ -1,4 +1,4 @@
-package backtest
+﻿package backtest
 
 import (
 	"context"
@@ -1460,7 +1460,7 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 
 		// K18：止损/止盈走 processStopLosses 的成交分支内联取消（见该函数）；
 		// 拆股改仓在这里按其返回的受影响 symbol 取消活跃父单。
-		e.processStopLosses(ctx, state, algoDispatch, pricesCache, marketDataCache, suspended, date, logger)
+		e.processStopLosses(ctx, state, algoDispatch, pricesCache, marketDataCache, suspended, regime, date, logger)
 
 		for _, sym := range e.processCorporateActions(state, ca, date, logger) {
 			cancelExecAlgoParentsForSymbol(algoDispatch, sym, cancelReasonSplit, logger)
@@ -1567,6 +1567,11 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 	// 随后由 RunBacktest 统一 Freeze），并打一条结构化日志 —— 失败也照挂，
 	// 状态是 monitor_unavailable；不阻断 run，也不静默。
 	monitorReport := buildRunMonitorReport(regimeObservations, portfolioValues, e.monitorDriftDetector(), time.Now())
+	// 仓位裁剪记账在这一行并入监控面：趋势乘数被单票上限截断不许静默消失
+	// （裁决 CORE-RISK-TREND-MULTIPLIER-CAP-ORDER）。放在 build 之后赋值
+	// 而不是当参数传：buildRunMonitorReport 只回答「观测算出了什么」，
+	// 记账是本 run 自己的累计量。
+	monitorReport.Sizing = rc.sizing
 	state.SetMonitorReport(monitorReport)
 	logger.Info().
 		Str("monitor_status", monitorReport.Status).
@@ -1577,6 +1582,9 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 		Bool("monitor_drift_detected", monitorReport.Drift.Detected).
 		Float64("monitor_rolling_sharpe", monitorReport.Performance.RollingSharpe).
 		Float64("monitor_max_drawdown", monitorReport.Performance.MaxDrawdown).
+		Int("monitor_sizing_orders", monitorReport.Sizing.Orders).
+		Int("monitor_sizing_cap_binding", monitorReport.Sizing.CapBinding).
+		Int("monitor_sizing_bear_reduced", monitorReport.Sizing.BearReduced).
 		Strs("monitor_unavailable", monitorReport.Unavailable).
 		Msg("run monitor summary")
 
@@ -2141,6 +2149,7 @@ func (e *Engine) calculatePosition(ctx context.Context, rc *runContext, signal d
 		if err != nil {
 			return domain.PositionSize{}, apperrors.Wrap(err, apperrors.ErrCodeInternal, "in-process position calculation failed", "calculatePosition")
 		}
+		rc.recordSizing(pos, regime)
 		return pos, nil
 	}
 
@@ -2168,7 +2177,16 @@ func (e *Engine) calculatePositionsBatch(
 		for i, sig := range signals {
 			riskSignals[i] = signalForRiskSizing(sig)
 		}
-		return rm.CalculatePositionsBatch(ctx, riskSignals, portfolio, regime, pricesCache, marketDataCache)
+		sizes, err := rm.CalculatePositionsBatch(ctx, riskSignals, portfolio, regime, pricesCache, marketDataCache)
+		if err != nil {
+			return nil, err
+		}
+		// 批量路径的每一条都要进裁剪记账：bull 乘数被上限吞掉时，
+		// 读面必须看得到（裁决 CORE-RISK-TREND-MULTIPLIER-CAP-ORDER）。
+		for _, ps := range sizes {
+			rc.recordSizing(ps, regime)
+		}
+		return sizes, nil
 	}
 
 	results := make(map[string]domain.PositionSize, len(signals))
@@ -2263,7 +2281,7 @@ func (e *Engine) applyTargetWeightSizing(
 // checkStopLosses checks and triggers stop losses.
 // Requires an in-process RiskManager (via SetRiskManager); the remote HTTP
 // risk-service fallback was removed in CORE-RISK-REMOTE-FALLBACK-DEAD.
-func (e *Engine) checkStopLosses(ctx context.Context, tracker *Tracker, prices map[string]float64) ([]domain.StopLossEvent, error) {
+func (e *Engine) checkStopLosses(ctx context.Context, tracker *Tracker, prices map[string]float64, regime *cdom.MarketRegime) ([]domain.StopLossEvent, error) {
 	positions := tracker.GetAllPositions()
 	if len(positions) == 0 {
 		return nil, nil
@@ -2279,7 +2297,7 @@ func (e *Engine) checkStopLosses(ctx context.Context, tracker *Tracker, prices m
 		for _, sym := range sortedKeys(positions) {
 			positionsList = append(positionsList, positions[sym])
 		}
-		events, err := rm.CheckStopLoss(ctx, positionsList, prices)
+		events, err := rm.CheckStopLoss(ctx, positionsList, prices, regime)
 		if err != nil {
 			return nil, apperrors.Wrap(err, apperrors.ErrCodeInternal, "in-process stop loss check failed", "checkStopLosses")
 		}
@@ -2292,7 +2310,7 @@ func (e *Engine) checkStopLosses(ctx context.Context, tracker *Tracker, prices m
 
 // checkStopLossesWithATR checks stop losses using pre-computed ATR data.
 // This avoids redundant ATR calculation inside the stop loss checker.
-func (e *Engine) checkStopLossesWithATR(ctx context.Context, tracker *Tracker, prices map[string]float64, precomputedATR map[string]float64) ([]domain.StopLossEvent, error) {
+func (e *Engine) checkStopLossesWithATR(ctx context.Context, tracker *Tracker, prices map[string]float64, precomputedATR map[string]float64, regime *cdom.MarketRegime) ([]domain.StopLossEvent, error) {
 	positions := tracker.GetAllPositions()
 	if len(positions) == 0 {
 		return nil, nil
@@ -2308,15 +2326,17 @@ func (e *Engine) checkStopLossesWithATR(ctx context.Context, tracker *Tracker, p
 		for _, sym := range sortedKeys(positions) {
 			positionsList = append(positionsList, positions[sym])
 		}
-		regime := risk.InferRegimeFromMarket(positionsList, prices)
-		events, err := rm.GetStopLossChecker().CheckStopLossWithRegime(ctx, positionsList, prices, precomputedATR, regime)
+		// 止损宽度必须用**市场 regime**：曾经这里用 InferRegimeFromMarket 按持仓
+		// 浮盈亏反推 regime，等于「亏 → 判 bear → 放宽止损 → 亏更多」的自我强化
+		// 回路。风险参数不能由结果反推（裁决口径），缺失时 fail-closed。
+		events, err := rm.CheckStopLoss(ctx, positionsList, prices, regime)
 		if err != nil {
 			return nil, apperrors.Wrap(err, apperrors.ErrCodeInternal, "in-process stop loss check with ATR failed", "checkStopLossesWithATR")
 		}
 		return events, nil
 	}
 
-	return e.checkStopLosses(ctx, tracker, prices)
+	return e.checkStopLosses(ctx, tracker, prices, regime)
 }
 
 // GetBacktestResult retrieves the result of a completed backtest.

@@ -64,7 +64,7 @@ func TestREV22_StopLossLoop_RespectsCancellation(t *testing.T) {
 	cancel() // 先取消再进止损环——最苛刻的时序
 
 	before := len(state.Tracker.GetTrades()) // setup 的开仓成交不算
-	eng.processStopLosses(ctx, state, nil, prices, mdc, nil, start, eng.logger)
+	eng.processStopLosses(ctx, state, nil, prices, mdc, nil, &cdom.MarketRegime{Trend: "sideways"}, start, eng.logger)
 
 	assert.Equal(t, before, len(state.Tracker.GetTrades()),
 		"已取消的 run 不得再撮入任何止损/止盈成交（REV-22-(8)）")

@@ -238,12 +238,30 @@ func TestBoundary_StopLossChecker_CheckStopLoss_EmptyPositions(t *testing.T) {
 	cfg := StopLossConfig{ATRPeriod: 14, BaseMultiplier: 2.0}
 	slc := NewStopLossChecker(cfg, nopLogger)
 
-	events, err := slc.CheckStopLoss(context.Background(), []domain.Position{}, map[string]float64{}, map[string]float64{})
+	events, err := slc.CheckStopLoss(context.Background(), []domain.Position{}, map[string]float64{}, map[string]float64{},
+		&cdom.MarketRegime{Trend: "sideways"})
 	if err != nil {
 		t.Fatalf("CheckStopLoss error: %v", err)
 	}
 	if len(events) != 0 {
 		t.Errorf("expected 0 events, got %d", len(events))
+	}
+}
+
+// --- Test 10b: 市场 regime 缺失必须 fail-closed（止损宽度不许由盈亏反推）---
+
+func TestBoundary_StopLossChecker_CheckStopLoss_RequiresRegime(t *testing.T) {
+	cfg := StopLossConfig{ATRPeriod: 14, BaseMultiplier: 2.0}
+	slc := NewStopLossChecker(cfg, nopLogger)
+
+	positions := []domain.Position{
+		{Symbol: "TEST", Quantity: 100, AvgCost: 100.0},
+	}
+	prices := map[string]float64{"TEST": 80.0}
+	atrData := map[string]float64{"TEST": 5.0}
+
+	if _, err := slc.CheckStopLoss(context.Background(), positions, prices, atrData, nil); err == nil {
+		t.Fatal("nil regime 必须报错（缺市场 regime 时不猜趋势，止损宽度不得由浮亏反推）")
 	}
 }
 
@@ -259,7 +277,7 @@ func TestBoundary_StopLossChecker_CheckStopLoss_NoPrice(t *testing.T) {
 	prices := map[string]float64{} // no price for TEST
 	atrData := map[string]float64{"TEST": 5.0}
 
-	events, err := slc.CheckStopLoss(context.Background(), positions, prices, atrData)
+	events, err := slc.CheckStopLoss(context.Background(), positions, prices, atrData, &cdom.MarketRegime{Trend: "sideways"})
 	if err != nil {
 		t.Fatalf("CheckStopLoss error: %v", err)
 	}
@@ -271,7 +289,7 @@ func TestBoundary_StopLossChecker_CheckStopLoss_NoPrice(t *testing.T) {
 // --- Test 12: StopLossChecker CheckStopLoss triggers stop loss ---
 
 func TestBoundary_StopLossChecker_CheckStopLoss_TriggersStopLoss(t *testing.T) {
-	cfg := StopLossConfig{ATRPeriod: 14, BaseMultiplier: 2.0, TakeProfitMult: 3.0}
+	cfg := StopLossConfig{ATRPeriod: 14, BaseMultiplier: 2.0, SidewaysMultiplier: 2.0, TakeProfitMult: 3.0}
 	slc := NewStopLossChecker(cfg, nopLogger)
 
 	positions := []domain.Position{
@@ -281,7 +299,7 @@ func TestBoundary_StopLossChecker_CheckStopLoss_TriggersStopLoss(t *testing.T) {
 	prices := map[string]float64{"TEST": 80.0}
 	atrData := map[string]float64{"TEST": 5.0}
 
-	events, err := slc.CheckStopLoss(context.Background(), positions, prices, atrData)
+	events, err := slc.CheckStopLoss(context.Background(), positions, prices, atrData, &cdom.MarketRegime{Trend: "sideways"})
 	if err != nil {
 		t.Fatalf("CheckStopLoss error: %v", err)
 	}
@@ -316,7 +334,7 @@ func TestBoundary_StopLossChecker_CheckStopLoss_TriggersTakeProfit(t *testing.T)
 	prices := map[string]float64{"TEST": 130.0}
 	atrData := map[string]float64{"TEST": 5.0}
 
-	events, err := slc.CheckStopLoss(context.Background(), positions, prices, atrData)
+	events, err := slc.CheckStopLoss(context.Background(), positions, prices, atrData, &cdom.MarketRegime{Trend: "sideways"})
 	if err != nil {
 		t.Fatalf("CheckStopLoss error: %v", err)
 	}
@@ -331,9 +349,9 @@ func TestBoundary_StopLossChecker_CheckStopLoss_TriggersTakeProfit(t *testing.T)
 	}
 }
 
-// --- Test 14: StopLossChecker CheckStopLossWithRegime with explicit regime ---
+// --- Test 14: 止损宽度唯一的 regime 来源是市场 regime ---
 
-func TestBoundary_StopLossChecker_CheckStopLossWithRegime(t *testing.T) {
+func TestBoundary_StopLossChecker_CheckStopLoss_UsesMarketRegime(t *testing.T) {
 	cfg := StopLossConfig{ATRPeriod: 14, BaseMultiplier: 2.0, BearMultiplier: 3.0, TakeProfitMult: 3.0}
 	slc := NewStopLossChecker(cfg, nopLogger)
 
@@ -342,14 +360,29 @@ func TestBoundary_StopLossChecker_CheckStopLossWithRegime(t *testing.T) {
 	}
 	prices := map[string]float64{"TEST": 80.0}
 	atrData := map[string]float64{"TEST": 5.0}
-	regime := &cdom.MarketRegime{Trend: "bear", Volatility: "high"}
 
-	events, err := slc.CheckStopLossWithRegime(context.Background(), positions, prices, atrData, regime)
+	// 同一个持仓/价格/ATR，只换市场 regime，止损价必须随之改变 ——
+	// 证明宽度只由入参 regime 决定，不再有任何按浮盈亏反推的第二来源。
+	sideways, err := slc.CheckStopLoss(context.Background(), positions, prices, atrData,
+		&cdom.MarketRegime{Trend: "sideways"})
 	if err != nil {
-		t.Fatalf("CheckStopLossWithRegime error: %v", err)
+		t.Fatalf("sideways CheckStopLoss error: %v", err)
 	}
-	if len(events) == 0 {
+	bear, err := slc.CheckStopLoss(context.Background(), positions, prices, atrData,
+		&cdom.MarketRegime{Trend: "bear"})
+	if err != nil {
+		t.Fatalf("bear CheckStopLoss error: %v", err)
+	}
+	if len(bear) == 0 {
 		t.Fatal("expected events in bear market")
+	}
+	if len(sideways) == 0 {
+		t.Fatal("expected stop loss event in sideways market")
+	}
+	// 止损价 = 成本 - 倍数 × ATR：bear(3.0) 宽于 sideways(0)，事件价必须更低。
+	if bear[0].Price >= sideways[0].Price {
+		t.Errorf("bear stop loss price %v should be below sideways %v (宽度由市场 regime 决定)",
+			bear[0].Price, sideways[0].Price)
 	}
 }
 
@@ -365,7 +398,7 @@ func TestBoundary_StopLossChecker_CheckStopLoss_ZeroQuantity(t *testing.T) {
 	prices := map[string]float64{"TEST": 80.0}
 	atrData := map[string]float64{"TEST": 5.0}
 
-	events, err := slc.CheckStopLoss(context.Background(), positions, prices, atrData)
+	events, err := slc.CheckStopLoss(context.Background(), positions, prices, atrData, &cdom.MarketRegime{Trend: "sideways"})
 	if err != nil {
 		t.Fatalf("CheckStopLoss error: %v", err)
 	}
@@ -386,7 +419,7 @@ func TestBoundary_StopLossChecker_CheckStopLoss_NegativeQuantity(t *testing.T) {
 	prices := map[string]float64{"TEST": 80.0}
 	atrData := map[string]float64{"TEST": 5.0}
 
-	events, err := slc.CheckStopLoss(context.Background(), positions, prices, atrData)
+	events, err := slc.CheckStopLoss(context.Background(), positions, prices, atrData, &cdom.MarketRegime{Trend: "sideways"})
 	if err != nil {
 		t.Fatalf("CheckStopLoss error: %v", err)
 	}
@@ -856,57 +889,6 @@ func TestBoundary_VolatilitySizer_CalculatePosition_InsufficientData(t *testing.
 	_, err := vs.CalculatePosition(context.Background(), signal, portfolio, nil, ohlcv)
 	if err == nil {
 		t.Fatal("expected error on insufficient data, got nil")
-	}
-}
-
-// --- Test 41: StopLossChecker inferTrend with various PnL ---
-
-func TestBoundary_StopLossChecker_InferTrend(t *testing.T) {
-	cfg := StopLossConfig{ATRPeriod: 14}
-	slc := NewStopLossChecker(cfg, nopLogger)
-
-	cases := []struct {
-		currentPrice float64
-		avgCost      float64
-		want         string
-	}{
-		{110.0, 100.0, "bull"},     // +10% → bull
-		{90.0, 100.0, "bear"},      // -10% → bear
-		{101.0, 100.0, "sideways"}, // +1% → sideways
-		{99.0, 100.0, "sideways"},  // -1% → sideways
-	}
-	for _, c := range cases {
-		pos := domain.Position{AvgCost: c.avgCost}
-		got := slc.inferTrend(pos, c.currentPrice)
-		if got != c.want {
-			t.Errorf("inferTrend(price=%v, cost=%v) = %q, want %q", c.currentPrice, c.avgCost, got, c.want)
-		}
-	}
-}
-
-// --- Test 42: StopLossChecker inferVolatility with edge cases ---
-
-func TestBoundary_StopLossChecker_InferVolatility(t *testing.T) {
-	cfg := StopLossConfig{ATRPeriod: 14}
-	slc := NewStopLossChecker(cfg, nopLogger)
-
-	cases := []struct {
-		avgCost float64
-		atr     float64
-		want    string
-	}{
-		{100.0, 5.0, "high"},   // 5% ATR → high
-		{100.0, 1.0, "low"},    // 1% ATR → low
-		{100.0, 2.0, "medium"}, // 2% ATR → medium
-		{0.0, 5.0, "medium"},   // zero cost → medium (guard)
-		{100.0, 0.0, "medium"}, // zero ATR → medium (guard)
-	}
-	for _, c := range cases {
-		pos := domain.Position{AvgCost: c.avgCost}
-		got := slc.inferVolatility(pos, c.atr)
-		if got != c.want {
-			t.Errorf("inferVolatility(cost=%v, atr=%v) = %q, want %q", c.avgCost, c.atr, got, c.want)
-		}
 	}
 }
 

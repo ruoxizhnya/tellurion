@@ -128,11 +128,6 @@ func (vs *VolatilitySizer) CalculatePositionWeight(currentVol float64, regime *c
 
 	weight := baseWeight * multiplier
 
-	// Cap at max position weight
-	if weight > vs.maxPositionWeight*2 {
-		weight = vs.maxPositionWeight * 2
-	}
-
 	// Ensure minimum weight
 	if weight < vs.minPositionWeight {
 		weight = vs.minPositionWeight

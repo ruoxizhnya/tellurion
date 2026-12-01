@@ -34,7 +34,10 @@ import (
 	apperrors "github.com/ruoxizhnya/tellurion-kit/errors"
 )
 
-import "tellurion/pkg/domain"
+import (
+	st "tellurion/pkg/backtest/state"
+	"tellurion/pkg/domain"
+)
 
 // runContext 承载一个 run 的全部可变运行态。字段一律不导出：只有本包
 // 的 run 流程能碰，调用方拿到的是 Engine 的稳定 API。
@@ -57,6 +60,15 @@ type runContext struct {
 	// 同一台 Engine 会被并发 run 共享，放 Engine 上会被别的 run 覆盖。
 	// 零值 = 本 run 没有派生因子（只消费外部预计算 z-score）。
 	normalization NormalizationProvenance
+
+	// sizing 是本 run 的仓位裁剪记账（裁决口径：bull 乘数被单票上限截断时必须
+	// 可见，不许静默消失；bear 减仓在上限之后施加，单独计数便于对账）。
+	// 挂在 runContext 而不是 Engine：同一台 Engine 会被并发 run 共享。
+	//
+	// 走 state 包的载荷类型而不是本包自定义一份：读面（RunMonitorReport）
+	// 与记账必须字段同形，否则「记了没报」又是一次静默。
+	// 无锁：run 内日循环单线程（同 normalization 的先例）。
+	sizing st.SizingSummary
 
 	// mu 护下面三张表：run 内是单线程日循环，但快照方法在导出面上
 	// （Snapshot / 注入 provider 的 method value）可能被并发读。
@@ -95,6 +107,32 @@ type runContext struct {
 
 	// lease 是准入闸发的凭证，run 结束必须释放（RunBacktest 里 defer）。
 	lease *admissionLease
+}
+
+// recordSizing 记一次风险层的 sizing 结果（CORE-RISK-TREND-MULTIPLIER-CAP-ORDER）。
+//
+// 为什么必须记：medium/low 波动档的基数本来就会顶到单票上限，趋势乘数在
+// 上限处被截断后，结果里「bull 的 1.1 倍」与「sideways 的 1.0 倍」完全同形。
+// 不记账 = 参数看起来生效、实际被吞掉，正是裁决不许留的静默。
+//
+// 判据：
+//   - Orders  每次拿到 sizing 结果记一条（单笔与批量的每一条）；
+//   - CapBinding 取风险层给的标记（被 MaxPositionWeight 截断过）；
+//   - BearReduced 只在 bear 且仍有正权重时记 —— bear 减仓在上限之后施加，
+//     所以它**不**依赖 CapBinding，两者互不抵消。
+//
+// regime 为 nil 时只记 Orders：风险层已 fail-closed，这里不替它猜趋势。
+func (rc *runContext) recordSizing(ps domain.PositionSize, regime *cdom.MarketRegime) {
+	if rc == nil {
+		return
+	}
+	rc.sizing.Orders++
+	if ps.CapBinding {
+		rc.sizing.CapBinding++
+	}
+	if regime != nil && regime.Trend == "bear" && ps.Weight > 0 {
+		rc.sizing.BearReduced++
+	}
 }
 
 // newRunContext 建一个 run 作用域的状态包，并从引擎级种子拷一份起点。
