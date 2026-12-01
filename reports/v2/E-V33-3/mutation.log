@@ -70,9 +70,38 @@ ok  	tellurion/pkg/backtest	0.074s
   `-ceq` 比较均返回 True）。
 - 复绿退出码：0（两处）。
 
-## 挂起说明（不在本条内自制）
+## ~~挂起说明（不在本条内自制）~~ → 2026-12-01 已解除，见下节
 
-设计行还要求 contracts 侧 `risk/snapshot.go` 把 `version_hash` 写进参数包快照
+~~设计行还要求 contracts 侧 `risk/snapshot.go` 把 `version_hash` 写进参数包快照
 （与 I-V33.P2 同一通道，属 contracts + risk 仓）。本批只落 core 消费端与审计面；
 contracts/risk 仓的写入腿依赖 I-V33.P2 的 `parameter_bounds`，**依赖未成立**，
-不在此自造替代字段。
+不在此自造替代字段。~~
+
+## 复开实测（2026-12-01）：写入腿与 provenance 校验腿都已接线
+
+- **contracts / risk 写入腿**：`risk/snapshot.go` 的 `SnapshotRule.VersionHash` 已在快照里并被
+  纳入 `risk_rules_hash` 编码；risk 侧 `buildLatestSnapshot` 逐规则写入 `rev.VersionHash`
+  （内容寻址，覆盖 type + params）。判据 `TestResolveLatest_ParameterBoundsCarriesVersionHash`
+  （risk 仓 `0464284`）：parameter_bounds 进快照带版本号、bundle 读路径原样带出、改掉版本号
+  `Snapshot.Verify()` 即红（`ErrSnapshotMismatch`）；破证把 `VersionHash` 置空 ⇒ 红在
+  `r-bounds version_hash is required`。
+- **core provenance 腿**（本条 `7aa9d06`）：`pkg/risk/policy.go` 把快照里 parameter_bounds 规则的
+  `version_hash` 带进 `Policy.ParameterBoundsVersionHash`（64 位 sha256 hex 形状校验，
+  缺 / 畸形即装配期拒，不降级成「无 provenance」）；`pkg/backtest/provenance.go` 的
+  `ClipProvenance` 增加 `RulesVersionHash`（`json:"rules_version_hash"`）并纳入
+  `Fingerprint`（`clip:<bounds_version>@<bounds_hash>#<rules_version_hash>`），新增
+  `VerifyAgainst(bounds)`：用边界重派生内容摘要比对，**数值被改哪怕版本字串没换也拒**。
+- 实测：
+
+```
+$ go test ./pkg/risk -run 'TestPolicyFromSnapshot_ParameterBounds|TestPolicyValidate_' -count=1
+ok  	tellurion/pkg/risk	0.055s
+$ go test ./pkg/backtest -run TestClipProvenance -count=1
+ok  	tellurion/pkg/backtest	0.087s
+```
+
+- 破证（目录副本，共享树不动）：把 `validateSnapshotRuleHash` /
+  `validateClipRulesVersionHash` 改成 `return nil` ⇒ 两侧负向用例同时红（`Error is expected but got nil`）。
+- 边界：`VerifyAgainst` 证明「provenance 与传入边界是同一份」；快照整体被篡改由
+  `contractsrisk.Snapshot.Verify()`（`risk_rules_hash` 重派生，编码含 `version_hash`）负责。
+  两者都不通过即拒，不存在「算不出来就放过」。

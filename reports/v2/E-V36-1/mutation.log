@@ -59,9 +59,24 @@ ok  	tellurion/pkg/risk	0.054s
   （见上两行 baseline 与 restored），字节数 18806 / 6299，逐字节一致（全文 `-ceq` 均 True）。
 - 复绿退出码：0。
 
-## 挂起说明（依赖未成立）
+## ~~挂起说明（依赖未成立）~~ → 2026-12-01 已解除，见下节
 
-设计 §3 把 E-V36-1 的判据写成 `go test ./risk -run TestCircuitParams -v`（contracts /
+~~设计 §3 把 E-V36-1 的判据写成 `go test ./risk -run TestCircuitParams -v`（contracts /
 risk 仓，I-V36.P2 的 `parameter_bounds` 可选阈值字段）。本批只落 core 消费端与动作分级；
 contracts + risk 仓的阈值参数腿依赖 I-V33.P2 的 `parameter_bounds`，**依赖未成立**，
-不在此自造替代字段。core 侧判据（本条用例）已完整。
+不在此自造替代字段。core 侧判据（本条用例）已完整。~~
+
+## 复开实测（2026-12-01）：依赖已成立，contracts 腿按设计 §3 原命令通过
+
+`parameter_bounds` 在 contracts 与 risk 两侧都已通（contracts v0.13.0 起
+`risk.ParseParameterBounds` / `TestParameterBounds`；risk 侧内存 + 真库四态判定见 risk 仓
+`internal/rule/bounds_test.go` 与 `internal/pgstore/bounds_pg_test.go`），挂起理由不再成立。
+按设计 §3 的落点与判据命令实跑（contracts 仓，工作树干净）：
+
+```
+$ go test ./risk -run TestCircuitParams -count=1
+ok  	github.com/ruoxizhnya/tellurion-contracts/risk	0.055s
+```
+
+子用例全部 PASS：旧快照缺省（三阈值均未登记且不是 0）/ 三阈值齐备 / 部分登记只报缺的那几个 /
+`null` 等同未登记 / 非法取值一律拒。结论：本条 contracts 阈值腿**实测通过**，core 腿沿用上方既有证据；不再有挂起项。

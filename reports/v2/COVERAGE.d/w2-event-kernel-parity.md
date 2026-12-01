@@ -54,9 +54,12 @@
   `internal/repoguard` 的 I-V33.P3，本批不重复实现）
 - `E-V33-3` — 裁剪版本审计：结果自带 `bounds_version` + 内容摘要（sha256），
   数值被原地改而版本没换时 hash 必变；缺版本拒绝；provenance 侧
-  `pkg/backtest.ClipProvenance` 校验身份形状
+  `pkg/backtest.ClipProvenance` 校验身份形状，并自 2026-12-01 起记录快照里
+  `parameter_bounds` 规则的 `rules_version_hash`（缺版本即拒，`Fingerprint` 纳入该版本号，
+  `VerifyAgainst` 用边界重派生摘要比对 ⇒ 数值被改哪怕版本没换也拒）
   （`pkg/risk` 入口 `TestClipAudit` + `pkg/backtest` 入口 `TestClipProvenance`，
-  破坏验证留痕）
+  破坏验证留痕；写入腿 `TestResolveLatest_ParameterBoundsCarriesVersionHash` 归 risk 仓
+  `0464284`，core 消费腿归 `7aa9d06`）
 - `E-V35-1` — 冷静期状态机（逻辑 tick、半开窗口、标的/策略/全局范围）与冻结范围
   （只挡新开仓/加仓，保护性减仓放行；重复冻结保留首个原因）
   （`pkg/risk` 入口 `TestCooldown` / `TestFreezeScope`，破坏验证留痕）
@@ -64,8 +67,10 @@
   可见降级、不足 1 股拒绝（`pkg/risk` 入口 `TestTurnoverBudget`，破坏验证留痕）
 - `E-V36-1` — 熔断接管动作分级：open/add 拒绝、reduce/flatten 放行、未知类别报错、
   回撤收敛不自动解除、解除必须带理由（`pkg/risk` 入口 `TestBreakerTakeover`，
-  破坏验证留痕；§3 矩阵的 contracts/risk 仓阈值腿依赖 I-V33.P2 `parameter_bounds`，
-  依赖未成立，另行挂起）
+  破坏验证留痕；~~§3 矩阵的 contracts/risk 仓阈值腿依赖 I-V33.P2 `parameter_bounds`，
+  依赖未成立，另行挂起~~ → **2026-12-01 已解除**：`parameter_bounds` 两侧已通，
+  contracts 腿按设计 §3 原命令实测 `go test ./risk -run TestCircuitParams` →
+  `ok github.com/ruoxizhnya/tellurion-contracts/risk 0.055s`，详见 `reports/v2/E-V36-1/mutation.log` 复开实测节）
 - `E-V36-3` — 熔断恢复演练：触发→接管→确认→恢复→可重复接管
   （`e2e/v2` 入口 `TestCircuitBreakerRecovery`，破坏验证留痕；§3 归类 X，
   动作级 `pkg/trading` 腿不在本批边界内）
