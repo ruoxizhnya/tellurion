@@ -343,7 +343,9 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
     | `e2e/backtest_live/signal_reconcile_test.go:121` | viper 配置 | env-gated 真栈对齐，无滑点金额断言 | 输入惰性 |
 
     **唯一钉住滑点金额的断言**是 `pkg/backtest/execution/execution_test.go:185`：`assert.InDelta(10.01, trade.Price, 0.01) // 0.1% slippage` —— 它走的是 execution 包自己的 fixed 模型（显式 0.1%），**本来就不是 0.01%**，所以 pin 前后同值、没跟着动。结论：这批用例**没有一条在掩盖行为变化**，但也**没有一条在守滑点默认值** —— 守它的只有 `constants_drift_test.go`（本节收口的三条断言）与 `slippage_caliber_test.go`（装配口径）。
-  - **收口后仍存在的一处显式覆盖（待主任裁决，不在本单改）**：`config/analysis-service.yaml:282` 显式写着 `slippage_rate: 0.0001` —— 显式配置合法且按新口径两条路径都跟随 0.01%，但本仓随附的部署样例因此仍在跑 1bp，与「默认 0.1%」的意图相反。改它属于部署口径决策（会影响本地栈基线数字），未擅自改动。
+  - **部署样例的显式覆盖已按裁决删除（2026-12-01）**：`config/analysis-service.yaml` 原第 282 行 `slippage_rate: 0.0001` **整行删除**，原位置留注释说明「滑点默认由 contracts `fees.DefaultSlippageRate` 统一决定（当前 0.1%），此处不覆盖；确有不同需求才显式配置并写明理由」。裁决理由是**不改成 0.001 而直接删**：显式写死任何数字都会重新制造「部署样例与默认值各自漂移」（今天写 0.001，明天默认变了样例又落后，且两边不一致没人看得出）。配置文件本身已无第二份真相。
+  - **影响（如实记录）**：删掉该行后，该部署样例的生效滑点由 **1bp（0.01%）→ 10bp（0.1%）**，本地栈的基线数字（成交价、总收益、对账/对比报告、以该 yaml 跑出的任何历史实测）都会向 0.1% 靠。**凡拿旧基线做对比的地方，一律标「口径已变，旧基线不可直接比」**，要可比就先按现口径重跑。`docs/SPEC.md`「滑点口径」节已同步这段提示。
+  - **验证口径**：无测试依赖该 yaml 的 `backtest.slippage_rate` 键（`pkg/backtest/engine_trading_config_test.go` 的 dead-key 守卫只覆盖 `trading:` 段；引用该 yaml 的 `rate_limit_budget_test.go` / `repotest_helper_test.go` / `redis_retired_test.go` / `risk_limit_config_retired_test.go` 均不涉滑点）；未配置时的生效值由 `pkg/backtest/slippage_caliber_test.go` 钉为 `fees.FixedSlippageRate`。
 
 ### CONTRACTS-V2-V40-SLIPPAGE-DEFAULT-SINGLE-TRUTH · 外发需求单：滑点默认值单一化或分域命名 [P1] ✅ 已发 v0.14.0（A 方案）
 

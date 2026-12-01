@@ -279,7 +279,10 @@ reconciliation:
 backtest:
   initial_capital: 1000000.0
   commission_rate: 0.0003
-  slippage_rate: 0.0001
+  # 滑点默认由 contracts `fees.DefaultSlippageRate` 统一决定（当前 0.1%），
+  # 此处**不覆盖**：显式写死任何数字都会让「部署样例」与「默认值」各自漂移
+  # （今天写 0.001，明天默认变了样例就落后，且没人看得出两边不一致）。
+  # 确有不同需求才在这里显式配置，并在旁注明理由与基准口径。
   risk_free_rate: 0.03
 
   # QT-12 ④ · run 准入闸（并发上限 / 有界队列 / 内存预算）。
