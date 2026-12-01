@@ -88,7 +88,20 @@ func championTestEvidence(identity champion.Identity) (champion.StageRequest, *c
 		Basis:                champion.ShadowBasisOutOfSample,
 		CandidateVersionHash: identity.VersionHash,
 	}
-	return champion.StageRequest{Identity: identity, Shadow: shadow, OOS: oos}, oos
+	return champion.StageRequest{
+		Identity: identity,
+		Shadow:   shadow,
+		OOS:      oos,
+		// V1 五要素（I-V43.P1：「五要素逐项 + OOS + 可复现」）：进入 production 的
+		// 准入证据，读面只原样投影，不在这里判定其内容。
+		V1: champion.V1Elements{
+			FileLake:       "reports/v2/E-V44-1/lake.md#parquet-roundtrip",
+			WideTable:      "reports/v2/E-V44-1/timescale.md#explain-chunk-exclusion",
+			EventEngine:    "reports/v2/E-V44-1/event-engine.md#k1-bitwise",
+			RiskFirewall:   "reports/v2/E-V44-1/firewall.md#four-gates",
+			OOSAndIdentity: "reports/v2/E-V44-2/oos.md",
+		},
+	}, oos
 }
 
 // newChampionTestRouter 挂载待测路由（gin 测试模式）。

@@ -53,6 +53,17 @@ func demotionEvidence() *DemotionRecord {
 	}
 }
 
+// v1Evidence 是 V1 五要素齐备的证据样本（坐标只要求在场，闸门不判其内容）。
+func v1Evidence() V1Elements {
+	return V1Elements{
+		FileLake:       "reports/v2/E-V44-1/lake.md#parquet-roundtrip",
+		WideTable:      "reports/v2/E-V44-1/timescale.md#explain-chunk-exclusion",
+		EventEngine:    "reports/v2/E-V44-1/event-engine.md#k1-bitwise",
+		RiskFirewall:   "reports/v2/E-V44-1/firewall.md#four-gates",
+		OOSAndIdentity: "reports/v2/E-V44-2/oos.md",
+	}
+}
+
 // hasRejection 报告决策里是否含指定 code。
 func hasRejection(decision StageDecision, code string) bool {
 	for _, rejection := range decision.Rejections {
@@ -107,6 +118,7 @@ func TestStageGate(t *testing.T) {
 			Identity:   identity,
 			Shadow:     shadowEvidence(identity),
 			OOS:        oosEvidence(identity),
+			V1:         v1Evidence(),
 		})
 		require.True(t, toProduction.Allowed, "shadow→production 证据齐全应放行，拒绝：%+v", toProduction.Rejections)
 		require.Equal(t, DirectionPromote, toProduction.Direction)
@@ -308,5 +320,111 @@ func TestStageGate(t *testing.T) {
 		})
 		require.False(t, unknown.Allowed)
 		require.True(t, hasRejection(unknown, RejectInvalidStage), "实际 %+v", unknown.Rejections)
+	})
+}
+
+// TestV1Gate 是设计 §1 `I-V43.P1` 点名的入口
+// （`go test ./internal/champion -run TestV1Gate -v`）：五要素逐项 + OOS + 可复现。
+//
+// 它钉三件事：
+//  1. 五要素齐备才放行进入 production；缺一项就拒，并点名**是哪一项**（不折叠成
+//     「V1 未完成」）；
+//  2. 证据缺席走「拒绝」分支，而不是「默认通过」—— OOS 缺席必须点名
+//     `oos_conclusion` 并以 `missing_evidence` 拒绝；
+//  3. 「不可判定」不得长得像「通过」：拒绝时 `Missing` 与 `Rejections` 同时给出，
+//     `Allowed` 恒为 false（不存在「缺证据但放行」的形状）。
+func TestV1Gate(t *testing.T) {
+	gate := NewStageGate()
+	identity := candidateIdentity()
+
+	// base 是「其它证据齐全、只让被测的那一项缺」的晋升请求：否则先失败的检查会
+	// 盖住真正要测的那一条。
+	base := func() StageRequest {
+		return StageRequest{
+			StrategyID: identity.StrategyRef,
+			From:       StageShadow,
+			To:         StageProduction,
+			Identity:   identity,
+			Shadow:     shadowEvidence(identity),
+			OOS:        oosEvidence(identity),
+			V1:         v1Evidence(),
+		}
+	}
+
+	t.Run("五要素齐备才放行", func(t *testing.T) {
+		decision := gate.Evaluate(base())
+		require.True(t, decision.Allowed, "五要素 + OOS + 可复现齐备应放行，拒绝：%+v", decision.Rejections)
+		require.Equal(t, DirectionPromote, decision.Direction)
+		require.Empty(t, decision.Missing)
+	})
+
+	t.Run("五要素逐项缺失都被点名", func(t *testing.T) {
+		elements := []struct {
+			name  string
+			label string
+			clear func(*V1Elements)
+		}{
+			{"v1_elements.file_lake", "文件湖", func(v *V1Elements) { v.FileLake = "" }},
+			{"v1_elements.wide_table", "宽表", func(v *V1Elements) { v.WideTable = "" }},
+			{"v1_elements.event_engine", "事件引擎", func(v *V1Elements) { v.EventEngine = "" }},
+			{"v1_elements.risk_firewall", "风控防火墙", func(v *V1Elements) { v.RiskFirewall = "" }},
+			{"v1_elements.oos_and_identity", "OOS + 身份", func(v *V1Elements) { v.OOSAndIdentity = "" }},
+		}
+		for _, element := range elements {
+			req := base()
+			element.clear(&req.V1)
+			decision := gate.Evaluate(req)
+			require.False(t, decision.Allowed, "%s 缺证据不得放行", element.label)
+			require.True(t, hasMissing(decision, element.name),
+				"缺 %s 必须点名 %s，实际 %v", element.label, element.name, decision.Missing)
+			require.True(t, hasRejection(decision, RejectMissingEvidence),
+				"%s 缺证据必须以 missing_evidence 拒绝，实际 %+v", element.label, decision.Rejections)
+		}
+	})
+
+	t.Run("五要素全缺：五项各自点名，不折叠成一条", func(t *testing.T) {
+		req := base()
+		req.V1 = V1Elements{}
+		decision := gate.Evaluate(req)
+		require.False(t, decision.Allowed)
+		// 其它证据都齐，所以 Missing 必须正好是五条 V1 要素。
+		require.Len(t, decision.MissingEvidenceNames(), 5,
+			"五要素应逐项点名五条，实际 %v", decision.Missing)
+		for _, name := range []string{
+			"v1_elements.file_lake",
+			"v1_elements.wide_table",
+			"v1_elements.event_engine",
+			"v1_elements.risk_firewall",
+			"v1_elements.oos_and_identity",
+		} {
+			require.True(t, hasMissing(decision, name), "应点名 %s，实际 %v", name, decision.Missing)
+		}
+	})
+
+	t.Run("OOS 缺席是拒绝，不是默认通过", func(t *testing.T) {
+		req := base()
+		req.OOS = nil
+		decision := gate.Evaluate(req)
+		require.False(t, decision.Allowed,
+			"OOS 缺席不得被当成「没事」—— 不可判定不能长得像通过")
+		require.Equal(t, DirectionPromote, decision.Direction)
+		require.True(t, hasMissing(decision, "oos_conclusion"),
+			"必须点名 oos_conclusion，实际 %v", decision.Missing)
+		require.True(t, hasRejection(decision, RejectMissingEvidence),
+			"必须以 missing_evidence 拒绝，实际 %+v", decision.Rejections)
+		require.NotEmpty(t, decision.Missing, "拒绝时必须同时给出缺什么，否则调用方无从补救")
+	})
+
+	t.Run("V1 门禁只在进入 production 时生效", func(t *testing.T) {
+		// draft→shadow 是研究阶段：不要求 V1 验收，否则影子阶段根本进不去。
+		decision := gate.Evaluate(StageRequest{
+			StrategyID: identity.StrategyRef,
+			From:       StageDraft,
+			To:         StageShadow,
+			Identity:   identity,
+			Shadow:     shadowEvidence(identity),
+		})
+		require.True(t, decision.Allowed, "draft→shadow 不应被 V1 五要素挡住，拒绝：%+v", decision.Rejections)
+		require.Empty(t, decision.Missing)
 	})
 }

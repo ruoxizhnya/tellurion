@@ -81,7 +81,27 @@ const (
 	EvidenceReproducibility EvidenceKind = "reproducibility"
 	// EvidenceDemotion 是回退记录（人、原因、证据坐标）——回退也要有据可查。
 	EvidenceDemotion EvidenceKind = "demotion_record"
+	// EvidenceV1Elements 是 V1 五要素的验收证据（I-V43.P1 的「五要素逐项」）。
+	EvidenceV1Elements EvidenceKind = "v1_elements"
 )
+
+// V1Elements 是 V1 五要素的验收证据坐标（设计 §2.3 时间线表）。
+//
+// 五要素是 **V1 的系统级验收**：文件湖、宽表、事件引擎、风控防火墙、OOS+身份。
+// 闸门不判断这些证据本身是否充分（那是 E-V44-1/2/3 的判定），只要求它们在场且
+// 逐项可点名 —— 缺任何一项，V1 就不成立，制品不得进入 production。
+type V1Elements struct {
+	// FileLake 是文件湖的证据坐标（Parquet 往返 + 身份，I-V44.P1 / E-V44-1）。
+	FileLake string
+	// WideTable 是宽表的证据坐标（hypertable 扩展校验 + EXPLAIN，I-V44.P2 / E-V44-1）。
+	WideTable string
+	// EventEngine 是事件引擎的证据坐标（K1 两次 run 逐位一致，I-V44.P3 / E-V44-1）。
+	EventEngine string
+	// RiskFirewall 是风控防火墙的证据坐标（四闸门可失败用例，I-V44.P4 / E-V44-1）。
+	RiskFirewall string
+	// OOSAndIdentity 是 OOS + 身份的证据坐标（报告 + 门禁 + 冻结，I-V44.P5/P6 / E-V44-2/3）。
+	OOSAndIdentity string
+}
 
 // 影子/OOS 对照的比较口径词表（与 strategy 的 ShadowBasis 同一口径）。
 const (
@@ -147,6 +167,8 @@ type StageRequest struct {
 	Shadow *ShadowComparison
 	// OOS 是样本外结论（进入 production 必填）。
 	OOS *OOSConclusion
+	// V1 是 V1 五要素的验收证据坐标（进入 production 必填，逐项点名）。
+	V1 V1Elements
 	// Demotion 是回退记录（任何回退必填）。
 	Demotion *DemotionRecord
 }
@@ -301,6 +323,7 @@ func checkPromotionEvidence(req StageRequest, decision *StageDecision) {
 		checkShadow(req, decision)
 		checkOOS(req, decision)
 		checkReproducibility(req, decision)
+		checkV1Elements(req, decision)
 	}
 	decision.Allowed = len(decision.Rejections) == 0
 }
@@ -401,6 +424,36 @@ func checkReproducibility(req StageRequest, decision *StageDecision) {
 		if strings.TrimSpace(field.value) == "" {
 			decision.missing(EvidenceReproducibility, field.name,
 				"身份缺少 "+field.name+"：不可复现的策略不得进入 production")
+		}
+	}
+}
+
+// checkV1Elements 校验 V1 五要素逐项在场（I-V43.P1「五要素逐项 + OOS + 可复现」）。
+//
+// 为什么挂在进入 production 这一行：draft→shadow 是研究阶段，不承担上线风险；
+// V1 验收（文件湖/宽表/事件引擎/防火墙/OOS+身份）是**上线前提**，E-V43-1 的失败
+// 面写的是「越级」——制品不能在一套尚未验收的系统上进入生产。
+//
+// 五项各自点名（`v1_elements.<name>`），不折叠成一条「V1 未完成」：折叠之后
+// 调用方只知道「缺东西」，不知道缺哪一项，等于让人自己去猜。
+func checkV1Elements(req StageRequest, decision *StageDecision) {
+	fields := []struct {
+		name  string
+		label string
+		value string
+	}{
+		{"file_lake", "文件湖（Parquet 往返 + 身份，E-V44-1）", req.V1.FileLake},
+		{"wide_table", "宽表（hypertable 扩展 + EXPLAIN，E-V44-1）", req.V1.WideTable},
+		{"event_engine", "事件引擎（K1 两次 run 逐位一致，E-V44-1）", req.V1.EventEngine},
+		{"risk_firewall", "风控防火墙（四闸门可失败用例，E-V44-1）", req.V1.RiskFirewall},
+		{"oos_and_identity", "OOS + 身份（报告 + 门禁 + 冻结，E-V44-2/3）", req.V1.OOSAndIdentity},
+	}
+	for _, field := range fields {
+		if strings.TrimSpace(field.value) == "" {
+			_ = field.name
+			decision.Missing = append(decision.Missing, "v1_elements."+field.name)
+			decision.reject("missing_evidence",
+				"V1 五要素缺 "+field.label+"：V1 未验收的制品不得进入 production")
 		}
 	}
 }
