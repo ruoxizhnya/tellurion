@@ -20,6 +20,7 @@ package risk
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 
@@ -48,6 +49,13 @@ type Policy struct {
 	// 缺键 / `null` 解成 nil 指针，用 `MissingCircuitThresholds` 判定「未登记」——
 	// 本仓不补默认常数（ADR-046 D5：默认值归消费方，且必须告警）。
 	ParameterBounds *contractsrisk.ParameterBounds
+	// ParameterBoundsVersionHash 是快照里 `parameter_bounds` 规则的 `version_hash`（V-33.P4）。
+	//
+	// 它回答「这份风控口径是哪一版、内容有没有被改过」：risk 侧对规则内容（type + params）做
+	// 内容寻址并写进快照，`Snapshot.Verify()` 又把该字段纳入 `risk_rules_hash` 的编码。
+	// 因此**缺它就是没有版本号的口径**——装配期直接拒，不降级成「无 provenance」。
+	// nil 的 `ParameterBounds` 与空的本字段必须同进同退（本部署没下发这一族 ⇒ 两者都空）。
+	ParameterBoundsVersionHash string
 }
 
 // DefaultRiskManagerConfig 是未接入 risk 服务时的出厂值（原 config 默认值）。
@@ -144,7 +152,9 @@ func PolicyFromSnapshot(data []byte) (Policy, error) {
 		blacklist  *BlacklistPolicy
 		overnight  *OvernightPolicy
 		bounds     *contractsrisk.ParameterBounds
-		seen       = map[contractsrisk.RuleType]bool{}
+		// 参数包规则的版本号（V-33.P4）：与 bounds 同进同退，缺它就不构造 provenance。
+		boundsVersionHash string
+		seen              = map[contractsrisk.RuleType]bool{}
 	)
 	for _, r := range snap.Rules {
 		if r.Scope != scope {
@@ -177,6 +187,7 @@ func PolicyFromSnapshot(data []byte) (Policy, error) {
 			parsed, err = contractsrisk.ParseParameterBounds(r.Params)
 			if err == nil {
 				bounds = &parsed
+				boundsVersionHash = r.VersionHash
 			}
 		default:
 			// Snapshot.Verify 已拒未知类型；这里只是防御式穷尽。
@@ -199,6 +210,14 @@ func PolicyFromSnapshot(data []byte) (Policy, error) {
 		}
 	}
 
+	// 参数包一旦下发就必须带可校验的版本号：缺版本 ⇒ provenance 无从回答「哪一版」，
+	// 而这正是 V-33.P4 要堵的口子（不许「算不出来就放过」）。
+	if bounds != nil {
+		if err := validateSnapshotRuleHash(contractsrisk.RuleTypeParameterBounds, boundsVersionHash); err != nil {
+			return Policy{}, err
+		}
+	}
+
 	p := Policy{
 		Config: RiskManagerConfig{
 			TargetVolatility:    sizing.TargetVolatility,
@@ -216,12 +235,13 @@ func PolicyFromSnapshot(data []byte) (Policy, error) {
 			SlowMAPeriod:        regime.SlowMAPeriod,
 			RegimeVolLookback:   regime.VolLookback,
 		},
-		Source:          "risk_snapshot",
-		RiskRulesHash:   snap.RiskRulesHash,
-		Scope:           scope,
-		Blacklist:       blacklist,
-		Overnight:       overnight,
-		ParameterBounds: bounds,
+		Source:                     "risk_snapshot",
+		RiskRulesHash:              snap.RiskRulesHash,
+		Scope:                      scope,
+		Blacklist:                  blacklist,
+		Overnight:                  overnight,
+		ParameterBounds:            bounds,
+		ParameterBoundsVersionHash: boundsVersionHash,
 	}
 	if err := p.Validate(); err != nil {
 		return Policy{}, err
@@ -275,6 +295,14 @@ func (p Policy) Validate() error {
 			return fmt.Errorf("risk policy (%s, hash=%s): %s", p.Source, p.RiskRulesHash, chk.msg)
 		}
 	}
+	if p.ParameterBounds == nil {
+		if p.ParameterBoundsVersionHash != "" {
+			return fmt.Errorf("risk policy (%s, hash=%s): parameter_bounds 未下发却带着 version_hash=%q —— 版本号必须挂在一条真实规则上",
+				p.Source, p.RiskRulesHash, p.ParameterBoundsVersionHash)
+		}
+	} else if err := validateSnapshotRuleHash(contractsrisk.RuleTypeParameterBounds, p.ParameterBoundsVersionHash); err != nil {
+		return err
+	}
 	if p.Blacklist != nil {
 		if err := p.Blacklist.Validate(); err != nil {
 			return err
@@ -284,6 +312,24 @@ func (p Policy) Validate() error {
 		if err := p.Overnight.Validate(); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// validateSnapshotRuleHash 校验快照规则的 version_hash 形状：64 位 sha256 hex。
+//
+// 只校验形状，不重算内容：内容寻址的编码归 risk（`rule.VersionHash`），core 重算一份就是
+// 第二份真相。形状校验足以保证「有版本号」，而「内容有没有被改过」由
+// `Snapshot.Verify()`（risk_rules_hash 重新派生，编码里含 version_hash）负责。
+func validateSnapshotRuleHash(ruleType contractsrisk.RuleType, hash string) error {
+	if hash == "" {
+		return fmt.Errorf("risk policy: snapshot rule %q 缺少 version_hash —— 没有版本号的口径不可审计（V-33.P4）", ruleType)
+	}
+	if len(hash) != 64 {
+		return fmt.Errorf("risk policy: snapshot rule %q 的 version_hash 必须是 64 位 sha256 hex，得到 %q", ruleType, hash)
+	}
+	if _, err := hex.DecodeString(hash); err != nil {
+		return fmt.Errorf("risk policy: snapshot rule %q 的 version_hash 不是合法 hex：%w", ruleType, err)
 	}
 	return nil
 }
