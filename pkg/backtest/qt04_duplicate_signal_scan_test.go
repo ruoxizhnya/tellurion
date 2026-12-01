@@ -668,7 +668,7 @@ func qt04RunOne(t *testing.T, store *storage.PostgresStore, strategyName string,
 		StartDate:      w.Start,
 		EndDate:        w.End,
 		InitialCapital: qt04Capital,
-		RiskFreeRate:   DefaultRiskFreeRate,
+		RiskFreeRate:   ptrF64(DefaultRiskFreeRate),
 		FillTiming:     fillTiming,
 	})
 	if err != nil {

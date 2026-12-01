@@ -22,12 +22,12 @@ func TestWalkForwardEngine_buildWindows(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		params   domain.WalkForwardParams
+		params   WindowParams
 		expected int
 	}{
 		{
 			name: "basic rolling window",
-			params: domain.WalkForwardParams{
+			params: WindowParams{
 				TrainDays: 10,
 				TestDays:  5,
 				StepDays:  5,
@@ -36,7 +36,7 @@ func TestWalkForwardEngine_buildWindows(t *testing.T) {
 		},
 		{
 			name: "single window",
-			params: domain.WalkForwardParams{
+			params: WindowParams{
 				TrainDays: 20,
 				TestDays:  10,
 				StepDays:  10,
@@ -44,17 +44,8 @@ func TestWalkForwardEngine_buildWindows(t *testing.T) {
 			expected: 1, // 30 days, need 30 per window, step 10: only 1 fits
 		},
 		{
-			name: "expanding window",
-			params: domain.WalkForwardParams{
-				TrainDays: 10,
-				TestDays:  5,
-				StepDays:  0, // expanding, step defaults to TestDays=5
-			},
-			expected: 2, // expanding window logic produces fewer windows
-		},
-		{
 			name: "insufficient days",
-			params: domain.WalkForwardParams{
+			params: WindowParams{
 				TrainDays: 25,
 				TestDays:  10,
 				StepDays:  5,
@@ -62,6 +53,9 @@ func TestWalkForwardEngine_buildWindows(t *testing.T) {
 			expected: 0, // 30 < 35 needed
 		},
 	}
+
+	// expanding（step_days=0）模式已随 contracts v0.17.0 AD-5 退役：显式 0 是非法参数，
+	// 省略则取默认步长。三态由 TestResolveWindowParams 钉住。
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -85,7 +79,7 @@ func TestWalkForwardEngine_buildWindows_WindowStructure(t *testing.T) {
 		days[i] = base.AddDate(0, 0, i)
 	}
 
-	params := domain.WalkForwardParams{
+	params := WindowParams{
 		TrainDays: 10,
 		TestDays:  5,
 		StepDays:  5,
@@ -253,14 +247,15 @@ func TestWalkForwardEngine_toBacktestResult_Nil(t *testing.T) {
 
 func TestWalkForwardRequest_Validation(t *testing.T) {
 	req := WalkForwardRequest{
-		Strategy:  "momentum",
-		StockPool: []string{"AAPL"},
-		StartDate: "2024-01-01",
-		EndDate:   "2024-12-31",
+		Strategy:       "momentum",
+		StockPool:      []string{"AAPL"},
+		StartDate:      "2024-01-01",
+		EndDate:        "2024-12-31",
+		InitialCapital: 1_000_000,
 		WalkForwardParams: domain.WalkForwardParams{
-			TrainDays: 10,
-			TestDays:  5,
-			StepDays:  5,
+			TrainDays: ptrInt(10),
+			TestDays:  ptrInt(5),
+			StepDays:  ptrInt(5),
 		},
 	}
 
@@ -268,9 +263,51 @@ func TestWalkForwardRequest_Validation(t *testing.T) {
 	assert.Equal(t, []string{"AAPL"}, req.StockPool)
 	assert.Equal(t, "2024-01-01", req.StartDate)
 	assert.Equal(t, "2024-12-31", req.EndDate)
-	assert.Equal(t, 10, req.WalkForwardParams.TrainDays)
-	assert.Equal(t, 5, req.WalkForwardParams.TestDays)
-	assert.Equal(t, 5, req.WalkForwardParams.StepDays)
+	require.NotNil(t, req.WalkForwardParams.TrainDays)
+	assert.Equal(t, 10, *req.WalkForwardParams.TrainDays)
+	assert.Equal(t, 5, *req.WalkForwardParams.TestDays)
+	assert.Equal(t, 5, *req.WalkForwardParams.StepDays)
+}
+
+// TestResolveWindowParams 钉住 contracts v0.17.0 AD-5 的三态：
+//   - 省略（nil）⇒ 默认 250/60/60，min_train_days 缺省取 train/2；
+//   - 显式 0 ⇒ 拒绝并点名字段（不得兜成默认值）；
+//   - 正常值 ⇒ 逐字段生效。
+func TestResolveWindowParams(t *testing.T) {
+	t.Run("省略走默认", func(t *testing.T) {
+		got, err := ResolveWindowParams(domain.WalkForwardParams{})
+		require.NoError(t, err)
+		assert.Equal(t, WindowParams{TrainDays: 250, TestDays: 60, StepDays: 60, MinTrainDays: 125}, got)
+	})
+
+	t.Run("显式 0 拒绝并点名字段", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			p    domain.WalkForwardParams
+		}{
+			{"train_days", domain.WalkForwardParams{TrainDays: ptrInt(0)}},
+			{"test_days", domain.WalkForwardParams{TestDays: ptrInt(0)}},
+			{"step_days", domain.WalkForwardParams{StepDays: ptrInt(0)}},
+			{"min_train_days", domain.WalkForwardParams{MinTrainDays: ptrInt(0)}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := ResolveWindowParams(tc.p)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.name)
+			})
+		}
+	})
+
+	t.Run("正常值逐字段生效", func(t *testing.T) {
+		got, err := ResolveWindowParams(domain.WalkForwardParams{
+			TrainDays:    ptrInt(300),
+			TestDays:     ptrInt(45),
+			StepDays:     ptrInt(15),
+			MinTrainDays: ptrInt(200),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, WindowParams{TrainDays: 300, TestDays: 45, StepDays: 15, MinTrainDays: 200}, got)
+	})
 }
 
 func TestWalkForwardResult_Structure(t *testing.T) {

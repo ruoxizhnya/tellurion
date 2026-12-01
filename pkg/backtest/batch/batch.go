@@ -22,13 +22,15 @@ import (
 )
 
 type BatchTask struct {
-	ID           string            `json:"id"`
-	Strategy     string            `json:"strategy"`
-	StockPool    []string          `json:"stock_pool"`
-	StartDate    string            `json:"start_date"`
-	EndDate      string            `json:"end_date"`
-	Capital      float64           `json:"capital"`
-	RiskFreeRate float64           `json:"risk_free_rate"`
+	ID        string   `json:"id"`
+	Strategy  string   `json:"strategy"`
+	StockPool []string `json:"stock_pool"`
+	StartDate string   `json:"start_date"`
+	EndDate   string   `json:"end_date"`
+	Capital   float64  `json:"capital"`
+	// RiskFreeRate 三态（contracts v0.17.0 AD-4）：nil = 未提供（引擎按默认口径），
+	// 显式 0 = 0%。批量任务不再把「没填」折成 0 或 3% 带进执行。
+	RiskFreeRate *float64          `json:"risk_free_rate,omitempty"`
 	Params       map[string]any    `json:"params,omitempty"`
 	Tags         []string          `json:"tags,omitempty"`
 	Metadata     map[string]string `json:"metadata,omitempty"`
@@ -108,6 +110,9 @@ func DefaultBatchConfig() BatchConfig {
 		WFStepDays:  63,
 	}
 }
+
+func intPtr(v int) *int           { return &v }
+func floatPtr(v float64) *float64 { return &v }
 
 type BatchEngine struct {
 	runner contracts.EngineRunner
@@ -244,6 +249,7 @@ func (b *BatchEngine) runSingleTask(ctx context.Context, task BatchTask, cfg Bat
 		Status:   "running",
 	}
 
+	// AD-4：risk_free_rate 三态原样下传（nil = 未提供），显式 0 就是 0%。
 	req := contracts.BacktestRequest{
 		Strategy:       task.Strategy,
 		StockPool:      task.StockPool,
@@ -313,10 +319,12 @@ func (b *BatchEngine) runWalkForwardForTask(
 		EndDate:        task.EndDate,
 		InitialCapital: task.Capital,
 		RiskFreeRate:   task.RiskFreeRate,
+		// AD-5：窗口参数改成三态指针 —— nil = 未提供（回到 250/60/60 默认口径），
+		// 显式 0 会被合约的 Validate 拒绝。这里不替调用方补默认值。
 		WalkForwardParams: domain.WalkForwardParams{
-			TrainDays: cfg.WFTrainDays,
-			TestDays:  cfg.WFTestDays,
-			StepDays:  cfg.WFStepDays,
+			TrainDays: intPtr(cfg.WFTrainDays),
+			TestDays:  intPtr(cfg.WFTestDays),
+			StepDays:  intPtr(cfg.WFStepDays),
 		},
 		PurgeEmbargo: &gap,
 	})
@@ -461,9 +469,13 @@ func toBacktestResult(r *contracts.BacktestResponse) *domain.BacktestResult {
 	if r == nil {
 		return nil
 	}
-	var maxDDDate time.Time
+	// AD-8：MaxDrawdownDate 是 `*time.Time`；空串 / 解析失败都保持 nil（无回撤），
+	// 不用零时刻冒充日期。
+	var maxDDDate *time.Time
 	if r.MaxDrawdownDate != "" {
-		maxDDDate, _ = time.Parse("2006-01-02", r.MaxDrawdownDate)
+		if parsed, parseErr := time.Parse("2006-01-02", r.MaxDrawdownDate); parseErr == nil {
+			maxDDDate = &parsed
+		}
 	}
 	var completedAt time.Time
 	if r.CompletedAt != "" {
@@ -551,7 +563,7 @@ func ParseBatchCSV(path string) ([]BatchTask, error) {
 			StartDate:    startDate,
 			EndDate:      endDate,
 			Capital:      capital,
-			RiskFreeRate: riskFree,
+			RiskFreeRate: floatPtr(riskFree),
 		}
 
 		if tags := get("tags"); tags != "" {
@@ -638,7 +650,7 @@ func ParseJinCeCSV(path string) ([]BatchTask, error) {
 			StartDate:    startDate,
 			EndDate:      endDate,
 			Capital:      capital,
-			RiskFreeRate: riskFree,
+			RiskFreeRate: floatPtr(riskFree),
 		}
 
 		if tags := get("tags"); tags != "" {
@@ -665,7 +677,7 @@ func GenerateTaskMatrix(strategies []string, stockPools [][]string, dateRanges [
 					StartDate:    dr[0],
 					EndDate:      dr[1],
 					Capital:      1000000.0,
-					RiskFreeRate: 0.03,
+					RiskFreeRate: floatPtr(0.03),
 				})
 			}
 		}

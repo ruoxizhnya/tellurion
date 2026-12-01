@@ -57,14 +57,61 @@ func NewWalkForwardEngine(runnerFactory func() (contracts.EngineRunner, error), 
 	}
 }
 
+// WindowParams 是**解析后**的切窗参数：三态已被消解，四个字段一律是生效值。
+//
+// contracts v0.17.0（AD-5）把 `domain.WalkForwardParams` 的四个字段改成 `*int`：
+// nil = 未提供（按默认口径），显式 0 / 负数 = 非法。本包在这里一次性把三态
+// 折成值类型，切窗、锁定、比对三处共用同一份解析结果 —— 各算各的必然出现
+// 「锁定用默认值、校验用原始值」这类把同一份口径判成改参的分叉。
+//
+// 默认口径（nil ⇒ 250/60/60；min_train_days 缺省 ⇒ train_days/2）。
+type WindowParams struct {
+	TrainDays    int `json:"train_days"`
+	TestDays     int `json:"test_days"`
+	StepDays     int `json:"step_days"`
+	MinTrainDays int `json:"min_train_days"`
+}
+
+// ResolveWindowParams 把合约的三态窗口参数解析成生效值。
+//
+// 只有 nil 走默认；显式 0 / 负数由合约的 Validate 点名拒绝（`walk_forward_params.
+// train_days 必须是正整数`）。这里**不再**有 `<= 0 ⇒ 填默认` 的兜底 —— 那会把
+// 调用方显式写的 0 静默吞成 250，与本版迁移要消灭的正是这件事。
+func ResolveWindowParams(p domain.WalkForwardParams) (WindowParams, error) {
+	if err := p.Validate(); err != nil {
+		return WindowParams{}, err
+	}
+	out := WindowParams{TrainDays: 250, TestDays: 60, StepDays: 60}
+	if p.TrainDays != nil {
+		out.TrainDays = *p.TrainDays
+	}
+	if p.TestDays != nil {
+		out.TestDays = *p.TestDays
+	}
+	if p.StepDays != nil {
+		out.StepDays = *p.StepDays
+	}
+	if p.MinTrainDays != nil {
+		out.MinTrainDays = *p.MinTrainDays
+	} else {
+		out.MinTrainDays = out.TrainDays / 2
+	}
+	return out, nil
+}
+
 // WalkForwardRequest holds parameters for a walk-forward validation run.
 type WalkForwardRequest struct {
-	Strategy       string   `json:"strategy" binding:"required"`
-	StockPool      []string `json:"stock_pool" binding:"required"`
-	StartDate      string   `json:"start_date" binding:"required"`
-	EndDate        string   `json:"end_date" binding:"required"`
-	InitialCapital float64  `json:"initial_capital"`
-	RiskFreeRate   float64  `json:"risk_free_rate"`
+	Strategy  string   `json:"strategy" binding:"required"`
+	StockPool []string `json:"stock_pool" binding:"required"`
+	StartDate string   `json:"start_date" binding:"required"`
+	EndDate   string   `json:"end_date" binding:"required"`
+	// InitialCapital 是初始资金，**必填**（contracts v0.17.0 AD-3）：未填（0）与
+	// 显式 0 都拒，不再有「0 ⇒ 1e6」的兜底。
+	InitialCapital float64 `json:"initial_capital"`
+	// RiskFreeRate 三态（AD-4）：nil = 未提供（引擎按默认口径），显式 0 = 0%
+	// 且必须原样传到每个窗口的回测请求 —— 逐窗口填 0 / 填默认值会把「无风险
+	// 利率为 0」这个合法配置改写成 3%。
+	RiskFreeRate *float64 `json:"risk_free_rate,omitempty"`
 
 	// StrategyParams 是本次 walk-forward 的 run 级参数覆写（QT-68；与
 	// contracts.BacktestRequest.StrategyParams 同形）。每个窗口的 train/test
@@ -115,20 +162,19 @@ func (wf *WalkForwardEngine) RunWalkForward(ctx context.Context, req WalkForward
 		return nil, fmt.Errorf("walk-forward: %w", err)
 	}
 
-	params := req.WalkForwardParams
+	// 三态窗口参数在这里一次性解析（nil ⇒ 默认 250/60/60；显式 0/负数由合约
+	// Validate 点名拒绝）。切窗、锁定、比对共用这一份结果。
+	params, err := ResolveWindowParams(req.WalkForwardParams)
+	if err != nil {
+		return nil, fmt.Errorf("walk-forward: %w", err)
+	}
 
-	if params.TrainDays <= 0 {
-		return nil, fmt.Errorf("train_days must be positive")
+	// InitialCapital 必填（AD-3）：这里不再回落到 1e6 —— 兜底会把「未填」变成
+	// 一次看起来完全正常、但本金不是调用方意图的 run。
+	if req.InitialCapital <= 0 {
+		return nil, fmt.Errorf("walk-forward: initial_capital 必填且必须为正有限值（未填与 0 都拒，不再默认 1e6），得到 %v",
+			req.InitialCapital)
 	}
-	if params.TestDays <= 0 {
-		return nil, fmt.Errorf("test_days must be positive")
-	}
-	if params.StepDays <= 0 {
-		return nil, fmt.Errorf("step_days must be positive")
-	}
-	// 默认值口径与锁定校验共用 normalizeWindowParams：否则「锁定用原始参数、
-	// 校验用补过默认值的参数」会把同一份口径误判成改参。
-	params = normalizeWindowParams(params)
 
 	startDate, err := time.Parse("2006-01-02", req.StartDate)
 	if err != nil {
@@ -172,7 +218,7 @@ func (wf *WalkForwardEngine) RunWalkForward(ctx context.Context, req WalkForward
 
 	// V-27.P3：锁定的测试窗必须与本次重算的窗口一致；不一致即拒绝运行。
 	if req.TestWindowLock != nil {
-		if err := req.TestWindowLock.Verify(tradingDays, params, gap); err != nil {
+		if err := req.TestWindowLock.Verify(tradingDays, req.WalkForwardParams, gap); err != nil {
 			return nil, err
 		}
 	}
@@ -267,10 +313,9 @@ func (wf *WalkForwardEngine) runSingleWindow(
 		Str("test", win.testStart.Format("2006-01-02")+"~"+win.testEnd.Format("2006-01-02")).
 		Msg("Running rolling-origin window (same strategy/params on both segments)")
 
+	// capital 已由 RunWalkForward 校验为必填正数；此处不填默认值。
 	capital := req.InitialCapital
-	if capital <= 0 {
-		capital = 1000000.0
-	}
+	// 三态原样下传：nil 保持 nil（引擎按默认口径），显式 0 保持 0（0%）。
 	riskFree := req.RiskFreeRate
 
 	trainReq := contracts.BacktestRequest{
@@ -481,24 +526,17 @@ type wfWindow struct {
 	testStart, testEnd   time.Time
 }
 
-// buildWindows generates walk-forward windows from trading days.
-//
-// Rolling window scheme:
-//
-//	Window k:  Train = [k*Step, k*Step+TrainDays-1]
-//	          Test  = [k*Step+TrainDays, k*Step+TrainDays+TestDays-1]
-//
-// Expanding window variant (anchored): if StepDays == 0, train start is fixed at day 0
-// and only the end expands. This is useful for strategies that need more data over time.
-//
-// 这是「未配置隔离带」的入口（V-27.P2 之前的历史切分），等价于 gap 零值；
-// 带 purge/embargo 的切分走 buildWindowsWithGap。
-func (wf *WalkForwardEngine) buildWindows(days []time.Time, params domain.WalkForwardParams) []wfWindow {
+// buildWindows 是「未配置隔离带」的入口（V-27.P2 之前的历史切分），
+// 等价于 gap 零值；带 purge/embargo 的切分走 buildWindowsWithGap。
+func (wf *WalkForwardEngine) buildWindows(days []time.Time, params WindowParams) []wfWindow {
 	windows, _ := wf.buildWindowsWithGap(days, params, PurgeEmbargoSpec{})
 	return windows
 }
 
 // buildWindowsWithGap 按隔离带切窗；折违反隔离带时返回错误（泄漏 ⇒ 结果作废）。
+//
+// 入参是**已解析**的 WindowParams：三态消解与显式 0 的拒绝都在
+// ResolveWindowParams 完成，这里只做切分。
 //
 // gap 为零值时与历史切分逐位一致：trainEnd = startIdx+TrainDays-1、
 // testStart = trainEnd+1、testEnd = trainEnd+TestDays。
@@ -509,14 +547,19 @@ func (wf *WalkForwardEngine) buildWindows(days []time.Time, params domain.WalkFo
 //
 // 尾部不足一整段测试时与历史行为同口径：允许至少 TestDays/2 的残段，
 // 但残段同样必须满足隔离带 —— 不允许用「最后一折太短」当理由泄漏。
+//
+// contracts v0.17.0（AD-5）之后**不再有 expanding（步长为 0）分支**：显式
+// step_days=0 是非法参数（400），省略则取默认 60。此前 `StepDays == 0 ⇒
+// 锚定起点扩窗` 是「0 值即语义」的一处，与「显式 0 必须被拒」直接冲突。
 func (wf *WalkForwardEngine) buildWindowsWithGap(
 	days []time.Time,
-	params domain.WalkForwardParams,
+	params WindowParams,
 	gap PurgeEmbargoSpec,
 ) ([]wfWindow, error) {
-	if params.TrainDays <= 0 || params.TestDays <= 0 {
-		return nil, fmt.Errorf("walk-forward: train_days 与 test_days 必须为正（train=%d test=%d）",
-			params.TrainDays, params.TestDays)
+	if params.TrainDays <= 0 || params.TestDays <= 0 || params.StepDays <= 0 {
+		// 理论上不可达（ResolveWindowParams 已拒）；保留作防御，不填默认值。
+		return nil, fmt.Errorf("walk-forward: 窗口参数必须为正（train=%d test=%d step=%d）",
+			params.TrainDays, params.TestDays, params.StepDays)
 	}
 	if gap.PurgeDays >= params.TrainDays {
 		return nil, fmt.Errorf(
@@ -527,18 +570,10 @@ func (wf *WalkForwardEngine) buildWindowsWithGap(
 	var windows []wfWindow
 	totalNeed := params.TrainDays + params.TestDays + gap.Gap()
 
-	isExpanding := params.StepDays == 0
 	step := params.StepDays
-	if step <= 0 {
-		step = params.TestDays
-	}
 
 	for startIdx := 0; startIdx+totalNeed <= len(days); startIdx += step {
 		trainEndIdx := startIdx + params.TrainDays - 1
-
-		if isExpanding {
-			trainEndIdx = startIdx + params.TrainDays - 1 + (startIdx/params.TestDays)*params.TestDays
-		}
 
 		span := foldSpan{
 			trainFrom: startIdx,
@@ -572,15 +607,18 @@ func (wf *WalkForwardEngine) buildWindowsWithGap(
 	return windows, nil
 }
 
-
 // toBacktestResult converts a BacktestResponse to a BacktestResult.
 func (wf *WalkForwardEngine) toBacktestResult(r *contracts.BacktestResponse) *domain.BacktestResult {
 	if r == nil {
 		return nil
 	}
-	var maxDDDate time.Time
+	// AD-8：MaxDrawdownDate 改成 `*time.Time`（nil = 全期无回撤）。空串与 nil
+	// 同义，解析失败也保持 nil —— 零时刻不是合法交易日，不能当兜底。
+	var maxDDDate *time.Time
 	if r.MaxDrawdownDate != "" {
-		maxDDDate, _ = time.Parse("2006-01-02", r.MaxDrawdownDate)
+		if parsed, parseErr := time.Parse("2006-01-02", r.MaxDrawdownDate); parseErr == nil {
+			maxDDDate = &parsed
+		}
 	}
 	var completedAt time.Time
 	if r.CompletedAt != "" {

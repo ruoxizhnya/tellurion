@@ -516,6 +516,13 @@ func GenerateBacktestResult(
 	maxDD, maxDDDate := CalculateMaxDrawdown(portfolioValues)
 	calmar := CalculateCalmarRatio(annualReturn, math.Abs(maxDD))
 
+	// AD-8：MaxDrawdownDate 是 `*time.Time`。CalculateMaxDrawdown 用零时刻表示
+	// 「全期无回撤」，这里如实折成 nil —— 零时刻不是合法交易日，不能当值传出去。
+	var maxDDDatePtr *time.Time
+	if !maxDDDate.IsZero() {
+		maxDDDatePtr = &maxDDDate
+	}
+
 	// Trade metrics
 	winRate, totalTrades, winTrades, loseTrades, avgHoldingDays := calculateTradeMetrics(trades, portfolioValues)
 
@@ -527,7 +534,7 @@ func GenerateBacktestResult(
 		SharpeRatio:     sharpe,
 		SortinoRatio:    sortino,
 		MaxDrawdown:     maxDD,
-		MaxDrawdownDate: maxDDDate,
+		MaxDrawdownDate: maxDDDatePtr,
 		WinRate:         winRate,
 		TotalTrades:     totalTrades,
 		WinTrades:       winTrades,

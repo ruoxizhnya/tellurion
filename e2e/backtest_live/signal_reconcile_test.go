@@ -224,7 +224,7 @@ func TestSignalReconcile_PaperVsBacktest(t *testing.T) {
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-01-31",
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	if err != nil {
 		t.Fatalf("回测失败：%v", err)
@@ -296,7 +296,7 @@ func TestSignalReconcile_ClockDivergenceDetected(t *testing.T) {
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-01-31",
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	if err != nil || resp.Status != "completed" {
 		t.Fatalf("回测失败：%v / status=%s", err, resp.Status)
@@ -375,3 +375,6 @@ func (signalOnlyTrader) HealthCheck(context.Context) error { return nil }
 func (signalOnlyTrader) EmergencyFlatten(context.Context, string) (*trading.EmergencyFlattenResult, error) {
 	return &trading.EmergencyFlattenResult{}, nil
 }
+
+// contracts v0.17.0 tri-state helpers (test-only).
+func ptrF64(v float64) *float64 { return &v }

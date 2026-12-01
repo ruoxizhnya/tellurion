@@ -287,7 +287,7 @@ func TestEngine_REV18_ContaminatedFreezeThenCleanThenRestartIdentical(t *testing
 		StartDate:      runStart.Format("2006-01-02"),
 		EndDate:        runEnd.Format("2006-01-02"),
 		InitialCapital: 1000000.0,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	}
 	days := fullDays[offset : offset+nRunDays]
 

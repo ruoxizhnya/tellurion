@@ -50,7 +50,7 @@ type walkForwardRequestPayload struct {
 	StartDate         string                        `json:"start_date" binding:"required"`
 	EndDate           string                        `json:"end_date" binding:"required"`
 	InitialCapital    float64                       `json:"initial_capital"`
-	RiskFreeRate      float64                       `json:"risk_free_rate"`
+	RiskFreeRate      *float64                      `json:"risk_free_rate"`
 	StrategyParams    map[string]any                `json:"strategy_params,omitempty"`
 	WalkForwardParams domain.WalkForwardParams      `json:"walk_forward_params"`
 	PurgeEmbargo      *walkforward.PurgeEmbargoSpec `json:"purge_embargo,omitempty"`
@@ -92,10 +92,7 @@ func runWalkForwardHandler(
 		//   ② 未知键 / 类型 / 范围由策略清单（manifest.params[]）判。
 		// 必须在启动窗口之前拒绝：runSingleWindow 对单个窗口的失败是
 		// Warn + 跳过，否则非法参数会伪装成「所有窗口都失败」（500）。
-		if err := (contracts.BacktestRequest{
-			Strategy:       req.Strategy,
-			StrategyParams: req.StrategyParams,
-		}).ValidateRunSpec(); err != nil {
+		if err := (contracts.BacktestRequest{Strategy: req.Strategy, StrategyParams: req.StrategyParams}).ValidateRunSpec(); err != nil {
 			httpserver.Fail(c, http.StatusBadRequest, "invalid strategy_params: "+err.Error())
 			return
 		}
@@ -104,17 +101,20 @@ func runWalkForwardHandler(
 			return
 		}
 
-		if req.WalkForwardParams.TrainDays <= 0 {
-			req.WalkForwardParams.TrainDays = 250
+		// AD-3 / AD-4：initial_capital 必填、risk_free_rate 三态，口径归契约
+		// （contracts.BacktestRequest.Validate 是唯一判据）。此前这里用
+		// `<= 0 ⇒ 填默认` 给窗口参数补默认值 —— 显式 0 会被静默吞成 250/60/60，
+		// 本次迁移删掉这层兜底：省略（nil）才走默认，显式 0 是 400。
+		if err := (contracts.BacktestRequest{
+			InitialCapital: req.InitialCapital,
+			RiskFreeRate:   req.RiskFreeRate,
+		}).Validate(); err != nil {
+			httpserver.Fail(c, http.StatusBadRequest, err.Error())
+			return
 		}
-		if req.WalkForwardParams.TestDays <= 0 {
-			req.WalkForwardParams.TestDays = 60
-		}
-		if req.WalkForwardParams.StepDays <= 0 {
-			req.WalkForwardParams.StepDays = 60
-		}
-		if req.WalkForwardParams.MinTrainDays <= 0 {
-			req.WalkForwardParams.MinTrainDays = req.WalkForwardParams.TrainDays / 2
+		if err := req.WalkForwardParams.Validate(); err != nil {
+			httpserver.Fail(c, http.StatusBadRequest, err.Error())
+			return
 		}
 
 		// H1：隔离带必须由请求显式给出。缺参数直接拒 —— 「不传就按 0 跑」正是

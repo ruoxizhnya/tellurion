@@ -29,22 +29,22 @@ func TestRunWalkForwardHandler_InvalidStrategyParamsIs400NamingKey(t *testing.T)
 	}{
 		{
 			name: "未知键",
-			body: `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-12-31","strategy_params":{"nope":1}}`,
+			body: `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-12-31","initial_capital":1000000,"strategy_params":{"nope":1}}`,
 			want: "nope",
 		},
 		{
 			name: "类型不符",
-			body: `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-12-31","strategy_params":{"lookback_days":"twenty"}}`,
+			body: `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-12-31","initial_capital":1000000,"strategy_params":{"lookback_days":"twenty"}}`,
 			want: "lookback_days",
 		},
 		{
 			name: "范围越界",
-			body: `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-12-31","strategy_params":{"lookback_days":1}}`,
+			body: `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-12-31","initial_capital":1000000,"strategy_params":{"lookback_days":1}}`,
 			want: "lookback_days",
 		},
 		{
 			name: "嵌套形状",
-			body: `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-12-31","strategy_params":{"lookback_days":{"nested":1}}}`,
+			body: `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-12-31","initial_capital":1000000,"strategy_params":{"lookback_days":{"nested":1}}}`,
 			want: "strategy_params",
 		},
 	}

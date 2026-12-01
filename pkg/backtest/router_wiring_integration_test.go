@@ -116,7 +116,7 @@ func TestQT64_RouterWiring_Integration(t *testing.T) {
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-01-04",
 		InitialCapital: 1000000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	}
 
 	// ── 正腿：Router 挂上，D6 预热真的取到分钟数据 ──────────────────

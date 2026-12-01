@@ -67,7 +67,7 @@ func rev06CorporateActions(withSplit, withDividend bool) *corporateActions {
 		ca.dividendsByDate[rev06Day2] = append(ca.dividendsByDate[rev06Day2], &domain.Dividend{
 			Symbol:  rev06Symbol,
 			DivAmt:  0.1,
-			PayDate: rev06Day2,
+			PayDate: ptrTime(rev06Day2),
 		})
 	}
 	if withSplit {
@@ -170,7 +170,7 @@ func TestREV06_DoubleCountQuantification(t *testing.T) {
 	// 旧口径：与旧 processCorporateActions 同序（先分红后拆股）。
 	runOld := func(withSplit bool) float64 {
 		tr := rev06Tracker(t)
-		if err := tr.ProcessDividend(rev06Symbol, domain.Dividend{Symbol: rev06Symbol, DivAmt: 0.1, PayDate: rev06Day2}); err != nil {
+		if err := tr.ProcessDividend(rev06Symbol, domain.Dividend{Symbol: rev06Symbol, DivAmt: 0.1, PayDate: ptrTime(rev06Day2)}); err != nil {
 			t.Fatalf("ProcessDividend: %v", err)
 		}
 		if withSplit {

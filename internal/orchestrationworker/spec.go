@@ -38,14 +38,16 @@ type AnchorResolver struct {
 
 // specEnvelope 是 RunSpec 的超集（BacktestRequest 的全部字段 + run_id 锚点）。
 type specEnvelope struct {
-	RunID          string                   `json:"run_id"`
-	Strategy       string                   `json:"strategy"`
-	StockPool      []string                 `json:"stock_pool"`
-	IndexCode      string                   `json:"index_code"`
-	StartDate      string                   `json:"start_date"`
-	EndDate        string                   `json:"end_date"`
-	InitialCapital float64                  `json:"initial_capital"`
-	RiskFreeRate   float64                  `json:"risk_free_rate"`
+	RunID          string   `json:"run_id"`
+	Strategy       string   `json:"strategy"`
+	StockPool      []string `json:"stock_pool"`
+	IndexCode      string   `json:"index_code"`
+	StartDate      string   `json:"start_date"`
+	EndDate        string   `json:"end_date"`
+	InitialCapital *float64 `json:"initial_capital"`
+	// RiskFreeRate 三态（contracts v0.17.0 AD-4）：null / 缺键 = 未提供，
+	// 显式 0 = 0%。用 float64 会把两者压成同一个值，锚点覆写时无法表达「用 0%」。
+	RiskFreeRate   *float64                 `json:"risk_free_rate"`
 	Kernel         string                   `json:"kernel"`
 	FillTiming     string                   `json:"fill_timing"`
 	EngineParams   map[string]any           `json:"engine_params"`
@@ -68,7 +70,7 @@ func (r *AnchorResolver) Resolve(ctx context.Context, runID string, spec json.Ra
 			IndexCode:      env.IndexCode,
 			StartDate:      env.StartDate,
 			EndDate:        env.EndDate,
-			InitialCapital: env.InitialCapital,
+			InitialCapital: derefFloat(env.InitialCapital),
 			RiskFreeRate:   env.RiskFreeRate,
 			Kernel:         env.Kernel,
 			FillTiming:     env.FillTiming,
@@ -77,6 +79,10 @@ func (r *AnchorResolver) Resolve(ctx context.Context, runID string, spec json.Ra
 			StrategyRef:    env.StrategyRef,
 			Signals:        env.Signals,
 			RunID:          runID,
+		}
+		// AD-3 / AD-4：必填与三态的统一判据在契约（Validate），这里不复制。
+		if err := req.Validate(); err != nil {
+			return contracts.BacktestRequest{}, fmt.Errorf("run spec is invalid: %w", err)
 		}
 		if err := req.ValidateRunSpec(); err != nil {
 			return contracts.BacktestRequest{}, fmt.Errorf("run spec is invalid: %w", err)
@@ -107,10 +113,14 @@ func (r *AnchorResolver) Resolve(ctx context.Context, runID string, spec json.Ra
 	if env.FillTiming != "" {
 		req.FillTiming = env.FillTiming
 	}
-	if env.InitialCapital > 0 {
-		req.InitialCapital = env.InitialCapital
+	// initial_capital 必填（AD-3）：给了就覆盖，显式 0 交给 Validate 拒 ——
+	// 不再用 `> 0` 判空（那会把显式 0 悄悄当成「沿用 base」）。
+	if env.InitialCapital != nil {
+		req.InitialCapital = *env.InitialCapital
 	}
-	if env.RiskFreeRate > 0 {
+	// I-V35：`> 0` 判空会把显式 0%（合法配置）吞成「未提供」并静默沿用 base run，
+	// 三态字段一律按 nil 判，值本身（含 0）原样传递。
+	if env.RiskFreeRate != nil {
 		req.RiskFreeRate = env.RiskFreeRate
 	}
 	if env.EngineParams != nil {
@@ -126,10 +136,21 @@ func (r *AnchorResolver) Resolve(ctx context.Context, runID string, spec json.Ra
 		req.Signals = env.Signals
 	}
 	req.RunID = runID
+	if err := req.Validate(); err != nil {
+		return contracts.BacktestRequest{}, fmt.Errorf("resolved run spec is invalid: %w", err)
+	}
 	if err := req.ValidateRunSpec(); err != nil {
 		return contracts.BacktestRequest{}, fmt.Errorf("resolved run spec is invalid: %w", err)
 	}
 	return req, nil
+}
+
+// derefFloat 把可缺失的数值解成值；nil 解成 0（由 Validate 按「必填」拒绝）。
+func derefFloat(v *float64) float64 {
+	if v == nil {
+		return 0
+	}
+	return *v
 }
 
 // EngineParamString 从 canonical RunSpec 的 engine_params 取一个字符串参数。
@@ -203,7 +224,7 @@ func ParseBaseRunSpec(raw json.RawMessage) (*BaseRun, error) {
 		StockPool:      env.StockPool,
 		StartDate:      env.StartDate,
 		EndDate:        env.EndDate,
-		InitialCapital: env.InitialCapital,
+		InitialCapital: derefFloat(env.InitialCapital),
 		Kernel:         env.Kernel,
 		EngineParams:   env.EngineParams,
 	}, nil

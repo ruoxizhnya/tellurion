@@ -213,8 +213,9 @@ func (s *valueMomentumStrategy) GenerateSignals(
 // 在「PE 越低越便宜」的排序里会直接冲到第一名 —— 一只数据不全的股票会被
 // 当成最便宜的票买进来。见 TASKS P2-10。
 type stockFactorData struct {
-	Symbol    string
-	MarketCap float64
+	Symbol string
+	// MarketCap 保持三态（nil = 未采集），不在这里折成 0。
+	MarketCap *float64
 	PE        *float64
 	PB        *float64
 	Momentum  float64
@@ -255,8 +256,16 @@ func (s *valueMomentumStrategy) filterByMarketCap(stocks []domain.Stock) []domai
 	// Sort by market cap descending
 	sorted := make([]domain.Stock, len(stocks))
 	copy(sorted, stocks)
+	// AD-7：MarketCap 可缺失（nil = 拿不到）。缺市值的排到最后，不当作 0 参与
+	// 排序 —— 「没数据」与「市值恰好为 0」是两件事。
+	marketCap := func(s domain.Stock) float64 {
+		if s.MarketCap == nil {
+			return math.Inf(-1)
+		}
+		return *s.MarketCap
+	}
 	sort.Slice(sorted, func(i, j int) bool {
-		return sorted[i].MarketCap > sorted[j].MarketCap
+		return marketCap(sorted[i]) > marketCap(sorted[j])
 	})
 
 	// Take top percentile

@@ -257,6 +257,14 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 					Str("universe", jobReq.Universe).
 					Msg("Creating backtest job")
 
+				// AD-3：initial_capital 必填。异步入口也必须在这里拒（400），
+				// 否则请求会先被提交给编排、再由 worker 在跑的时候失败 ——
+				// 调用方拿到的是一条「已受理」的假回执。
+				if err := (contracts.BacktestRequest{InitialCapital: jobReq.InitialCapital}).Validate(); err != nil {
+					httpserver.Fail(c, http.StatusBadRequest, err.Error())
+					return
+				}
+
 				spec, specErr := buildAsyncRunSpec(jobReq, marketRouter)
 				if specErr != nil {
 					if errors.Is(specErr, contracts.ErrMarketNotRegistered) ||
@@ -372,6 +380,14 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 				// K9（RunSpec fail-closed）：engine_params 未知名拒绝而非忽略，
 				// 校验口径在 contracts.ValidateRunSpec（唯一实现）。
 				if err := req.ValidateRunSpec(); err != nil {
+					httpserver.Fail(c, http.StatusBadRequest, err.Error())
+					return
+				}
+				// AD-3 / AD-4：initial_capital 必填、risk_free_rate 三态
+				//（显式 0 = 0%，负 / ≥1 / NaN 拒）。判据只在契约里，本层不重写。
+				// 放在 RunSpec 形状校验之后：未知参数这类「请求本身长错了」的
+				// 错误优先于「本金没写」，与迁移前的错误优先级一致。
+				if err := req.Validate(); err != nil {
 					httpserver.Fail(c, http.StatusBadRequest, err.Error())
 					return
 				}

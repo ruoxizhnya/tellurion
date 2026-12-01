@@ -378,7 +378,7 @@ func probeRunEx(
 		StartDate:      start.Format("2006-01-02"),
 		EndDate:        days[len(days)-1].Format("2006-01-02"),
 		InitialCapital: capital,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	if err != nil {
 		t.Fatalf("RunBacktest(capital=%.0f): %v", capital, err)

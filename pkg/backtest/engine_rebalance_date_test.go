@@ -109,7 +109,7 @@ func TestEngine_PortfolioSnapshotCarriesBacktestDate(t *testing.T) {
 		StartDate:      start.Format("2006-01-02"),
 		EndDate:        start.AddDate(0, 0, nDays-1).Format("2006-01-02"),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	if err != nil {
 		t.Fatalf("回测失败：%v", err)
@@ -182,7 +182,7 @@ func TestEngine_WeeklyRebalanceTradesRegardlessOfWallClock(t *testing.T) {
 		StartDate:      start.Format("2006-01-02"),
 		EndDate:        start.AddDate(0, 0, nDays-1).Format("2006-01-02"),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	if err != nil {
 		t.Fatalf("weekly 回测失败：%v", err)

@@ -44,7 +44,7 @@ func TestRunSingleWindow_PropagatesStrategyParamsToBothSegments(t *testing.T) {
 		Strategy:       "momentum",
 		StockPool:      []string{"600000.SH"},
 		InitialCapital: 500000,
-		RiskFreeRate:   0.02,
+		RiskFreeRate:   ptrF64(0.02),
 		StrategyParams: params,
 	}
 	win := wfWindow{
@@ -63,7 +63,7 @@ func TestRunSingleWindow_PropagatesStrategyParamsToBothSegments(t *testing.T) {
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-03-29",
 		InitialCapital: 500000,
-		RiskFreeRate:   0.02,
+		RiskFreeRate:   ptrF64(0.02),
 		StrategyParams: params,
 	}
 	wantTest := wantTrain

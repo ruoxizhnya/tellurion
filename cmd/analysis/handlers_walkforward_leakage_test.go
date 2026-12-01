@@ -45,7 +45,12 @@ func leakageTestDays(n int) []time.Time {
 }
 
 func leakageTestParams() domain.WalkForwardParams {
-	return domain.WalkForwardParams{TrainDays: 60, TestDays: 20, StepDays: 20, MinTrainDays: 30}
+	return domain.WalkForwardParams{
+		TrainDays:    ptrInt(60),
+		TestDays:     ptrInt(20),
+		StepDays:     ptrInt(20),
+		MinTrainDays: ptrInt(30),
+	}
 }
 
 func leakageTestGap() walkforward.PurgeEmbargoSpec {
@@ -111,10 +116,11 @@ func (h *leakageRouter) post(t *testing.T, body string) *httptest.ResponseRecord
 func leakageBody(t *testing.T, mutate func(m map[string]any)) string {
 	t.Helper()
 	m := map[string]any{
-		"strategy":   "momentum",
-		"stock_pool": []string{"600000.SH"},
-		"start_date": "2020-01-01",
-		"end_date":   "2022-12-31",
+		"strategy":        "momentum",
+		"stock_pool":      []string{"600000.SH"},
+		"start_date":      "2020-01-01",
+		"end_date":        "2022-12-31",
+		"initial_capital": 1_000_000,
 		"walk_forward_params": map[string]any{
 			"train_days": 60, "test_days": 20, "step_days": 20, "min_train_days": 30,
 		},
@@ -130,7 +136,7 @@ func leakageBody(t *testing.T, mutate func(m map[string]any)) string {
 
 // leakageReport 是响应里判据关心的部分。
 type leakageReport struct {
-	Windows []json.RawMessage `json:"windows"`
+	Windows []leakageWindow `json:"windows"`
 	Leakage struct {
 		PurgeEmbargo struct {
 			PurgeDays   int    `json:"purge_days"`
@@ -149,6 +155,30 @@ type leakageReport struct {
 		OOSStatus string   `json:"oos_status"`
 		Warnings  []string `json:"warnings"`
 	} `json:"leakage_control"`
+}
+
+// leakageWindow 是报告里单折的切窗边界（只取判据要用的字段）。
+type leakageWindow struct {
+	TrainStart string `json:"train_start"`
+	TrainEnd   string `json:"train_end"`
+	TestStart  string `json:"test_start"`
+	TestEnd    string `json:"test_end"`
+}
+
+// spanDays 数闭区间内的工作日数（与 leakageTestDays 的日历口径一致）。
+func spanDays(t *testing.T, start, end string) int {
+	t.Helper()
+	s, err := time.Parse("2006-01-02", start)
+	require.NoError(t, err, "start=%q", start)
+	e, err := time.Parse("2006-01-02", end)
+	require.NoError(t, err, "end=%q", end)
+	n := 0
+	for d := s; !d.After(e); d = d.AddDate(0, 0, 1) {
+		if d.Weekday() != time.Saturday && d.Weekday() != time.Sunday {
+			n++
+		}
+	}
+	return n
 }
 
 // TestADV_BandCanNeverBeSkippedSilently 钉住 H1：隔离带缺失/为 0/为负一律 400，
@@ -194,6 +224,101 @@ func TestADV_BandCanNeverBeSkippedSilently(t *testing.T) {
 			assert.Zero(t, h.runner.callCount(), "被拒时不得启动任何窗口回测")
 		})
 	}
+}
+
+// TestAD3_AD4_AD5_WalkForwardTriState 钉住 contracts v0.17.0 的三态判据：
+//
+//   - 省略 ⇒ 默认口径（窗口 250/60/60，min_train=train/2；risk_free_rate nil）；
+//   - 显式 0 ⇒ 400，且错误点名那个字段（不得兜成默认值）；
+//   - 正常值 ⇒ 逐字段到达引擎（切窗边界与回测请求上的本金/无风险利率）。
+//
+// 每个子用例用独立 router：锁按「策略/股票池/区间」签发，同 router 下换参数
+// 会被 H3 判成改参，那是另一条用例的地盘。
+func TestAD3_AD4_AD5_WalkForwardTriState(t *testing.T) {
+	days := leakageTestDays(400)
+
+	t.Run("省略窗口参数与 risk_free_rate ⇒ 默认口径", func(t *testing.T) {
+		h := newLeakageRouter(t, days)
+		w := h.post(t, leakageBody(t, func(m map[string]any) {
+			delete(m, "walk_forward_params")
+			delete(m, "risk_free_rate")
+		}))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+		var got leakageReport
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+		require.NotEmpty(t, got.Windows)
+		assert.Equal(t, 245, spanDays(t, got.Windows[0].TrainStart, got.Windows[0].TrainEnd),
+			"省略 train_days ⇒ 默认 250；报告里的训练段是扣除 purge(5) 后的可用段")
+		assert.Equal(t, 60, spanDays(t, got.Windows[0].TestStart, got.Windows[0].TestEnd),
+			"省略 test_days ⇒ 默认 60 必须真的用于切窗")
+
+		require.NotEmpty(t, h.runner.reqs)
+		for _, r := range h.runner.reqs {
+			assert.Nil(t, r.RiskFreeRate, "省略 risk_free_rate ⇒ nil 原样下传（由引擎取默认口径）")
+			assert.Equal(t, 1_000_000.0, r.InitialCapital, "initial_capital 必须逐窗口到达引擎")
+		}
+	})
+
+	t.Run("正常值 ⇒ 逐字段生效", func(t *testing.T) {
+		h := newLeakageRouter(t, days)
+		w := h.post(t, leakageBody(t, func(m map[string]any) {
+			m["risk_free_rate"] = 0
+		}))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+		var got leakageReport
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+		require.NotEmpty(t, got.Windows)
+		assert.Equal(t, 55, spanDays(t, got.Windows[0].TrainStart, got.Windows[0].TrainEnd),
+			"train_days=60 逐字段生效（报告段已扣 purge 5）")
+		assert.Equal(t, 20, spanDays(t, got.Windows[0].TestStart, got.Windows[0].TestEnd))
+
+		require.NotEmpty(t, h.runner.reqs)
+		for _, r := range h.runner.reqs {
+			require.NotNil(t, r.RiskFreeRate, "显式 0 必须是非 nil 的 0（不是「未提供」）")
+			assert.Equal(t, 0.0, *r.RiskFreeRate, "显式 0% 必须原样到达引擎")
+		}
+	})
+
+	t.Run("显式 0 的窗口字段 ⇒ 400 且点名", func(t *testing.T) {
+		cases := []struct {
+			field  string
+			mutate func(m map[string]any)
+		}{
+			{"train_days", func(m map[string]any) { m["walk_forward_params"].(map[string]any)["train_days"] = 0 }},
+			{"test_days", func(m map[string]any) { m["walk_forward_params"].(map[string]any)["test_days"] = 0 }},
+			{"step_days", func(m map[string]any) { m["walk_forward_params"].(map[string]any)["step_days"] = 0 }},
+			{"min_train_days", func(m map[string]any) { m["walk_forward_params"].(map[string]any)["min_train_days"] = 0 }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.field, func(t *testing.T) {
+				h := newLeakageRouter(t, days)
+				w := h.post(t, leakageBody(t, tc.mutate))
+				require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+				assert.Contains(t, w.Body.String(), tc.field, "错误必须点名被拒的字段")
+				assert.Zero(t, h.runner.callCount(), "被拒的请求不得开跑任何窗口")
+			})
+		}
+	})
+
+	t.Run("initial_capital 必填", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			mutate func(m map[string]any)
+		}{
+			{"省略", func(m map[string]any) { delete(m, "initial_capital") }},
+			{"显式 0", func(m map[string]any) { m["initial_capital"] = 0 }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newLeakageRouter(t, days)
+				w := h.post(t, leakageBody(t, tc.mutate))
+				require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+				assert.Contains(t, w.Body.String(), "initial_capital")
+				assert.Zero(t, h.runner.callCount(), "没有本金不得开跑")
+			})
+		}
+	})
 }
 
 // TestADV_BandAndLockAreAttested 钉住自证块：成功报告必须写明生效的隔离带与
@@ -262,7 +387,7 @@ func TestADV_LockForgery_ClientLockRejected(t *testing.T) {
 	h := newLeakageRouter(t, days)
 
 	forgedParams := leakageTestParams()
-	forgedParams.TestDays = 40
+	forgedParams.TestDays = ptrInt(40)
 	gap := leakageTestGap()
 
 	forged, err := walkforward.LockTestWindows(days, forgedParams, gap)

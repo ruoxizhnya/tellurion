@@ -50,7 +50,7 @@ func TestBacktestHandler_MapsEngineCategoryToStatus(t *testing.T) {
 	// V-40.P2：入口要求 locked_params（零值引擎的实际口径是 0/0 —— 见
 	// backtest_locked_params_test.go 的 lockZeroEngine）。这条腿测的是
 	// 「引擎的 AppError → 状态映射」，所以锁定块只是过闸门的输入。
-	const body = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31",` +
+	const body = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31","initial_capital":1000000,` +
 		lockZeroEngine + `}`
 
 	w := postBacktest(t, body)

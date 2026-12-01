@@ -101,7 +101,7 @@ func TestExecAlgo_CancelSameDayDueSliceStillSubmitted(t *testing.T) {
 		StartDate:      "2026-03-02",
 		EndDate:        "2026-03-21",
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	require.ErrorIs(t, err, context.Canceled, "取消在下一交易日日循环顶部生效，Run 以 ctx.Err 结束")
 

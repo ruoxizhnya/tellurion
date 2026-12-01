@@ -52,7 +52,7 @@ func batchTestTask() BatchTask {
 		StartDate:    "2020-01-01",
 		EndDate:      "2022-12-31",
 		Capital:      1000000,
-		RiskFreeRate: 0.03,
+		RiskFreeRate: ptrF64(0.03),
 	}
 }
 

@@ -384,7 +384,7 @@ func runQT30(t *testing.T, strategyName string, artifact *WASMArtifact, days int
 		EndDate:        provenanceTestStart.AddDate(0, 0, days-1).Format("2006-01-02"),
 		FillTiming:     FillTimingSameClose.String(),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	require.NoError(t, err, "strategy=%s 应跑完", strategyName)
 	return resp, observed
@@ -489,7 +489,7 @@ func TestQT30_WhileTrueTerminatedByBudget(t *testing.T) {
 		EndDate:        provenanceTestStart.AddDate(0, 0, 9).Format("2006-01-02"),
 		FillTiming:     FillTimingSameClose.String(),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	elapsed := time.Since(started)
 

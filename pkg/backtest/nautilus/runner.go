@@ -204,16 +204,18 @@ func NewObservedRunner(baseURL string, client *http.Client, observer RunObserver
 // runRequest mirrors the sidecar's RunSpec DTO. Field names intentionally match
 // contracts.BacktestRequest so the mapping is a straight copy.
 type runRequest struct {
-	Strategy       string                   `json:"strategy"`
-	StockPool      []string                 `json:"stock_pool,omitempty"`
-	IndexCode      string                   `json:"index_code,omitempty"`
-	StartDate      string                   `json:"start_date"`
-	EndDate        string                   `json:"end_date"`
-	InitialCapital float64                  `json:"initial_capital,omitempty"`
-	RiskFreeRate   float64                  `json:"risk_free_rate,omitempty"`
-	Kernel         string                   `json:"kernel"`
-	EngineParams   map[string]any           `json:"engine_params,omitempty"`
-	Signals        []contracts.SignalWeight `json:"signals,omitempty"`
+	Strategy       string   `json:"strategy"`
+	StockPool      []string `json:"stock_pool,omitempty"`
+	IndexCode      string   `json:"index_code,omitempty"`
+	StartDate      string   `json:"start_date"`
+	EndDate        string   `json:"end_date"`
+	InitialCapital float64  `json:"initial_capital,omitempty"`
+	// RiskFreeRate 三态（contracts v0.17.0 AD-4）：nil = 未声明（侧车按自己的
+	// 默认口径），显式 0 = 0%。不带 omitempty 的 0 会把两者写成同一个数。
+	RiskFreeRate *float64                 `json:"risk_free_rate,omitempty"`
+	Kernel       string                   `json:"kernel"`
+	EngineParams map[string]any           `json:"engine_params,omitempty"`
+	Signals      []contracts.SignalWeight `json:"signals,omitempty"`
 	// FillTiming 无 omitempty（QT-02）：口径必须到达侧车，缺它侧车拒收。
 	FillTiming string `json:"fill_timing"`
 }

@@ -147,7 +147,7 @@ func runSynthetic(b *testing.B, numSymbols, numDays int, workers int) {
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-01-01",
 		InitialCapital: 1000000.0,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	}
 	if numDays > 0 {
 		req.EndDate = time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC).

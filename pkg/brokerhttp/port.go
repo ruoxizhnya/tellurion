@@ -207,13 +207,16 @@ func (p *BrokerHTTPPort) SubmitOrder(ctx context.Context, req execution.OrderReq
 	if err != nil {
 		return nil, err
 	}
-	limitPrice := 0.0
+	// AD-1（contracts v0.17.0）：LimitPrice 是三态 —— 市价单必须 nil（带价 =
+	// 让人以为有价格保护），限价单必须给出 > 0 的值。此前用 0 表示「没有限价」，
+	// 与「限价填 0」在结构上同形。
+	var limitPrice *float64
 	switch orderType {
 	case broker.OrderLimit:
 		if req.Price <= 0 {
 			return nil, fmt.Errorf("broker_http: limit order for %s requires a positive price, got %.4f", req.Symbol, req.Price)
 		}
-		limitPrice = req.Price
+		limitPrice = &req.Price
 	case broker.OrderMarket:
 		if req.Price != 0 {
 			return nil, fmt.Errorf("broker_http: market order for %s must have price 0 (execution port contract), got %.4f", req.Symbol, req.Price)
@@ -247,6 +250,12 @@ func (p *BrokerHTTPPort) SubmitOrder(ctx context.Context, req execution.OrderReq
 		Quantity:      quantity,
 		LimitPrice:    limitPrice,
 		ArrivalPrice:  arrivalWire,
+	}
+
+	// 下单请求的合法性由契约判（AD-1 交叉校验：限价单缺价 / 市价单带价 /
+	// 限价 <= 0 都拒）。本端只把错误翻成失败，不再维护第二套判据。
+	if err := wireReq.Validate(); err != nil {
+		return nil, fmt.Errorf("broker_http: 下单请求不合法: %w", err)
 	}
 
 	p.remember(clientOrderID, brokerOrderMeta{
@@ -343,7 +352,7 @@ func (p *BrokerHTTPPort) queryOrder(ctx context.Context, orderID string) (broker
 // 查单失败**不回滚已提交的订单**：订单已经进了通道，失败只把「成交明细
 // 不可用」写进 Message，调用方仍能看到订单本身与受理状态。
 func (p *BrokerHTTPPort) applyFillDetail(ctx context.Context, result *execution.OrderResult, ackStatus broker.OrderStatus,
-	orderType broker.OrderType, price, limitPrice float64) {
+	orderType broker.OrderType, price float64, limitPrice *float64) {
 	state, err := p.queryOrder(ctx, result.OrderID)
 	if err != nil {
 		if result.Message == "" {
@@ -359,15 +368,20 @@ func (p *BrokerHTTPPort) applyFillDetail(ctx context.Context, result *execution.
 		if ackStatus == broker.OrderFilled {
 			result.FilledQty = result.Quantity
 		}
-		if orderType == broker.OrderLimit {
-			result.FillPrice = limitPrice
+		// 限价单缺价在入口已被拒；这里 nil 只可能出现在市价单上。
+		if orderType == broker.OrderLimit && limitPrice != nil {
+			result.FillPrice = *limitPrice
 		} else {
 			result.FillPrice = price
 		}
 		return
 	}
 	result.FilledQty = float64(state.FilledQuantity)
-	result.FillPrice = state.AvgFillPrice
+	// AD-2：AvgFillPrice 为 nil = 尚未成交（New / Acked）。此时不填成交价，
+	// 不能把「没成交」当成「成交均价 0」参与成本计算。
+	if state.AvgFillPrice != nil {
+		result.FillPrice = *state.AvgFillPrice
+	}
 	arrival, arrivalErr := decodeStateArrival(state)
 	if arrivalErr != nil {
 		// 不因一个非法字段把已受理订单报成失败：订单已经在通道里，报错会诱导
@@ -411,8 +425,12 @@ func (p *BrokerHTTPPort) resultFromState(state broker.OrderState) (*execution.Or
 		Price:       meta.price,
 		Status:      portStatus(state.Status),
 		SubmittedAt: state.LastUpdate,
-		FillPrice:   state.AvgFillPrice,
 		Message:     stateMessage(state),
+	}
+	// AD-2：nil = 尚未成交 ⇒ FillPrice 保持零值（未成交没有成本价），
+	// 值类型时代这里会把「未成交」与「均价 0」写成同一个数。
+	if state.AvgFillPrice != nil {
+		result.FillPrice = *state.AvgFillPrice
 	}
 	if ok {
 		result.Symbol = meta.symbol

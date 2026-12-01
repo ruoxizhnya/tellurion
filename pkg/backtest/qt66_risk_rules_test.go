@@ -83,7 +83,7 @@ func qt66Attempt(t *testing.T, sc provenanceScenario, provider RiskRulesProvider
 		StartDate:      provenanceTestStart.Format("2006-01-02"),
 		EndDate:        provenanceTestStart.AddDate(0, 0, days-1).Format("2006-01-02"),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 		RunID:          "qt66-attempt",
 	})
 	return resp, err, capture

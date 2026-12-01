@@ -317,7 +317,7 @@ func p1aReplayRun(t *testing.T, spec p1aReplaySpec, strategyName string) p1aRepl
 		StartDate:      spec.start,
 		EndDate:        spec.end,
 		InitialCapital: p1aReplayInitialCapital,
-		RiskFreeRate:   p1aReplayRiskFreeRate,
+		RiskFreeRate:   ptrF64(p1aReplayRiskFreeRate),
 	})
 	require.NoError(t, err, "回测失败（%s .. %s, seed=%d）", spec.start, spec.end, spec.seed)
 	require.NotNil(t, resp)

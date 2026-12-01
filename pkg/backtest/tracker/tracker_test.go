@@ -225,7 +225,7 @@ func TestTracker_ProcessDividend(t *testing.T) {
 
 	dividend := domain.Dividend{
 		Symbol:  "600519",
-		PayDate: date,
+		PayDate: ptrTime(date),
 		DivAmt:  0.50,
 	}
 	err := tracker.ProcessDividend("600519", dividend)
@@ -246,7 +246,7 @@ func TestTracker_ProcessDividend_NoPosition(t *testing.T) {
 
 	dividend := domain.Dividend{
 		Symbol:  "600519",
-		PayDate: date,
+		PayDate: ptrTime(date),
 		DivAmt:  0.50,
 	}
 	err := tracker.ProcessDividend("600519", dividend)
@@ -607,3 +607,6 @@ func TestShortSellingCost_SetRate(t *testing.T) {
 		t.Errorf("custom rate cost (%.6f) should differ from default rate cost (%.6f)", actualCost, defaultCost)
 	}
 }
+
+// contracts v0.17.0 tri-state helpers (test-only).
+func ptrTime(v time.Time) *time.Time { return &v }

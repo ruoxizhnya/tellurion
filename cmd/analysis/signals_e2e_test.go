@@ -193,7 +193,7 @@ func TestSignalsE2E_PostDrivesOrders(t *testing.T) {
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-01-31",
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	if err != nil {
 		t.Fatalf("回测失败：%v", err)
@@ -213,3 +213,8 @@ func TestSignalsE2E_PostDrivesOrders(t *testing.T) {
 	t.Logf("HTTP 写入 → 消费下单闭环：%d 条信号落库，%d 笔成交，全部落在 %s",
 		len(store.signals), resp.TotalTrades, symbols[0])
 }
+
+// contracts v0.17.0 tri-state helpers (test-only).
+func ptrF64(v float64) *float64 { return &v }
+
+func ptrInt(v int) *int { return &v }

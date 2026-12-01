@@ -65,9 +65,9 @@ func portfolioFixture() (Input, *fakeMarket) {
 			{Symbol: "B", MarketValue: 400},
 		},
 		Stocks: map[string]domain.Stock{
-			"A": {Symbol: "A", Industry: "tech", MarketCap: 1000},
-			"B": {Symbol: "B", Industry: "fin", MarketCap: 500},
-			"C": {Symbol: "C", Industry: "tech", MarketCap: 1000},
+			"A": {Symbol: "A", Industry: "tech", MarketCap: ptrF64(1000)},
+			"B": {Symbol: "B", Industry: "fin", MarketCap: ptrF64(500)},
+			"C": {Symbol: "C", Industry: "tech", MarketCap: ptrF64(1000)},
 		},
 	}
 	market := &fakeMarket{
@@ -289,3 +289,6 @@ func TestBuildFactors_PartialMissing_NamesMissingFactors(t *testing.T) {
 	assert.Equal(t, "momentum", out.Factors[0].Name)
 	assert.Equal(t, []string{"value"}, out.MissingFactors, "缺失因子必须点名，不许静默跳过")
 }
+
+// contracts v0.17.0 tri-state helpers (test-only).
+func ptrF64(v float64) *float64 { return &v }

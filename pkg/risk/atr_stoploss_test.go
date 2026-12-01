@@ -143,7 +143,7 @@ func TestRiskManager_CalculatePosition_WithATR(t *testing.T) {
 	regime := &cdom.MarketRegime{
 		Trend:      "bull",
 		Volatility: "medium",
-		Sentiment:  0.3,
+		Sentiment:  ptrF64(0.3),
 	}
 	currentPrice := 10.0
 	ohlcv := generateTestOHLCV(20, currentPrice, 0.03)
@@ -232,3 +232,6 @@ func generateTestOHLCV(days int, basePrice float64, volatility float64) []domain
 func randFloat() float64 {
 	return 0.5
 }
+
+// contracts v0.17.0 tri-state helpers (test-only).
+func ptrF64(v float64) *float64 { return &v }

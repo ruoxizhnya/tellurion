@@ -140,7 +140,7 @@ func prRequest(name string, pool []string, nDays int) BacktestRequest {
 		StartDate:      prStartDay,
 		EndDate:        end.Format("2006-01-02"),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	}
 }
 

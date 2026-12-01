@@ -157,6 +157,7 @@ func TestRunBacktest_UnknownStrategyParamIsInvalidInput400(t *testing.T) {
 		StockPool:      sc.pool,
 		StartDate:      provenanceTestStart.Format("2006-01-02"),
 		EndDate:        provenanceTestStart.AddDate(0, 0, sc.days-1).Format("2006-01-02"),
+		InitialCapital: 1_000_000,
 		StrategyParams: map[string]any{"nope": float64(1)},
 	})
 	require.Error(t, runErr, "未知参数必须拒绝，不能静默忽略")
@@ -182,6 +183,8 @@ func TestRunBacktest_RunParamsEffectivePerConcurrentRun(t *testing.T) {
 			StockPool: sc.pool,
 			StartDate: provenanceTestStart.Format("2006-01-02"),
 			EndDate:   provenanceTestStart.AddDate(0, 0, sc.days-1).Format("2006-01-02"),
+			// AD-3：initial_capital 必填。
+			InitialCapital: 1_000_000,
 			// same_close：信号当天成交，成交日期可直接反推 fire_idx。
 			FillTiming: FillTimingSameClose.String(),
 			StrategyParams: map[string]any{
@@ -255,6 +258,7 @@ func TestRunProvenance_ParamsOverrideIsRestorableAndHashMoves(t *testing.T) {
 			StockPool:      sc.pool,
 			StartDate:      provenanceTestStart.Format("2006-01-02"),
 			EndDate:        provenanceTestStart.AddDate(0, 0, sc.days-1).Format("2006-01-02"),
+			InitialCapital: 1_000_000,
 			FillTiming:     FillTimingSameClose.String(),
 			StrategyParams: overrides,
 		})

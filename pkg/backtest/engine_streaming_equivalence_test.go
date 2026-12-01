@@ -186,7 +186,7 @@ func runDualModeBacktest(t *testing.T, strat strategy.Strategy) *BacktestRespons
 		StartDate:      eqSeedStart,
 		EndDate:        "2024-02-10", // 40 天窗口
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	if err != nil {
 		t.Fatalf("回测 %s 失败：%v", strat.Name(), err)

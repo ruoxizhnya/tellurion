@@ -533,11 +533,70 @@ func TestDateRangeBounds(t *testing.T) {
 	})
 }
 
+// TestRunBacktest_RiskFreeRateTriState 钉住 contracts v0.17.0 AD-4 的三态：
+//
+//   - 省略（nil）⇒ 进程配置的默认口径（0.03，NewEngine 填的 DefaultRiskFreeRate）；
+//   - 显式 0 ⇒ 就是 0%，不得被 `> 0` / `== 0` 兜底成 3%；
+//   - 正常值 ⇒ 原样参与风险调整后的收益。
+//
+// 观测点是 Sharpe：它在引擎里按 (mean - risk_free) 计算，rf 被吞成默认值时
+// 「显式 0」与「省略」的结果会一模一样 —— 那正是这条用例要抓的退化。
+func TestRunBacktest_RiskFreeRateTriState(t *testing.T) {
+	const days = 260
+	pool := []string{"600000.SH"}
+
+	run := func(rf *float64) *BacktestResponse {
+		t.Helper()
+		registerQT20Probe(t)
+		eng := newTestEngineWithProvider(t, provenanceProvider(t, pool, days))
+		applyOptions(eng, provenanceBaseOptions(t))
+		resp, err := eng.RunBacktest(context.Background(), BacktestRequest{
+			Strategy:       qt20ProbeName,
+			StockPool:      pool,
+			StartDate:      provenanceTestStart.Format("2006-01-02"),
+			EndDate:        provenanceTestStart.AddDate(0, 0, days-1).Format("2006-01-02"),
+			InitialCapital: 1_000_000,
+			RiskFreeRate:   rf,
+			FillTiming:     FillTimingSameClose.String(),
+			StrategyParams: map[string]any{"fire_idx": float64(5), "weight": 0.1},
+		})
+		require.NoError(t, err)
+		return resp
+	}
+
+	def := run(nil)
+	explicitDefault := run(ptrF64(DefaultRiskFreeRate))
+	zero := run(ptrF64(0))
+
+	require.NotZero(t, def.SharpeRatio, "夹具自检：探针必须成交，否则 rf 差异不可观测")
+	assert.InDelta(t, def.SharpeRatio, explicitDefault.SharpeRatio, 1e-9,
+		"省略与显式 0.03 必须同结果（省略走的就是这个默认值）")
+	assert.Greater(t, zero.SharpeRatio, def.SharpeRatio,
+		"显式 0%% 必须真的按 0%% 计算，不能与省略（0.03）同值")
+}
+
+// TestRunBacktest_InitialCapitalIsRequired 钉住 AD-3：未填（0）与显式 0 都拒，
+// 不再回落到 config / DefaultInitialCapital。
+func TestRunBacktest_InitialCapitalIsRequired(t *testing.T) {
+	eng := newTestEngineWithProvider(t, provenanceProvider(t, []string{"600000.SH"}, 60))
+	applyOptions(eng, provenanceBaseOptions(t))
+
+	_, err := eng.RunBacktest(context.Background(), BacktestRequest{
+		Strategy:  qt20ProbeName,
+		StockPool: []string{"600000.SH"},
+		StartDate: provenanceTestStart.Format("2006-01-02"),
+		EndDate:   provenanceTestStart.AddDate(0, 0, 59).Format("2006-01-02"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "initial_capital", "错误必须点名字段")
+}
+
 // TestFormatDrawdownDate 钉住响应层的空串口径：零值 = 全期无回撤，
 // 不得格式化成 0001-01-01（那会被读成「0001 年发生过回撤」）。
 func TestFormatDrawdownDate(t *testing.T) {
-	assert.Equal(t, "", formatDrawdownDate(time.Time{}))
-	assert.Equal(t,
-		"2024-05-06",
-		formatDrawdownDate(time.Date(2024, 5, 6, 0, 0, 0, 0, time.UTC)))
+	assert.Equal(t, "", formatDrawdownDate(nil))
+	zero := time.Time{}
+	assert.Equal(t, "", formatDrawdownDate(&zero), "零时刻同样是无回撤，不得输出 0001-01-01")
+	maxDDDate := time.Date(2024, 5, 6, 0, 0, 0, 0, time.UTC)
+	assert.Equal(t, "2024-05-06", formatDrawdownDate(&maxDDDate))
 }

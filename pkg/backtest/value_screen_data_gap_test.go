@@ -36,7 +36,7 @@ func TestValueScreeningMultiStockRunIsInvalidWithDataGap(t *testing.T) {
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-03-31",
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	}
 
 	resp, err := eng.RunBacktest(context.Background(), req)
@@ -91,7 +91,7 @@ func TestValueScreeningMultiStockRunSelectsWithInjectedValueInputs(t *testing.T)
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-03-31",
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	require.NoError(t, err)
 	require.NotNil(t, resp)

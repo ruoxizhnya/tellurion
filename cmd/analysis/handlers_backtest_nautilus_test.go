@@ -106,7 +106,7 @@ func stubSidecar(t *testing.T) *httptest.Server {
 // 路由/落库/响应装配就都到不了场。口径本身由 pkg/backtest/nautilus/runner_test.go 钉。
 // V-40.P2：入口要求 locked_params；本夹具锁定 same_close，与请求声明的
 // 成交口径一致（锁定值 = 实际生效值，闸门放行）。
-const nautilusPostBody = `{"strategy":"buy_and_hold","stock_pool":["600000.SH","000001.SZ"],"start_date":"2024-01-02","end_date":"2024-06-28","kernel":"nautilus","fill_timing":"same_close",` +
+const nautilusPostBody = `{"strategy":"buy_and_hold","stock_pool":["600000.SH","000001.SZ"],"start_date":"2024-01-02","end_date":"2024-06-28","initial_capital":1000000,"kernel":"nautilus","fill_timing":"same_close",` +
 	`"locked_params":{"fill_timing":"same_close","slippage_rate":0.001,"commission_rate":0.0003}}`
 
 // 腿 1（正证据 · 同步）：kernel=nautilus → 走侧车，200 带侧车产物且落库。
@@ -160,7 +160,7 @@ func TestBacktestPost_NautilusRegistrationKeepsGoDefault(t *testing.T) {
 	r, _, goKernel := newNautilusRouter(t, srv.URL)
 
 	w := postBacktestKernel(t, r,
-		`{"strategy":"buy_and_hold","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-06-28",`+lockReadPath+`}`)
+		`{"strategy":"buy_and_hold","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-06-28","initial_capital":1000000,`+lockReadPath+`}`)
 
 	require.Equal(t, http.StatusOK, w.Code, "不带 kernel 必须走 go, body=%s", w.Body.String())
 	assert.Contains(t, w.Body.String(), "from-go")
@@ -174,7 +174,7 @@ func TestBacktestPost_NautilusRejectsUnknownEngineParams(t *testing.T) {
 	r, _, goKernel := newNautilusRouter(t, srv.URL)
 
 	w := postBacktestKernel(t, r,
-		`{"strategy":"buy_and_hold","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-06-28","kernel":"nautilus","fill_timing":"same_close","engine_params":{"slippage":1}}`)
+		`{"strategy":"buy_and_hold","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-06-28","initial_capital":1000000,"kernel":"nautilus","fill_timing":"same_close","engine_params":{"slippage":1}}`)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "未知名 engine_params 必须 400, body=%s", w.Body.String())
 	assert.Contains(t, w.Body.String(), "slippage")

@@ -1102,11 +1102,15 @@ func (e *Engine) processCorporateActions(
 			if e.heldQty(state, d.Symbol) <= 0 {
 				continue
 			}
-			logger.Info().
+			// AD-6：PayDate 可缺失（nil = 方案未实施）。nil 时省掉该字段，
+			// 不用零时刻冒充派息日。
+			event := logger.Info().
 				Str("symbol", d.Symbol).
-				Float64("div_amt", d.DivAmt).
-				Time("pay_date", d.PayDate).
-				Msg("Ex-dividend recorded; qfq series already reflects it, no cash credit (REV-06)")
+				Float64("div_amt", d.DivAmt)
+			if d.PayDate != nil {
+				event = event.Time("pay_date", *d.PayDate)
+			}
+			event.Msg("Ex-dividend recorded; qfq series already reflects it, no cash credit (REV-06)")
 		}
 	}
 	var splitSymbols []string

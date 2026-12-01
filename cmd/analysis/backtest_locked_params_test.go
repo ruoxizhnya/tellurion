@@ -62,7 +62,7 @@ func TestLockedParams_MissingBlockRefusesRun(t *testing.T) {
 	r, store, fake := newBacktestKernelRouter(t)
 
 	w := postBacktestKernel(t, r,
-		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","kernel":"fake"}`)
+		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,"kernel":"fake"}`)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "缺锁定必须 400, body=%s", w.Body.String())
 	assert.Equal(t, codeParamsUnlocked, lockCodeOf(t, w.Body.Bytes()))
@@ -77,7 +77,7 @@ func TestLockedParams_OverrideIsDetectedNotIgnored(t *testing.T) {
 
 	// 锁定 next_open，请求却要 same_close。
 	w := postBacktestKernel(t, r,
-		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02",`+
+		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,`+
 			`"kernel":"fake","fill_timing":"same_close",`+lockReadPath+`}`)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "覆盖锁定必须 400, body=%s", w.Body.String())
@@ -100,7 +100,7 @@ func TestLockedParams_NonEffectiveRateIsRejected(t *testing.T) {
 	r, store, fake := newBacktestKernelRouter(t)
 
 	w := postBacktestKernel(t, r,
-		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","kernel":"fake",`+
+		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,"kernel":"fake",`+
 			`"locked_params":{"fill_timing":"next_open","slippage_rate":0.0001,"commission_rate":0.0003}}`)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "非生效值必须拒, body=%s", w.Body.String())
@@ -117,7 +117,7 @@ func TestLockedParams_MatchingLockRuns(t *testing.T) {
 	r, store, fake := newBacktestKernelRouter(t)
 
 	w := postBacktestKernel(t, r,
-		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","kernel":"fake",`+
+		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,"kernel":"fake",`+
 			lockReadPath+`}`)
 
 	require.Equal(t, http.StatusOK, w.Code, "锁定一致必须放行, body=%s", w.Body.String())
@@ -130,7 +130,7 @@ func TestLockedParams_UnknownKeyRefused(t *testing.T) {
 	r, store, fake := newBacktestKernelRouter(t)
 
 	w := postBacktestKernel(t, r,
-		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","kernel":"fake",`+
+		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,"kernel":"fake",`+
 			`"locked_params":{"fill_timing":"next_open","slippage_rate":0.001,"commission_rate":0.0003,"slippage":0.001}}`)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "未知键必须 400, body=%s", w.Body.String())
@@ -145,7 +145,7 @@ func TestLockedParams_PartialBlockRefused(t *testing.T) {
 	r, store, fake := newBacktestKernelRouter(t)
 
 	w := postBacktestKernel(t, r,
-		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","kernel":"fake",`+
+		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,"kernel":"fake",`+
 			`"locked_params":{"fill_timing":"next_open"}}`)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "半套锁定必须 400, body=%s", w.Body.String())
@@ -161,7 +161,7 @@ func TestLockedParams_EmptyBlockRefused(t *testing.T) {
 	r, store, fake := newBacktestKernelRouter(t)
 
 	w := postBacktestKernel(t, r,
-		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","kernel":"fake",`+
+		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,"kernel":"fake",`+
 			`"locked_params":{}}`)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "空锁定块必须 400, body=%s", w.Body.String())
@@ -175,7 +175,7 @@ func TestLockedParams_UnknownFillTimingRefused(t *testing.T) {
 	r, _, fake := newBacktestKernelRouter(t)
 
 	w := postBacktestKernel(t, r,
-		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","kernel":"fake",`+
+		`{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,"kernel":"fake",`+
 			`"locked_params":{"fill_timing":"close","slippage_rate":0.001,"commission_rate":0.0003}}`)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "野口径必须 400, body=%s", w.Body.String())
@@ -205,7 +205,7 @@ func newAsyncLockRouter(t *testing.T, submits *atomic.Int32) *gin.Engine {
 	return r
 }
 
-const asyncLockBody = `{"strategy_id":"momentum","universe":"600000.SH","start_date":"2024-01-02","end_date":"2024-02-02"`
+const asyncLockBody = `{"strategy_id":"momentum","universe":"600000.SH","start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000`
 
 func TestLockedParams_AsyncUnlockedIsRefusedBeforeSubmit(t *testing.T) {
 	var submits atomic.Int32

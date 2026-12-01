@@ -665,13 +665,21 @@ func (e *Engine) RunBacktest(ctx context.Context, req BacktestRequest) (*Backtes
 		return nil, err
 	}
 
+	// AD-3：initial_capital 必填 —— 不再回落到 config.InitialCapital。
+	// 「未填」与「显式 0」在值类型上同形，两者都拒；静默补 1e6 会让调用方拿到
+	// 一份本金不是自己意图、却看起来完全正常的回执。
 	initialCapital := req.InitialCapital
 	if initialCapital <= 0 {
-		initialCapital = e.config.InitialCapital
+		return nil, apperrors.New(apperrors.ErrCodeInvalidInput,
+			fmt.Sprintf("initial_capital 必填且必须为正有限值（未填与 0 都拒，不再默认 1e6），得到 %v", initialCapital)).
+			WithOperation("RunBacktest")
 	}
-	riskFreeRate := req.RiskFreeRate
-	if riskFreeRate <= 0 {
-		riskFreeRate = e.config.RiskFreeRate
+	// AD-4：risk_free_rate 是三态。nil ⇒ 进程配置（未配置时 NewEngine 已填
+	// DefaultRiskFreeRate）；非 nil ⇒ 原样采用，显式 0 就是 0%（0% 是合法配置，
+	// 不能被 `> 0` 或 `== 0` 吞掉）。
+	riskFreeRate := e.config.RiskFreeRate
+	if req.RiskFreeRate != nil {
+		riskFreeRate = *req.RiskFreeRate
 	}
 
 	stockPool, err := e.resolveStockPool(ctx, req, startDate)
@@ -936,11 +944,12 @@ func (e *Engine) newBacktestState(backtestID string, req BacktestRequest, stockP
 
 // formatDrawdownDate 把「最深回撤日」格式化成 API 的 YYYY-MM-DD。
 //
-// 零值表示**全期无回撤**（metrics.CalculateMaxDrawdown 的口径）⇒ 输出空串，
+// nil（或零值）表示**全期无回撤**（metrics.CalculateMaxDrawdown 的口径）⇒ 输出空串，
 // 而不是 0001-01-01：后者会被读成「0001 年发生过回撤」，且与
-// `zero_start_date` 的无效判定语义撞车。
-func formatDrawdownDate(d time.Time) string {
-	if d.IsZero() {
+// `zero_start_date` 的无效判定语义撞车。contracts v0.17.0（AD-8）之后
+// `BacktestResult.MaxDrawdownDate` 本身就是 `*time.Time`，nil 即「无回撤」。
+func formatDrawdownDate(d *time.Time) string {
+	if d == nil || d.IsZero() {
 		return ""
 	}
 	return d.Format("2006-01-02")
@@ -1373,8 +1382,11 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 			regime = &cdom.MarketRegime{
 				Trend:      "sideways",
 				Volatility: "medium",
-				Sentiment:  0.0,
-				Timestamp:  date,
+				// AD-9：Sentiment 三态。检测失败当天**没有算过**情绪分 ⇒ nil
+				//（未计算），不能写 0 —— 0 的确切含义是「中性」，会把「没算」
+				// 伪装成一个结论。
+				Sentiment: nil,
+				Timestamp: date,
 			}
 			// 整天检测失败时**没有产生估计**：不记一条空的 unavailable（那会把
 			// 「检测挂了」和「估计不可用」混成同一件事，还会让估计面重复记账）。
@@ -1815,7 +1827,8 @@ func (e *Engine) assessRegime(ctx context.Context, marketData map[string][]domai
 			Regime: &cdom.MarketRegime{
 				Trend:      "sideways",
 				Volatility: "medium",
-				Sentiment:  0.0,
+				// AD-9：行情不足以判定 ⇒ 情绪分未计算（nil），不是中性 0。
+				Sentiment: nil,
 				// 同上：不用墙钟。取不到就留零值 —— 假日期比没日期更危险。
 				Timestamp: strategy.LatestBarDate(marketData),
 			},

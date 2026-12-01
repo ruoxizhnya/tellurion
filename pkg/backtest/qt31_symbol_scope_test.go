@@ -488,7 +488,7 @@ func runQT31(t *testing.T, name string, artifact *WASMArtifact, pool []string, d
 		EndDate:        provenanceTestStart.AddDate(0, 0, days-1).Format("2006-01-02"),
 		FillTiming:     FillTimingSameClose.String(),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	elapsed := time.Since(started)
 	require.NoError(t, err, "strategy=%s 应跑完", name)

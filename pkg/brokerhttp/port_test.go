@@ -137,7 +137,7 @@ func (f *fakeBroker) handlePlace(w http.ResponseWriter, r *http.Request) {
 			state.Status = broker.OrderFilled
 			state.FilledQuantity = req.Quantity
 			state.RemainingQuantity = 0
-			state.AvgFillPrice = px
+			state.AvgFillPrice = ptrF64(px)
 			ack.Status = broker.OrderFilled
 		}
 	}
@@ -340,7 +340,7 @@ func TestBrokerHTTPPortSubmitMarketOrderMapsFilled(t *testing.T) {
 	assert.Equal(t, broker.SideBuy, reqs[0].Side)
 	assert.Equal(t, broker.OrderMarket, reqs[0].OrderType)
 	assert.Equal(t, 300, reqs[0].Quantity)
-	assert.Zero(t, reqs[0].LimitPrice)
+	assert.Nil(t, reqs[0].LimitPrice, "市价单的 limit_price 必须是 nil（不是 0）")
 
 	// 成交明细来自一次查单（回执本身不带成交量/价）。
 	assert.Equal(t, 1, fake.getCount())
@@ -366,7 +366,8 @@ func TestBrokerHTTPPortLimitOrderStaysPending(t *testing.T) {
 	require.Len(t, reqs, 1)
 	assert.Equal(t, broker.SideSell, reqs[0].Side)
 	assert.Equal(t, broker.OrderLimit, reqs[0].OrderType)
-	assert.Equal(t, 9.9, reqs[0].LimitPrice)
+	require.NotNil(t, reqs[0].LimitPrice, "限价单必须带 limit_price")
+	assert.Equal(t, 9.9, *reqs[0].LimitPrice)
 	assert.Equal(t, 0, fake.getCount(), "受理回执不应触发成交明细查单")
 }
 
@@ -603,3 +604,6 @@ func TestTraderAgainstRealBrokerProcess(t *testing.T) {
 	assert.Equal(t, "filled", res.Status, "真进程腿要求 Mock 已配参考价并成交")
 	assert.InDelta(t, 100, res.FilledQty, 1e-9)
 }
+
+// contracts v0.17.0 tri-state helpers (test-only).
+func ptrF64(v float64) *float64 { return &v }

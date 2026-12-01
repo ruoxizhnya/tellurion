@@ -39,13 +39,20 @@ func TestLockedOOS(t *testing.T) {
 
 	t.Run("未填 min_train_days 不算改参（默认值口径统一）", func(t *testing.T) {
 		raw := params
-		raw.MinTrainDays = 0
+		// 三态：nil = 未提供，按 train/2 解析；显式 0 是非法参数（见下一条）。
+		raw.MinTrainDays = nil
 		require.NoError(t, lock.Verify(days, raw, gap))
+	})
+
+	t.Run("显式 0 的 min_train_days 是非法参数而不是「未填」", func(t *testing.T) {
+		raw := params
+		raw.MinTrainDays = ptrInt(0)
+		require.ErrorContains(t, lock.Verify(days, raw, gap), "min_train_days")
 	})
 
 	t.Run("改 test_days 拒绝并点名", func(t *testing.T) {
 		changed := params
-		changed.TestDays = 20 * 2
+		changed.TestDays = ptrInt(20 * 2)
 		err := lock.Verify(days, changed, gap)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "test_days")
@@ -54,19 +61,19 @@ func TestLockedOOS(t *testing.T) {
 
 	t.Run("改 train_days 拒绝", func(t *testing.T) {
 		changed := params
-		changed.TrainDays = params.TrainDays + 10
+		changed.TrainDays = ptrInt(*params.TrainDays + 10)
 		require.ErrorContains(t, lock.Verify(days, changed, gap), "train_days")
 	})
 
 	t.Run("改 step_days 拒绝", func(t *testing.T) {
 		changed := params
-		changed.StepDays = params.StepDays / 2
+		changed.StepDays = ptrInt(*params.StepDays / 2)
 		require.ErrorContains(t, lock.Verify(days, changed, gap), "step_days")
 	})
 
 	t.Run("改 min_train_days 拒绝", func(t *testing.T) {
 		changed := params
-		changed.MinTrainDays = params.MinTrainDays + 5
+		changed.MinTrainDays = ptrInt(*params.MinTrainDays + 5)
 		require.ErrorContains(t, lock.Verify(days, changed, gap), "min_train_days")
 	})
 
@@ -149,6 +156,7 @@ func TestLockedOOS_RunWalkForwardEntry(t *testing.T) {
 		StockPool:         []string{"600000.SH"},
 		StartDate:         "2020-01-01",
 		EndDate:           "2022-12-31",
+		InitialCapital:    1_000_000,
 		WalkForwardParams: params,
 		PurgeEmbargo:      &gap,
 		TestWindowLock:    lock,
@@ -164,7 +172,7 @@ func TestLockedOOS_RunWalkForwardEntry(t *testing.T) {
 	t.Run("锁定后改 test_days 拒绝", func(t *testing.T) {
 		bad := baseReq
 		badParams := params
-		badParams.TestDays = params.TestDays * 2
+		badParams.TestDays = ptrInt(*params.TestDays * 2)
 		bad.WalkForwardParams = badParams
 
 		_, err := newEngine().RunWalkForward(context.Background(), bad)

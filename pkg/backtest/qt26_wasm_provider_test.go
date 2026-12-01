@@ -340,7 +340,7 @@ func runQT26(t *testing.T, strategyName string, withWasm bool, logSink *bytes.Bu
 		// same_close：分层日当天成交，便于按日期断言。
 		FillTiming:     FillTimingSameClose.String(),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	require.NoError(t, err)
 	return resp
@@ -419,7 +419,7 @@ func TestWASMProvider_SymbolScopeRunsThroughShards(t *testing.T) {
 		EndDate:        provenanceTestStart.AddDate(0, 0, qt26Days-1).Format("2006-01-02"),
 		FillTiming:     FillTimingSameClose.String(),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	require.NoError(t, err, "QT-25 起 symbol scope 已接线，不应再 fail-closed")
 	require.Equal(t, StatusCompleted, resp.Status)

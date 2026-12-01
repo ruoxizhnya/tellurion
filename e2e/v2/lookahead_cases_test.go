@@ -567,12 +567,13 @@ func testLookaheadEmbargo(t *testing.T) {
 	})
 
 	report, err := wf.RunWalkForward(context.Background(), walkforward.WalkForwardRequest{
-		Strategy:  "la-embargo",
-		StockPool: []string{"600000.SH"},
-		StartDate: days[0].Format("2006-01-02"),
-		EndDate:   days[len(days)-1].Format("2006-01-02"),
+		Strategy:       "la-embargo",
+		StockPool:      []string{"600000.SH"},
+		StartDate:      days[0].Format("2006-01-02"),
+		EndDate:        days[len(days)-1].Format("2006-01-02"),
+		InitialCapital: 1_000_000,
 		WalkForwardParams: cdom.WalkForwardParams{
-			TrainDays: train, TestDays: testDays, StepDays: testDays,
+			TrainDays: ptrInt(train), TestDays: ptrInt(testDays), StepDays: ptrInt(testDays),
 		},
 		PurgeEmbargo: &walkforward.PurgeEmbargoSpec{EmbargoDays: embargo},
 	})
@@ -629,3 +630,8 @@ func containsAny(s string, subs ...string) bool {
 	}
 	return false
 }
+
+// contracts v0.17.0 tri-state helpers (test-only).
+func ptrF64(v float64) *float64 { return &v }
+
+func ptrInt(v int) *int { return &v }

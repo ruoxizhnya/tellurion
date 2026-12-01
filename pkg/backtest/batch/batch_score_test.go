@@ -196,7 +196,8 @@ func TestToBacktestResult_EmptyDates(t *testing.T) {
 	require.NotNil(t, result)
 	assert.True(t, result.StartDate.IsZero())
 	assert.True(t, result.EndDate.IsZero())
-	assert.True(t, result.MaxDrawdownDate.IsZero())
+	// AD-8：无回撤 ⇔ nil（不是零时刻 —— 那会被读成 0001 年回撤过）。
+	assert.Nil(t, result.MaxDrawdownDate)
 }
 
 func TestExportBatchReportCSV(t *testing.T) {

@@ -132,7 +132,7 @@ func TestRunUniverse_StableAcrossFiveDaysWithSuspension(t *testing.T) {
 		StartDate:      start.Format("2006-01-02"),
 		EndDate:        start.AddDate(0, 0, days-1).Format("2006-01-02"),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	require.NoError(t, err)
 
@@ -205,7 +205,7 @@ func TestRunProvenance_SameRunUniverseSameHashRegardlessOfInputOrder(t *testing.
 			StartDate:      provenanceTestStart.Format("2006-01-02"),
 			EndDate:        provenanceTestStart.AddDate(0, 0, days-1).Format("2006-01-02"),
 			InitialCapital: 1_000_000,
-			RiskFreeRate:   0.03,
+			RiskFreeRate:   ptrF64(0.03),
 			RunID:          runID,
 		})
 		require.NoError(t, err)

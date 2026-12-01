@@ -625,8 +625,11 @@ func TestBoundary_RegimeDetector_DetectRegime_SentimentClamped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DetectRegime error: %v", err)
 	}
-	if regime.Sentiment < -1.0 || regime.Sentiment > 1.0 {
-		t.Errorf("sentiment = %v, should be in [-1, 1]", regime.Sentiment)
+	if regime.Sentiment == nil {
+		t.Fatal("sentiment 应已计算（非 nil）")
+	}
+	if *regime.Sentiment < -1.0 || *regime.Sentiment > 1.0 {
+		t.Errorf("sentiment = %v, should be in [-1, 1]", *regime.Sentiment)
 	}
 }
 

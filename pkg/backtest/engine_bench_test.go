@@ -269,7 +269,7 @@ func BenchmarkBacktest(b *testing.B) {
 			StartDate:      fixture.Metadata.StartDate,
 			EndDate:        fixture.Metadata.EndDate,
 			InitialCapital: 1000000.0,
-			RiskFreeRate:   0.03,
+			RiskFreeRate:   ptrF64(0.03),
 		})
 		if err != nil {
 			b.Fatalf("backtest failed: %v", err)
@@ -334,7 +334,7 @@ func TestBenchmarkSmoke(t *testing.T) {
 		StartDate:      fixture.Metadata.StartDate,
 		EndDate:        fixture.Metadata.EndDate,
 		InitialCapital: 1000000.0,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "completed", resp.Status)

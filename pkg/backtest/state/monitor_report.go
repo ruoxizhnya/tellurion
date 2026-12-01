@@ -26,8 +26,10 @@ type RegimeObservation struct {
 	Date       time.Time
 	Trend      string
 	Volatility string
-	Sentiment  float64
-	Fallback   bool
+	// Sentiment 是当日情绪分，沿用 contracts 的三态（AD-9）：nil = 未计算
+	//（检测失败 / 行情不足），0 = 中性。不要在这里把 nil 折成 0。
+	Sentiment *float64
+	Fallback  bool
 	// MeanReversion 是当日 OU 均值回归估计的可用性快照（V-06.P3/P5）。
 	//
 	// 为什么逐日留：估计不可用是「没估出来」，不是「参数为 0」。只留 Trend 的话，

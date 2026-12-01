@@ -39,24 +39,19 @@ type LockedFold struct {
 // OOSLock 是锁定后的测试窗计划。
 //
 // 值语义：调用方拿到的是快照，改不动引擎，也改不动已经发出去的锁定。
+// Params 存的是**解析后**的生效值（WindowParams）：默认值已折进来，因此
+// 「锁定用 nil（默认）」与「锁定用显式 250」指纹相同 —— 它们确实是同一份口径。
 type OOSLock struct {
-	Params domain.WalkForwardParams `json:"walk_forward_params"`
-	Gap    PurgeEmbargoSpec         `json:"purge_embargo"`
-	Folds  []LockedFold             `json:"folds"`
+	Params WindowParams     `json:"walk_forward_params"`
+	Gap    PurgeEmbargoSpec `json:"purge_embargo"`
+	Folds  []LockedFold     `json:"folds"`
 	// Digest 是上面三样内容的指纹，用于发现「锁被就地改写」。
 	Digest string `json:"digest"`
 }
 
-// normalizeWindowParams 统一默认值口径（与 RunWalkForward 一致）：
-// MinTrainDays <= 0 ⇒ TrainDays/2。锁定与校验走同一函数，避免「同一份参数
-// 因为一次填了默认值、一次没填而误判改参」。
-func normalizeWindowParams(p domain.WalkForwardParams) domain.WalkForwardParams {
-	if p.MinTrainDays <= 0 {
-		p.MinTrainDays = p.TrainDays / 2
-	}
-	return p
-}
-
+// normalizeWindowParams 已删除：默认值折进 ResolveWindowParams，且显式 0 是
+// 非法参数（400），不再有「<= 0 ⇒ 填默认」这一层（contracts v0.17.0 AD-5）。
+//
 // LockTestWindows 用给定交易日历与参数生成并锁定测试窗计划。
 //
 // 失败语义：切窗本身失败（例如 purge 吃掉训练窗）上抛；切不出任何折时拒绝
@@ -70,19 +65,22 @@ func LockTestWindows(days []time.Time, params domain.WalkForwardParams, gap Purg
 		}
 	}
 	wf := &WalkForwardEngine{}
-	params = normalizeWindowParams(params)
+	resolved, err := ResolveWindowParams(params)
+	if err != nil {
+		return nil, fmt.Errorf("walk-forward: %w", err)
+	}
 
-	windows, err := wf.buildWindowsWithGap(days, params, gap)
+	windows, err := wf.buildWindowsWithGap(days, resolved, gap)
 	if err != nil {
 		return nil, err
 	}
 	if len(windows) == 0 {
 		return nil, fmt.Errorf("walk-forward: 没有可锁定的折（train=%d test=%d gap=%d days=%d）—— 空计划不是锁定对象",
-			params.TrainDays, params.TestDays, gap.Gap(), len(days))
+			resolved.TrainDays, resolved.TestDays, gap.Gap(), len(days))
 	}
 
 	lock := &OOSLock{
-		Params: params,
+		Params: resolved,
 		Gap:    gap,
 		Folds:  make([]LockedFold, 0, len(windows)),
 	}
@@ -113,7 +111,11 @@ func (l *OOSLock) Verify(days []time.Time, params domain.WalkForwardParams, gap 
 	}
 
 	var diffs []string
-	got := normalizeWindowParams(params)
+	got, err := ResolveWindowParams(params)
+	if err != nil {
+		// 参数字面非法（显式 0 / 负数）时谈不上「与锁定一致」：直接拒绝并点名。
+		return fmt.Errorf("walk-forward: 本次参数非法，无法与锁定口径比对：%w", err)
+	}
 	if got.TrainDays != l.Params.TrainDays {
 		diffs = append(diffs, fmt.Sprintf("train_days %d → %d", l.Params.TrainDays, got.TrainDays))
 	}
@@ -134,9 +136,9 @@ func (l *OOSLock) Verify(days []time.Time, params domain.WalkForwardParams, gap 
 	}
 
 	wf := &WalkForwardEngine{}
-	windows, err := wf.buildWindowsWithGap(days, got, gap)
-	if err != nil {
-		diffs = append(diffs, "重算切窗失败："+err.Error())
+	windows, buildErr := wf.buildWindowsWithGap(days, got, gap)
+	if buildErr != nil {
+		diffs = append(diffs, "重算切窗失败："+buildErr.Error())
 	} else {
 		diffs = append(diffs, diffFolds(l.Folds, windows)...)
 	}

@@ -194,7 +194,7 @@ func TestEngineSignalSequence_TwentyRunsIdentical(t *testing.T) {
 			StartDate:      provenanceTestStart.Format("2006-01-02"),
 			EndDate:        provenanceTestStart.AddDate(0, 0, days-1).Format("2006-01-02"),
 			InitialCapital: 1_000_000,
-			RiskFreeRate:   0.03,
+			RiskFreeRate:   ptrF64(0.03),
 		})
 		require.NoError(t, err)
 
@@ -244,7 +244,7 @@ func TestValueMomentum_TwentyRunsBitwiseIdentical(t *testing.T) {
 			StartDate:      provenanceTestStart.Format("2006-01-02"),
 			EndDate:        provenanceTestStart.AddDate(0, 0, days-1).Format("2006-01-02"),
 			InitialCapital: 1_000_000,
-			RiskFreeRate:   0.03,
+			RiskFreeRate:   ptrF64(0.03),
 		})
 		require.NoError(t, err)
 		if baseline == nil {

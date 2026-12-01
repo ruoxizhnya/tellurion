@@ -225,8 +225,10 @@ value,000001.SZ,2023-01-01,2023-06-30,,,`
 	if t2.Capital != 1000000.0 {
 		t.Errorf("expected default capital 1000000, got %f", t2.Capital)
 	}
-	if t2.RiskFreeRate != 0.03 {
-		t.Errorf("expected default risk free 0.03, got %f", t2.RiskFreeRate)
+	if t2.RiskFreeRate == nil {
+		t.Error("expected default risk free 0.03, got nil")
+	} else if *t2.RiskFreeRate != 0.03 {
+		t.Errorf("expected default risk free 0.03, got %f", *t2.RiskFreeRate)
 	}
 }
 
@@ -250,8 +252,8 @@ momentum,000001.SZ,2023-01-01,2023-12-31,500000,0.02,alpha`
 	if tasks[0].Capital != 500000 {
 		t.Errorf("expected capital 500000, got %f", tasks[0].Capital)
 	}
-	if tasks[0].RiskFreeRate != 0.02 {
-		t.Errorf("expected risk free 0.02, got %f", tasks[0].RiskFreeRate)
+	if tasks[0].RiskFreeRate == nil || *tasks[0].RiskFreeRate != 0.02 {
+		t.Errorf("expected risk free 0.02, got %v", tasks[0].RiskFreeRate)
 	}
 }
 
@@ -582,3 +584,6 @@ func TestBatchEngineStoresReport(t *testing.T) {
 		t.Errorf("expected batch_test, got %s", got.BatchID)
 	}
 }
+
+// contracts v0.17.0 tri-state helpers (test-only).
+func ptrF64(v float64) *float64 { return &v }

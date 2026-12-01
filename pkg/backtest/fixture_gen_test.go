@@ -396,3 +396,10 @@ func fmtSymCount(n int) string {
 
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
 func round4(v float64) float64 { return math.Round(v*10000) / 10000 }
+
+// contracts v0.17.0 tri-state helpers (test-only).
+func ptrF64(v float64) *float64 { return &v }
+
+func ptrInt(v int) *int { return &v }
+
+func ptrTime(v time.Time) *time.Time { return &v }

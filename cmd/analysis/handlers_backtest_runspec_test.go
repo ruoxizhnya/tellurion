@@ -45,11 +45,11 @@ func postBacktestRunSpec(t *testing.T, body string) *httptest.ResponseRecorder {
 
 // V-40.P2：合法请求也必须带 locked_params（入口闸门），锁定值取
 // newReadPathEngine 的实际口径（见 backtest_locked_params_test.go）。
-const validRunSpecBody = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-06-30",` + lockReadPath + `}`
+const validRunSpecBody = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-06-30","initial_capital":1000000,` + lockReadPath + `}`
 
 // 核心腿：engine_params 未知名 → 400，且错误点名该键。
 func TestBacktestPost_RejectsUnknownEngineParams(t *testing.T) {
-	w := postBacktestRunSpec(t, `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-06-30","engine_params":{"not_a_param":1}}`)
+	w := postBacktestRunSpec(t, `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-06-30","initial_capital":1000000,"engine_params":{"not_a_param":1}}`)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "未知名 engine_params 必须 400, body=%s", w.Body.String())
 	assert.Contains(t, w.Body.String(), "not_a_param", "错误必须点名未知键")

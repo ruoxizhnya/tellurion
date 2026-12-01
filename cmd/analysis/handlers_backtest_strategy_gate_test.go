@@ -69,7 +69,7 @@ func postBacktestWithGate(t *testing.T, gate *wiring.StrategyAssetGate, body str
 	return w
 }
 
-const gatedBacktestBody = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-03-31","strategy_ref":"st_ai"}`
+const gatedBacktestBody = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-01","end_date":"2024-03-31","initial_capital":1000000,"strategy_ref":"st_ai"}`
 
 func TestBacktestRoute_RejectsNonPromotedStrategyRef(t *testing.T) {
 	srv := newGateAssetServer(t, "validated", true)
@@ -117,7 +117,7 @@ func TestBacktestRoute_StrategyRefWithoutGateIsUnavailable(t *testing.T) {
 func TestBacktestRoute_EmptyStrategyRefBypassesGate(t *testing.T) {
 	// V-40.P2：入口另要求 locked_params（零值引擎口径 0/0）。这条腿要证明的是
 	// 「资产闸门没被触发」——请求必须越过参数锁定闸门、走到引擎的日期解析分支。
-	const body = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31",` + lockZeroEngine + `}`
+	const body = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31","initial_capital":1000000,` + lockZeroEngine + `}`
 	w := postBacktestWithGate(t, nil, body)
 	// 日期非法 ⇒ 引擎类别映射成 400；关键是**不是** 503/409，证明闸门没被触发。
 	if w.Code != http.StatusBadRequest {

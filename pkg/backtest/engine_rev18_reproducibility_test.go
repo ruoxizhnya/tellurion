@@ -182,7 +182,7 @@ func TestEngine_REV18_SameRangeRerunBitIdenticalAcrossQfqResync(t *testing.T) {
 		StartDate:      start.Format("2006-01-02"),
 		EndDate:        days[nDays-1].Format("2006-01-02"),
 		InitialCapital: 1000000.0,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	}
 
 	// ① 首跑：原始刻度。跑完 anchor 冻结在 store 里。

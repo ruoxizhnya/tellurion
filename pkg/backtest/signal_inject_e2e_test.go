@@ -81,7 +81,7 @@ func TestSignalInject_SignalDrivesOrders(t *testing.T) {
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-01-31",
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	if err != nil {
 		t.Fatalf("回测失败：%v", err)
@@ -150,7 +150,7 @@ func TestSignalInject_FutureSignalNotTraded(t *testing.T) {
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-01-31",
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	if err != nil {
 		t.Fatalf("回测失败：%v", err)

@@ -466,7 +466,7 @@ func TestEngine_IntradayAwareStrategy_Backtest(t *testing.T) {
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-01-04",
 		InitialCapital: 1000000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 		// 钉 same_close：本用例断言「首笔成交在 01-02、价 = 当日收盘含滑点」，
 		// 测的是日内特征能否被策略读到。QT-02 后默认已是 next_open（01-02 的决策
 		// 要到 01-03 开盘才成交），留空就会把被断言的那件事改掉。
@@ -530,7 +530,7 @@ func TestEngine_IntradayAwareStrategy_FailsLoudWithoutProvider(t *testing.T) {
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-01-04",
 		InitialCapital: 1000000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	require.Error(t, err, "策略故障必须终止 run（QT-10），不能再静默跳日")
 	require.NotNil(t, resp)
@@ -558,7 +558,7 @@ func TestEngine_DailyOnlyBacktest_UnchangedWithIntradayWiring(t *testing.T) {
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-01-04",
 		InitialCapital: 1000000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	}
 
 	// A：无任何 D6 装配（基线形态）。

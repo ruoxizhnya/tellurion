@@ -33,20 +33,29 @@ func purgeTestDays(n int) []time.Time {
 	return days
 }
 
+// purgeTestParams 是**线上形状**的参数（三态指针）。
 func purgeTestParams() domain.WalkForwardParams {
 	return domain.WalkForwardParams{
-		TrainDays:    60,
-		TestDays:     20,
-		StepDays:     20,
-		MinTrainDays: 30,
+		TrainDays:    ptrInt(60),
+		TestDays:     ptrInt(20),
+		StepDays:     ptrInt(20),
+		MinTrainDays: ptrInt(30),
 	}
+}
+
+// purgeTestWindowParams 是同一组参数的解析结果（切窗/隔离带用例直接用值类型）。
+func purgeTestWindowParams(t *testing.T) WindowParams {
+	t.Helper()
+	resolved, err := ResolveWindowParams(purgeTestParams())
+	require.NoError(t, err)
+	return resolved
 }
 
 // TestPurgeEmbargo 是 E-V27-1 的主用例：隔离带把训练尾部切掉、把测试后移。
 func TestPurgeEmbargo(t *testing.T) {
 	wf := &WalkForwardEngine{}
 	days := purgeTestDays(400)
-	params := purgeTestParams()
+	params := purgeTestWindowParams(t)
 
 	baseline := wf.buildWindows(days, params)
 	require.NotEmpty(t, baseline)
@@ -142,7 +151,7 @@ func TestPurgeEmbargo_LeakageVoidsRun(t *testing.T) {
 func TestPurgeEmbargo_Validation(t *testing.T) {
 	wf := &WalkForwardEngine{}
 	days := purgeTestDays(400)
-	params := purgeTestParams()
+	params := purgeTestWindowParams(t)
 
 	t.Run("负数拒绝", func(t *testing.T) {
 		require.Error(t, PurgeEmbargoSpec{PurgeDays: -1, EmbargoDays: 1}.Validate())
@@ -202,6 +211,7 @@ func TestPurgeEmbargo_RunWalkForwardRejectsIllegalSpec(t *testing.T) {
 		StockPool:         []string{"600000.SH"},
 		StartDate:         "2020-01-01",
 		EndDate:           "2022-12-31",
+		InitialCapital:    1_000_000,
 		WalkForwardParams: purgeTestParams(),
 		PurgeEmbargo:      &PurgeEmbargoSpec{},
 	}
@@ -212,3 +222,8 @@ func TestPurgeEmbargo_RunWalkForwardRejectsIllegalSpec(t *testing.T) {
 		strings.Contains(err.Error(), "隔离带配置非法"),
 		"配置了却两项为 0 必须在运行入口响亮失败，实际：%v", err)
 }
+
+// contracts v0.17.0 tri-state helpers (test-only).
+func ptrInt(v int) *int { return &v }
+
+func ptrF64(v float64) *float64 { return &v }

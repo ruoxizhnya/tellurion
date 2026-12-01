@@ -31,22 +31,22 @@ func TestBacktestPost_RejectsMixedEnvelopes(t *testing.T) {
 	}{
 		{
 			name:     "legacy strategy plus async strategy_id",
-			body:     `{"strategy":"momentum","strategy_id":"s-1","universe":"csi300","start_date":"2024-01-01","end_date":"2024-02-01"}`,
+			body:     `{"strategy":"momentum","strategy_id":"s-1","universe":"csi300","start_date":"2024-01-01","end_date":"2024-02-01","initial_capital":1000000}`,
 			wantSubs: []string{"ambiguous", "strategy", "strategy_id", "universe"},
 		},
 		{
 			name:     "legacy stock_pool plus async universe",
-			body:     `{"stock_pool":["600000.SH"],"universe":"csi300","start_date":"2024-01-01","end_date":"2024-02-01"}`,
+			body:     `{"stock_pool":["600000.SH"],"universe":"csi300","start_date":"2024-01-01","end_date":"2024-02-01","initial_capital":1000000}`,
 			wantSubs: []string{"ambiguous", "stock_pool", "universe"},
 		},
 		{
 			name:     "only strategy_id",
-			body:     `{"strategy_id":"s-1","start_date":"2024-01-01","end_date":"2024-02-01"}`,
+			body:     `{"strategy_id":"s-1","start_date":"2024-01-01","end_date":"2024-02-01","initial_capital":1000000}`,
 			wantSubs: []string{"universe", "missing"},
 		},
 		{
 			name:     "mode async without fields",
-			body:     `{"mode":"async","start_date":"2024-01-01","end_date":"2024-02-01"}`,
+			body:     `{"mode":"async","start_date":"2024-01-01","end_date":"2024-02-01","initial_capital":1000000}`,
 			wantSubs: []string{"strategy_id", "missing"},
 		},
 		{
@@ -56,7 +56,7 @@ func TestBacktestPost_RejectsMixedEnvelopes(t *testing.T) {
 		},
 		{
 			name:     "mode async with legacy fields",
-			body:     `{"mode":"async","strategy":"momentum","start_date":"2024-01-01","end_date":"2024-02-01"}`,
+			body:     `{"mode":"async","strategy":"momentum","start_date":"2024-01-01","end_date":"2024-02-01","initial_capital":1000000}`,
 			wantSubs: []string{"mode=async", "strategy"},
 		},
 		{
@@ -94,8 +94,8 @@ func TestBacktestPost_LegacyEnvelopeUnchanged(t *testing.T) {
 	// 用不可解析日期把请求停在引擎入口之前的 400 分支：不需要真库，
 	// 但已经足够证明「走的是同步信封」。（V-40.P2：入口另要求 locked_params，
 	// 两条请求带同一份锁定块，响应体仍必须逐字节一致。）
-	const legacy = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31",` + lockZeroEngine + `}`
-	const explicitSync = `{"mode":"sync","strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31",` + lockZeroEngine + `}`
+	const legacy = `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31","initial_capital":1000000,` + lockZeroEngine + `}`
+	const explicitSync = `{"mode":"sync","strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-13-99","end_date":"2024-01-31","initial_capital":1000000,` + lockZeroEngine + `}`
 
 	implicitResp := postBacktest(t, legacy)
 	explicitResp := postBacktest(t, explicitSync)
@@ -118,7 +118,7 @@ func TestBacktestPost_LegacyEnvelopeUnchanged(t *testing.T) {
 func TestBacktestPost_ExplicitAsyncReachesOrchestration(t *testing.T) {
 	t.Parallel()
 
-	w := postBacktest(t, `{"mode":"async","strategy_id":"s-1","universe":"csi300","start_date":"2024-01-01","end_date":"2024-02-01"}`)
+	w := postBacktest(t, `{"mode":"async","strategy_id":"s-1","universe":"csi300","start_date":"2024-01-01","end_date":"2024-02-01","initial_capital":1000000}`)
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
 	assert.NotContains(t, strings.ToLower(w.Body.String()), "strategy required")
 	assert.Empty(t, w.Header().Get("Deprecation"), "异步分支不应被标成 legacy 信封")

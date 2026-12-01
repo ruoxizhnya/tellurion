@@ -173,7 +173,7 @@ func TestRiskHandler_CalculatePosition_Success(t *testing.T) {
 		"regime": &cdom.MarketRegime{
 			Trend:      "sideways",
 			Volatility: "medium",
-			Sentiment:  0.0,
+			Sentiment:  ptrF64(0.0),
 		},
 		"current_price": 10.0,
 	}

@@ -190,7 +190,7 @@ func postBacktestKernel(t *testing.T, r *gin.Engine, body string) *httptest.Resp
 func TestBacktestPost_FakeKernelRunsAndPersists(t *testing.T) {
 	r, store, fake := newBacktestKernelRouter(t)
 
-	w := postBacktestKernel(t, r, `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","kernel":"fake",`+lockReadPath+`}`)
+	w := postBacktestKernel(t, r, `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,"kernel":"fake",`+lockReadPath+`}`)
 
 	require.Equal(t, http.StatusOK, w.Code, "fake 内核的同步请求必须 200, body=%s", w.Body.String())
 	assert.Contains(t, w.Body.String(), "from-fake", "响应必须是 fake 的产物")
@@ -211,7 +211,7 @@ func TestBacktestPost_FakeKernelRunsAndPersists(t *testing.T) {
 func TestBacktestPost_UnknownKernelFailClosed(t *testing.T) {
 	r, store, fake := newBacktestKernelRouter(t)
 
-	w := postBacktestKernel(t, r, `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","kernel":"nautilus"}`)
+	w := postBacktestKernel(t, r, `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,"kernel":"nautilus"}`)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "未注册内核必须 400, body=%s", w.Body.String())
 	assert.Contains(t, w.Body.String(), "nautilus", "错误必须点名被拒的内核名")
@@ -228,7 +228,7 @@ func TestBacktestPost_UnknownKernelFailClosed(t *testing.T) {
 func TestBacktestPost_NoKernelStillReachesGoEngine(t *testing.T) {
 	r, store, _ := newBacktestKernelRouter(t)
 
-	w := postBacktestKernel(t, r, `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02",`+lockReadPath+`}`)
+	w := postBacktestKernel(t, r, `{"strategy":"momentum","stock_pool":["600000.SH"],"start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,`+lockReadPath+`}`)
 
 	// 409 = 引擎的「日历未同步」分类错误 —— 请求确实穿过了路由闸门
 	// 进入了 go 引擎（而不是被路由层以 400 拦死）。
@@ -245,12 +245,12 @@ func TestBacktestPost_AsyncRejectsUnknownEngineParams(t *testing.T) {
 	for _, tc := range []struct{ name, body, wantKey string }{
 		{
 			"go kernel unknown param",
-			`{"strategy_id":"momentum","universe":"hs300","start_date":"2024-01-02","end_date":"2024-02-02","kernel":"go","engine_params":{"not_a_param":1}}`,
+			`{"strategy_id":"momentum","universe":"hs300","start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,"kernel":"go","engine_params":{"not_a_param":1}}`,
 			"not_a_param",
 		},
 		{
 			"fake kernel accepts no params",
-			`{"strategy_id":"momentum","universe":"hs300","start_date":"2024-01-02","end_date":"2024-02-02","kernel":"fake","engine_params":{"anything":1}}`,
+			`{"strategy_id":"momentum","universe":"hs300","start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,"kernel":"fake","engine_params":{"anything":1}}`,
 			"anything",
 		},
 	} {
@@ -268,7 +268,7 @@ func TestBacktestPost_AsyncRejectsUnknownEngineParams(t *testing.T) {
 func TestBacktestPost_AsyncWithoutOrchestrationIs503(t *testing.T) {
 	r, store, _ := newBacktestKernelRouter(t)
 
-	w := postBacktestKernel(t, r, `{"strategy_id":"momentum","universe":"600000.SH","start_date":"2024-01-02","end_date":"2024-02-02"}`)
+	w := postBacktestKernel(t, r, `{"strategy_id":"momentum","universe":"600000.SH","start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000}`)
 
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, "异步创建缺任务面必须 503, body=%s", w.Body.String())
 	assert.Contains(t, w.Body.String(), "ORCHESTRATION_URL", "503 必须点名缺的配置")

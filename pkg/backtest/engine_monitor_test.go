@@ -39,7 +39,7 @@ func runP2AMonitorScenario(t *testing.T, runID string, setup func(*Engine)) (*En
 		StartDate:      provenanceTestStart.Format("2006-01-02"),
 		EndDate:        provenanceTestStart.AddDate(0, 0, sc.days-1).Format("2006-01-02"),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 		RunID:          runID,
 	})
 	require.NoError(t, err, "基线 run 不应失败")

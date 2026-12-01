@@ -108,7 +108,7 @@ func main() {
 		StartDate:      *start,
 		EndDate:        *end,
 		InitialCapital: *capital,
-		RiskFreeRate:   *rf,
+		RiskFreeRate:   rf,
 		Kernel:         nautilus.KernelName,
 		Signals:        signals,
 		// QT-02：双跑**显式声明**口径，不继承默认值。默认值是会变的

@@ -833,13 +833,17 @@ func (t *Tracker) ProcessDividend(symbol string, dividend domain.Dividend) error
 	dividendCredit := pos.Quantity * dividend.DivAmt
 	t.cash += dividendCredit
 
-	t.logger.Info().
+	// AD-6：PayDate 是 `*time.Time`（nil = 方案未实施，还没定派息日）。
+	// nil 时不写这个字段，而不是用零时刻冒充 0001-01-01。
+	event := t.logger.Info().
 		Str("symbol", symbol).
 		Float64("quantity", pos.Quantity).
 		Float64("div_amt", dividend.DivAmt).
-		Float64("credit", dividendCredit).
-		Time("pay_date", dividend.PayDate).
-		Msg("Dividend credited to cash")
+		Float64("credit", dividendCredit)
+	if dividend.PayDate != nil {
+		event = event.Time("pay_date", *dividend.PayDate)
+	}
+	event.Msg("Dividend credited to cash")
 
 	return nil
 }

@@ -24,7 +24,8 @@ func TestAnchorResolver_FullSpecAndRunIDAlignment(t *testing.T) {
 	r := &AnchorResolver{}
 	spec := json.RawMessage(`{
 		"strategy":"momentum","stock_pool":["600000.SH"],
-		"start_date":"2024-01-02","end_date":"2024-12-31","kernel":"go"
+		"start_date":"2024-01-02","end_date":"2024-12-31","kernel":"go",
+		"initial_capital":100000
 	}`)
 	req, err := r.Resolve(context.Background(), "run-42", spec)
 	if err != nil {
@@ -43,11 +44,12 @@ func TestAnchorResolver_ResolvesRunIDAnchorAndOverlaysParams(t *testing.T) {
 	r := &AnchorResolver{LoadBase: func(_ context.Context, runID string) (*BaseRun, error) {
 		gotID = runID
 		return &BaseRun{
-			Strategy:  "expression_template",
-			StockPool: []string{"600000.SH"},
-			StartDate: "2024-01-02",
-			EndDate:   "2024-06-28",
-			Kernel:    "go",
+			Strategy:       "expression_template",
+			StockPool:      []string{"600000.SH"},
+			StartDate:      "2024-01-02",
+			EndDate:        "2024-06-28",
+			InitialCapital: 1_000_000,
+			Kernel:         "go",
 		}, nil
 	}}
 	req, err := r.Resolve(context.Background(), "child-1", json.RawMessage(`{
@@ -67,6 +69,39 @@ func TestAnchorResolver_ResolvesRunIDAnchorAndOverlaysParams(t *testing.T) {
 	}
 	if req.RunID != "child-1" {
 		t.Fatalf("run id = %q, want child-1", req.RunID)
+	}
+}
+
+// TestAnchorResolver_ExplicitZeroRiskFreeRateIsNotAbsent 钉住 contracts v0.17.0
+// AD-4 在编排面的落点：显式 0%（合法配置）必须覆盖 base run 的 3%，不能被
+// 「有值才覆盖」（`> 0`）这类判空当成「未提供」而静默沿用 base。
+func TestAnchorResolver_ExplicitZeroRiskFreeRateIsNotAbsent(t *testing.T) {
+	r := &AnchorResolver{LoadBase: func(_ context.Context, _ string) (*BaseRun, error) {
+		return &BaseRun{
+			Strategy: "m", StartDate: "2024-01-02", EndDate: "2024-06-28",
+			InitialCapital: 1_000_000,
+		}, nil
+	}}
+
+	explicitZero := json.RawMessage(`{"run_id":"base","risk_free_rate":0}`)
+	req, err := r.Resolve(context.Background(), "child-1", explicitZero)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if req.RiskFreeRate == nil {
+		t.Fatal("显式 0 被吞成了「未提供」（nil）")
+	}
+	if *req.RiskFreeRate != 0 {
+		t.Fatalf("risk_free_rate = %v, want 0", *req.RiskFreeRate)
+	}
+
+	// 省略时保持 nil：默认口径归引擎，编排层不替它填数。
+	omitted, err := r.Resolve(context.Background(), "child-2", json.RawMessage(`{"run_id":"base"}`))
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if omitted.RiskFreeRate != nil {
+		t.Fatalf("省略 risk_free_rate 应保持 nil，得到 %v", *omitted.RiskFreeRate)
 	}
 }
 
@@ -496,7 +531,11 @@ func newLoopForTest(t *testing.T, fake *fakeOrchestration, runner contracts.Engi
 	t.Cleanup(srv.Close)
 	resolver := &AnchorResolver{
 		LoadBase: func(_ context.Context, runID string) (*BaseRun, error) {
-			return &BaseRun{Strategy: "m", StartDate: "2024-01-02", EndDate: "2024-12-31"}, nil
+			// initial_capital 必填（AD-3）：base run 必须带本金，否则解析就该拒。
+			return &BaseRun{
+				Strategy: "m", StartDate: "2024-01-02", EndDate: "2024-12-31",
+				InitialCapital: 1_000_000,
+			}, nil
 		},
 	}
 	return NewLoop(NewClient(srv.URL, srv.Client()), resolver, newExecutor(runner, sink), "w1", nil,

@@ -355,18 +355,21 @@ func benchmarkSectors(constituents []string, stocks map[string]domain.Stock, bar
 		seen[code] = true
 
 		stock, ok := stocks[code]
-		if !ok || stock.Industry == "" || stock.MarketCap <= 0 {
+		// AD-7：MarketCap 是 `*float64`（nil = 拿不到市值）。缺市值就不参与市值
+		// 加权 —— 不能把它当 0，否则「未采集」会被算成一个真实权重。
+		if !ok || stock.Industry == "" || stock.MarketCap == nil || *stock.MarketCap <= 0 {
 			continue
 		}
-		sectorCaps[stock.Industry] += stock.MarketCap
-		totalCap += stock.MarketCap
+		marketCap := *stock.MarketCap
+		sectorCaps[stock.Industry] += marketCap
+		totalCap += marketCap
 
 		ret, ok := windowReturn(bars[code], start, end)
 		if !ok {
 			continue
 		}
-		sectorReturns[stock.Industry] += stock.MarketCap * ret
-		sectorReturnCaps[stock.Industry] += stock.MarketCap
+		sectorReturns[stock.Industry] += marketCap * ret
+		sectorReturnCaps[stock.Industry] += marketCap
 	}
 
 	for sector, capSum := range sectorReturnCaps {
@@ -379,15 +382,16 @@ func benchmarkSectors(constituents []string, stocks map[string]domain.Stock, bar
 	var retCap float64
 	for _, code := range constituents {
 		stock, ok := stocks[code]
-		if !ok || stock.MarketCap <= 0 {
+		if !ok || stock.MarketCap == nil || *stock.MarketCap <= 0 {
 			continue
 		}
 		ret, ok := windowReturn(bars[code], start, end)
 		if !ok {
 			continue
 		}
-		benchmarkReturn += stock.MarketCap * ret
-		retCap += stock.MarketCap
+		marketCap := *stock.MarketCap
+		benchmarkReturn += marketCap * ret
+		retCap += marketCap
 	}
 	if retCap > 0 {
 		benchmarkReturn /= retCap

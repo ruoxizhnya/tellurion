@@ -364,11 +364,15 @@ func (rm *RiskManager) DetectRegime(ctx context.Context, ohlcv []domain.OHLCV) (
 		return nil, err
 	}
 
-	rm.logger.Debug().
+	event := rm.logger.Debug().
 		Str("trend", regime.Trend).
-		Str("volatility", regime.Volatility).
-		Float64("sentiment", regime.Sentiment).
-		Msg("market regime detected")
+		Str("volatility", regime.Volatility)
+	// AD-9：Sentiment 三态 —— nil 表示未计算，日志里就不写这个字段，
+	// 而不是记一条 sentiment=0（0 的含义是「中性」）。
+	if regime.Sentiment != nil {
+		event = event.Float64("sentiment", *regime.Sentiment)
+	}
+	event.Msg("market regime detected")
 
 	return regime, nil
 }

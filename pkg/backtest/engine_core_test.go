@@ -222,7 +222,7 @@ func TestEngine_Tracker_DividendProcessing(t *testing.T) {
 	dividend := domain.Dividend{
 		Symbol:  symbol,
 		DivAmt:  0.5,
-		PayDate: day.Add(24 * time.Hour),
+		PayDate: ptrTime(day.Add(24 * time.Hour)),
 	}
 	err := tracker.ProcessDividend(symbol, dividend)
 	require.NoError(t, err)

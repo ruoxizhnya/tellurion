@@ -264,7 +264,7 @@ func p1cRun(t *testing.T, eng *backtest.Engine, strategyName string, pool []stri
 		StartDate:      start,
 		EndDate:        end,
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	if err != nil {
 		t.Fatalf("回测失败（%s .. %s）：%v", start, end, err)

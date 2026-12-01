@@ -157,14 +157,16 @@ func (rd *RegimeDetector) AssessRegime(ctx context.Context, ohlcv []domain.OHLCV
 	regime := &cdom.MarketRegime{
 		Trend:      trend,
 		Volatility: finalVolRegime,
-		Sentiment:  sentiment,
-		Timestamp:  time.Now(),
+		// AD-9：情绪分在这里是**算出来的**（calculateSentiment 总会给值），
+		// 所以这里一定是非 nil —— 0 就是「中性」，与「未计算」靠 nil 区分。
+		Sentiment: &sentiment,
+		Timestamp: time.Now(),
 	}
 
 	rd.logger.Info().
 		Str("trend", regime.Trend).
 		Str("volatility", regime.Volatility).
-		Float64("sentiment", regime.Sentiment).
+		Float64("sentiment", sentiment).
 		Int("data_points", len(ohlcv)).
 		Str("mean_reversion_status", estimate.Status).
 		Float64("mean_reversion_half_life_days", estimate.HalfLifeDays).

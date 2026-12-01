@@ -126,7 +126,10 @@ func regimeSign(rd *RegimeDetector, bars []domain.OHLCV) string {
 	if err != nil {
 		return "error:" + err.Error()
 	}
-	return fmt.Sprintf("%s/%s/%.12f", r.Trend, r.Volatility, r.Sentiment)
+	if r.Sentiment == nil {
+		return r.Trend + "/" + r.Volatility + "/nil"
+	}
+	return fmt.Sprintf("%s/%s/%.12f", r.Trend, r.Volatility, *r.Sentiment)
 }
 
 // TestRegimeIsInvariantToUniformPriceScaling 钉住一条**数学上必须成立**的

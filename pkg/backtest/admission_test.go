@@ -674,7 +674,7 @@ func TestAdmission_LiveRunPublishesCacheLedger(t *testing.T) {
 		StartDate:      "2024-01-02",
 		EndDate:        "2024-01-04",
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	require.NoError(t, err)
 

@@ -175,12 +175,12 @@ func TestEngine_ConcurrentRunsOnSharedEngineMatchSoloResults(t *testing.T) {
 	reqLong := BacktestRequest{
 		Strategy: "momentum", StockPool: symbols,
 		StartDate: "2024-01-02", EndDate: "2024-02-29",
-		InitialCapital: 1_000_000, RiskFreeRate: 0.03,
+		InitialCapital: 1_000_000, RiskFreeRate: ptrF64(0.03),
 	}
 	reqShort := BacktestRequest{
 		Strategy: "momentum", StockPool: symbols,
 		StartDate: "2024-01-02", EndDate: "2024-01-21",
-		InitialCapital: 1_000_000, RiskFreeRate: 0.03,
+		InitialCapital: 1_000_000, RiskFreeRate: ptrF64(0.03),
 	}
 
 	ctx := context.Background()

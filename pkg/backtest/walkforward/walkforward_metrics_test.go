@@ -1,6 +1,7 @@
 package walkforward
 
 import (
+	"context"
 	"math"
 	"testing"
 	"time"
@@ -84,7 +85,7 @@ func TestBuildWindows_Rolling(t *testing.T) {
 		days[i] = base.AddDate(0, 0, i)
 	}
 
-	params := domain.WalkForwardParams{
+	params := WindowParams{
 		TrainDays:    60,
 		TestDays:     20,
 		StepDays:     20,
@@ -101,25 +102,23 @@ func TestBuildWindows_Rolling(t *testing.T) {
 	}
 }
 
-func TestBuildWindows_Expanding(t *testing.T) {
-	wf := &WalkForwardEngine{}
-	days := make([]time.Time, 300)
-	base := time.Date(2020, 1, 2, 0, 0, 0, 0, time.UTC)
-	for i := range days {
-		days[i] = base.AddDate(0, 0, i)
-	}
+// TestBuildWindows_ExpandingRetired 钉住 AD-5 的退役面：expanding（step_days=0）
+// 不再是「0 值即语义」的开关 —— 显式 0 被拒，省略则按默认 60。
+func TestBuildWindows_ExpandingRetired(t *testing.T) {
+	_, err := ResolveWindowParams(domain.WalkForwardParams{
+		TrainDays: ptrInt(60),
+		TestDays:  ptrInt(20),
+		StepDays:  ptrInt(0),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "step_days")
 
-	params := domain.WalkForwardParams{
-		TrainDays:    60,
-		TestDays:     20,
-		StepDays:     0,
-		MinTrainDays: 30,
-	}
-
-	windows := wf.buildWindows(days, params)
-	require.NotEmpty(t, windows)
-
-	assert.Equal(t, days[0], windows[0].trainStart)
+	got, err := ResolveWindowParams(domain.WalkForwardParams{
+		TrainDays: ptrInt(60),
+		TestDays:  ptrInt(20),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 60, got.StepDays, "省略 step_days ⇒ 默认 60，而不是「步长 0」")
 }
 
 func TestBuildWindows_InsufficientDays(t *testing.T) {
@@ -130,7 +129,7 @@ func TestBuildWindows_InsufficientDays(t *testing.T) {
 		days[i] = base.AddDate(0, 0, i)
 	}
 
-	params := domain.WalkForwardParams{
+	params := WindowParams{
 		TrainDays:    60,
 		TestDays:     20,
 		StepDays:     20,
@@ -144,36 +143,73 @@ func TestBuildWindows_InsufficientDays(t *testing.T) {
 func TestRunWalkForward_InvalidParams(t *testing.T) {
 	wf := NewWalkForwardEngine(nil, zerolog.Nop())
 
+	// 每个用例都带合法的 initial_capital：三态用例只让**被点名的那个字段**非法，
+	// 否则「先失败的那个字段」会盖住真正要测的那一条。
+	base := func(p domain.WalkForwardParams) WalkForwardRequest {
+		return WalkForwardRequest{
+			StartDate:         "2020-01-01",
+			EndDate:           "2023-12-31",
+			InitialCapital:    1_000_000,
+			WalkForwardParams: p,
+		}
+	}
+
 	tests := []struct {
-		name string
-		req  WalkForwardRequest
+		name  string
+		req   WalkForwardRequest
+		field string
 	}{
 		{
-			"zero train days",
-			WalkForwardRequest{StartDate: "2020-01-01", EndDate: "2023-12-31", WalkForwardParams: domain.WalkForwardParams{TrainDays: 0, TestDays: 20, StepDays: 10}},
+			"显式 0 的 train_days",
+			base(domain.WalkForwardParams{TrainDays: ptrInt(0), TestDays: ptrInt(20), StepDays: ptrInt(10)}),
+			"train_days",
 		},
 		{
-			"zero test days",
-			WalkForwardRequest{StartDate: "2020-01-01", EndDate: "2023-12-31", WalkForwardParams: domain.WalkForwardParams{TrainDays: 60, TestDays: 0, StepDays: 10}},
+			"显式 0 的 test_days",
+			base(domain.WalkForwardParams{TrainDays: ptrInt(60), TestDays: ptrInt(0), StepDays: ptrInt(10)}),
+			"test_days",
 		},
 		{
-			"zero step days",
-			WalkForwardRequest{StartDate: "2020-01-01", EndDate: "2023-12-31", WalkForwardParams: domain.WalkForwardParams{TrainDays: 60, TestDays: 20, StepDays: 0}},
+			"显式 0 的 step_days（expanding 已退役）",
+			base(domain.WalkForwardParams{TrainDays: ptrInt(60), TestDays: ptrInt(20), StepDays: ptrInt(0)}),
+			"step_days",
+		},
+		{
+			"initial_capital 未填",
+			WalkForwardRequest{
+				StartDate:         "2020-01-01",
+				EndDate:           "2023-12-31",
+				WalkForwardParams: domain.WalkForwardParams{TrainDays: ptrInt(60), TestDays: ptrInt(20), StepDays: ptrInt(10)},
+			},
+			"initial_capital",
 		},
 		{
 			"invalid start date",
-			WalkForwardRequest{StartDate: "not-a-date", EndDate: "2023-12-31", WalkForwardParams: domain.WalkForwardParams{TrainDays: 60, TestDays: 20, StepDays: 10}},
+			WalkForwardRequest{
+				StartDate:         "not-a-date",
+				EndDate:           "2023-12-31",
+				InitialCapital:    1_000_000,
+				WalkForwardParams: domain.WalkForwardParams{TrainDays: ptrInt(60), TestDays: ptrInt(20), StepDays: ptrInt(10)},
+			},
+			"start_date",
 		},
 		{
 			"invalid end date",
-			WalkForwardRequest{StartDate: "2020-01-01", EndDate: "bad", WalkForwardParams: domain.WalkForwardParams{TrainDays: 60, TestDays: 20, StepDays: 10}},
+			WalkForwardRequest{
+				StartDate:         "2020-01-01",
+				EndDate:           "bad",
+				InitialCapital:    1_000_000,
+				WalkForwardParams: domain.WalkForwardParams{TrainDays: ptrInt(60), TestDays: ptrInt(20), StepDays: ptrInt(10)},
+			},
+			"end_date",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := wf.RunWalkForward(nil, tc.req)
-			assert.Error(t, err)
+			_, err := wf.RunWalkForward(context.Background(), tc.req)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.field, "错误必须点名字段")
 		})
 	}
 }

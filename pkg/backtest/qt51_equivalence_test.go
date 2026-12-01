@@ -114,7 +114,7 @@ func runQT51Momentum(t *testing.T, eng *Engine, symbols []string) *BacktestRespo
 		StartDate:      start.Format("2006-01-02"),
 		EndDate:        start.AddDate(0, 0, nDays-1).Format("2006-01-02"),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	if err != nil {
 		t.Fatalf("backtest: %v", err)

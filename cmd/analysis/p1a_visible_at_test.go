@@ -301,7 +301,7 @@ func runPITBacktest(t *testing.T, stub *pitDataStub) pitRun {
 		StartDate:      stub.days[0].Format("2006-01-02"),
 		EndDate:        stub.days[len(stub.days)-1].Format("2006-01-02"),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 	})
 	require.NoError(t, err)
 	require.NotNil(t, resp)

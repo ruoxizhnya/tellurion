@@ -297,9 +297,9 @@ func buildAsyncRunSpec(req asyncBacktestRequest, marketRouter *contracts.MarketR
 	if kernel != "" {
 		spec["kernel"] = kernel
 	}
-	if req.InitialCapital > 0 {
-		spec["initial_capital"] = req.InitialCapital
-	}
+	// AD-3：initial_capital 必填 —— 不再「> 0 才写」。未填就是 0，写进 spec 后
+	// 由执行侧按必填拒绝；创建期已在 handler 判过 400，这里是同一口径的落地。
+	spec["initial_capital"] = req.InitialCapital
 	engineParams := req.EngineParams
 	if len(engineParams) == 0 {
 		if v, ok := req.Params["engine_params"].(map[string]any); ok {

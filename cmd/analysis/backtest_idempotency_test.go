@@ -94,11 +94,11 @@ func postBacktestWithKey(t *testing.T, r *gin.Engine, body, key string) *httptes
 
 // idemSyncBody：同步信封 + 与真引擎生效口径一致的锁定块。
 const idemSyncBody = `{"strategy":"momentum","stock_pool":["600000.SH"],` +
-	`"start_date":"2024-01-02","end_date":"2024-02-02","kernel":"idem",` + lockReadPath + `}`
+	`"start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000,"kernel":"idem",` + lockReadPath + `}`
 
 // 同一条请求只改结束日期 —— 用来证明「换了口径」。
 const idemSyncBodyShifted = `{"strategy":"momentum","stock_pool":["600000.SH"],` +
-	`"start_date":"2024-01-02","end_date":"2024-03-02","kernel":"idem",` + lockReadPath + `}`
+	`"start_date":"2024-01-02","end_date":"2024-03-02","initial_capital":1000000,"kernel":"idem",` + lockReadPath + `}`
 
 func decodeResponse(t *testing.T, body []byte) contracts.BacktestResponse {
 	t.Helper()
@@ -311,10 +311,10 @@ func newIdemAsyncRouter(t *testing.T, orch *fakeOrchestration) *gin.Engine {
 }
 
 const idemAsyncBody = `{"strategy_id":"momentum","universe":"600000.SH",` +
-	`"start_date":"2024-01-02","end_date":"2024-02-02"`
+	`"start_date":"2024-01-02","end_date":"2024-02-02","initial_capital":1000000`
 
 const idemAsyncBodyShifted = `{"strategy_id":"momentum","universe":"600000.SH",` +
-	`"start_date":"2024-01-02","end_date":"2024-03-02"`
+	`"start_date":"2024-01-02","end_date":"2024-03-02","initial_capital":1000000`
 
 func decodeAsyncAccepted(t *testing.T, body []byte) asyncSubmitAccepted {
 	t.Helper()

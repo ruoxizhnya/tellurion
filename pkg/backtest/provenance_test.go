@@ -271,7 +271,7 @@ func (sc provenanceScenario) run(t *testing.T, runID string) (storage.RunProvena
 		StartDate:      provenanceTestStart.Format("2006-01-02"),
 		EndDate:        provenanceTestStart.AddDate(0, 0, days-1).Format("2006-01-02"),
 		InitialCapital: 1_000_000,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 		Kernel:         sc.kernel,
 		FillTiming:     sc.fillTiming,
 		RunID:          runID,
@@ -417,11 +417,12 @@ func TestRunProvenance_WriteFailureFailsTheRun(t *testing.T) {
 	applyOptions(eng, append(provenanceBaseOptions(t), WithRunProvenanceWriter(capture)))
 
 	resp, runErr := eng.RunBacktest(context.Background(), BacktestRequest{
-		Strategy:  "qt63-provenance-probe",
-		StockPool: sc.pool,
-		StartDate: provenanceTestStart.Format("2006-01-02"),
-		EndDate:   provenanceTestStart.AddDate(0, 0, sc.days-1).Format("2006-01-02"),
-		RunID:     "qt63-conflict",
+		Strategy:       "qt63-provenance-probe",
+		StockPool:      sc.pool,
+		StartDate:      provenanceTestStart.Format("2006-01-02"),
+		EndDate:        provenanceTestStart.AddDate(0, 0, sc.days-1).Format("2006-01-02"),
+		RunID:          "qt63-conflict",
+		InitialCapital: 1_000_000,
 	})
 
 	require.Error(t, runErr, "留痕写不进去时 run 必须失败（不留无身份的结果）")
@@ -462,11 +463,12 @@ func TestRunProvenance_RecordsDeclaredParameterDefaults(t *testing.T) {
 	applyOptions(eng, append(provenanceBaseOptions(t), WithRunProvenanceWriter(capture)))
 
 	_, err = eng.RunBacktest(context.Background(), BacktestRequest{
-		Strategy:  qt63ProbeName,
-		StockPool: sc.pool,
-		StartDate: provenanceTestStart.Format("2006-01-02"),
-		EndDate:   provenanceTestStart.AddDate(0, 0, sc.days-1).Format("2006-01-02"),
-		RunID:     "qt63-params",
+		Strategy:       qt63ProbeName,
+		StockPool:      sc.pool,
+		StartDate:      provenanceTestStart.Format("2006-01-02"),
+		EndDate:        provenanceTestStart.AddDate(0, 0, sc.days-1).Format("2006-01-02"),
+		RunID:          "qt63-params",
+		InitialCapital: 1_000_000,
 	})
 	require.NoError(t, err)
 
@@ -514,11 +516,12 @@ func TestRunProvenance_AssetIdentityOverridesBuiltinPlaceholder(t *testing.T) {
 		ArtifactHash: artifact,
 	}
 	_, err = eng.RunBacktest(WithStrategyAssetIdentity(context.Background(), identity), BacktestRequest{
-		Strategy:  qt63ProbeName,
-		StockPool: sc.pool,
-		StartDate: provenanceTestStart.Format("2006-01-02"),
-		EndDate:   provenanceTestStart.AddDate(0, 0, sc.days-1).Format("2006-01-02"),
-		RunID:     "k11-identity",
+		Strategy:       qt63ProbeName,
+		StockPool:      sc.pool,
+		StartDate:      provenanceTestStart.Format("2006-01-02"),
+		EndDate:        provenanceTestStart.AddDate(0, 0, sc.days-1).Format("2006-01-02"),
+		RunID:          "k11-identity",
+		InitialCapital: 1_000_000,
 	})
 	require.NoError(t, err)
 
