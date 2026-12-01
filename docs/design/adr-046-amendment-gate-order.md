@@ -64,7 +64,7 @@
 「走到」不等于「每道门对每一类订单都适用」。链按订单来源声明适用集（`risk.GatePreset`），声明写在调用点：
 
 - `SourceStrategyRun`：六道门全适用（`StrategyRunPreset()`）。
-- `SourceManualOrder`（HTTP `/api/execution/orders`）：今天**六道门都没有输入腿**，全部落第三态 `not_evaluated` 并逐条写原因（`ManualOrderPreset()`）。
+- `SourceManualOrder`（HTTP `/api/execution/orders`）：**硬边界（V-33）适用**（2026-12-01 接线），其余五道落第三态 `not_evaluated` 并逐条写原因（`ManualOrderPreset()`）。
 
 三条语义：
 
@@ -82,7 +82,7 @@
 
 理由：一个 201 加六个 `not_evaluated`，读起来仍然像「过了」。空必须被显式说成空，不能让调用方从六个字段自己推。
 
-**当前事实（2026-12-01，不许被误读）**：`POST /api/execution/orders` 是唯一的生产订单入口，它的 `verdict` 今天是 `not_adjudicated` —— 这条入口上零风控闸门在判。P0 前置单 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` 按「唯一生产订单入口目前零风控」登记，重开条件以实盘/仿真通道开启前的硬门禁为首。
+**当前事实（2026-12-01 接线后）**：`POST /api/execution/orders` 是唯一的生产订单入口，`verdict` 现为 `adjudicated`、`evaluated=1`（硬边界），其余五道 `not_evaluated`。判定依据与逐门缺口见 §11。P0 前置单 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` 收窄为「剩余五道的触发源/取数口」，重开条件以实盘/仿真通道开启前的硬门禁为首。
 
 ## 6. `CheckOrder` 不是这条链的一环（能拦什么、拦不住什么）
 
@@ -139,8 +139,30 @@
 - 不为凑「HTTP 端到端」给手工单造 ADT/时戳/熔断触发源；缺的触发源按 P0 前置单登记。
 - 不把 `not_adjudicated` 包装成「通过但未评估」：总体结论只有三种取值，空集永远显式写成空。
 
-## 10. 修订记录
+## 10. 手工单接入硬边界（2026-12-01 裁决与判定）
+
+**逐门判定（先查后写）**：
+
+| 门 | 今天能否判 | 缺什么 | 代价 |
+|---|---|---|---|
+| 硬边界 V-33 | **能**（本次接入） | 权重上限与版本来自 `CheckOrder` 同一份 `Policy`；目标权重由 `quantity × 参考价 / 权益` 折出 | 小：一次接线 |
+| 流动性 V-34 | 不能 | 无 ADT 取数口；`ComputeADT` 在 `pkg/backtest`，core 不直查 ohlcv | 大：新建取数端口 |
+| 新鲜度 | 不能 | 无预测；参考价端口不带时戳 | 中：端口加 as-of + 行情生产者 |
+| 熔断 | 不能 | 生产链从未 `Observe`，也没有持久化接管标志 | 中大：观测生产者 + 持久化 |
+| 冷静期 | 不能 | 没有任何地方 `Trigger` | 中：定义触发事件并接线 |
+| 换手 V-35 | 不能 | 无日度记账面（`Reset`/`Consume` 生产未调用） | 中：按交易日开账 + 记账点 |
+
+**三条实现纪律：**
+
+1. **按门拆校验**（`Bounds.ValidateWeightLeverage` / `ValidateParticipation`）：参与率只被流动性门消费，流动性门不适用时「未配置」不是缺配置。`NewOrderChain` 在装配期按门校验；`Clip`/`EvaluateClip` 这类双门调用方仍用整体 `Validate()`。
+2. **杠杆 1 是结构性事实，不是默认值**：本通道提单接口 `SubmitOrder(symbol, direction, orderType, quantity, price)` 没有融资字段，订单结构上只能是现金单 ⇒ `risk.ManualOrderLeverage = 1`。守卫 `TestManualOrderRequestHasNoLeverageField`：谁给请求加 `leverage`/`margin` 字段而不同步接线，用例就红。
+3. **权益与参考价的单一来源**：`risk.OrderTargetWeight` 从 `CheckOrder` 的同一个 `PortfolioReader`（`AccountFacts`）取，折出 `TargetWeight`/`ReferencePrice`/`Equity` 一次性交给链；取不到 ⇒ 503，绝不拿 `TargetWeight=0` 当「合法小单」放行。装配层（`main.go`）用 `risk.ManualOrderBounds(policy)` 从同一份限额派生边界，并打印 `bounds_version`/`bounds_hash`。
+
+**判据**：`pkg/risk` 的 `TestBoundsValidationSplitByGate`、`TestManualOrderBoundsFromPolicy`、`TestOrderTargetWeightFailClosed`、`TestManualOrderLeverageIsStructuralFact`；`cmd/analysis` 的 `TestManualOrderRequestHasNoLeverageField`；`e2e/v2` 的 `TestManualOrderChainAdjudicated_AssertionIsLive`（门数一变即红）。**预期红已同步**：真栈用例由 `not_adjudicated` 改为 `adjudicated` + `evaluated==1`。
+
+## 11. 修订记录
 
 - 2026-12-01 初版：两类闸门、单点、顺序版本化、适用集第三态、P0 前置单。
 - 2026-12-01 补：总体结论（`adjudicated/rejected/not_adjudicated`）必须与逐门明细并列 —— 六道空着不等于通过；P0 单措辞改为「唯一生产订单入口目前零风控」，重开条件以实盘/仿真通道开启前的硬门禁为首；新增 §6「`CheckOrder` 拦得住/拦不住」。
 - 2026-12-01 订正（独立复核 Q2/Q3-1/Q5）：① 撤掉「门序已进 run provenance」的断言 —— 14 列冻结 + 零生产写入点，改为类型/守卫层 + 台账 `CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE`；② 换手「未开账 ⇒ 拒绝」补 `TestTurnoverBudgetMustBeOpened`（不预开账直接走 `Admit`），e2e helper 不再遮住该依赖；③ 逐门计数改为穷举三态，空/未知状态报错而不是计入已评估。
+- 2026-12-01 接线：手工单硬边界门（V-33）由「不适用」转为真判 —— `verdict` 从 `not_adjudicated` 变为 `adjudicated`、`evaluated=1`。依据：输入腿已在场（权重上限/版本来自 `CheckOrder` 同一份 Policy，目标权重由同一 `PortfolioReader` 折出）。同时把 `Bounds.Validate` 按门拆成 `ValidateWeightLeverage`/`ValidateParticipation`（参与率只在流动性门适用时要求），杠杆 1 定为结构性事实并配守卫，P0 单收窄为「剩余五道」。详见 §10。

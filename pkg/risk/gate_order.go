@@ -209,21 +209,31 @@ func StrategyRunPreset() GatePreset {
 	return GatePreset{Source: SourceStrategyRun, Applicable: steps, NotEvaluated: map[Gate]string{}}
 }
 
-// ManualOrderPreset 返回手工单的适用集：今天没有一条输入腿。
+// ManualOrderPreset 返回手工单的适用集：今天只有**硬边界**能真判。
 //
-// 每条原因都点名「缺的是触发源/取数口，不是补一个默认值」，并指向 P0 前置单
-// `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES`。补上任何一条之后，改动必须同时改这里、
-// golden 用例与 ADR 台账。
+// 为什么边界能判（2026-12-01 判定）：它的输入腿已在场 —— 账户权益、参考价、
+// 单票权重上限都被 `CheckOrder` 使用（`PortfolioReader` + `Policy`），handler 用
+// `quantity × 参考价 / 权益` 折出目标权重即可。装配口径见 `ManualOrderBounds`。
+//
+// 其余五道仍不适用，原因逐条写清「缺的是触发源/取数口，不是补一个默认值」，
+// 并指向 P0 前置单 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES`。补上任何一条之后，
+// 改动必须同时改这里、golden 用例与 ADR 台账。
 func ManualOrderPreset() GatePreset {
+	var boundsStep GateStep
+	for _, step := range GateOrderSteps() {
+		if step.Gate == GateBounds {
+			boundsStep = step
+			break
+		}
+	}
 	return GatePreset{
-		Source:       SourceManualOrder,
-		Applicable:   nil,
+		Source:     SourceManualOrder,
+		Applicable: []GateStep{boundsStep},
 		NotEvaluated: map[Gate]string{
 			GateFreshness: "手工单没有预测输入，也没有行情时戳取数口（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES 补触发源）",
 			GateBreaker:   "手工单路径没有权益曲线观测生产者（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES 补触发源）",
 			GateCooldown:  "手工单没有标的/策略冷却触发源（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES 补触发源）",
 			GateTurnover:  "手工单路径没有日度换手记账面（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES 补触发源）",
-			GateBounds:    "手工单请求不带杠杆口径，硬边界闸无法完整评估（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES 补输入，不补默认值）",
 			GateLiquidity: "手工单没有 ADT 取数口（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES 补触发源）",
 		},
 	}

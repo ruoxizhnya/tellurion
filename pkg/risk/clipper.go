@@ -42,8 +42,24 @@ type Bounds struct {
 	BoundsVersion string
 }
 
-// Validate 校验边界本身可用；不可用的边界不能拿来裁剪（宁可拒绝启动）。
+// Validate 校验边界**整体**可用（权重/杠杆组 + 参与率组）。
+//
+// 需要同时走硬边界门与流动性门的调用方（`Clip`、`EvaluateClip`）用它；
+// 只走其中一道的调用方必须用下面两个按门拆开的校验（ADR-046 补篇 §11）：
+// 参与率只被流动性门消费，流动性门不适用时「参与率未配置」不是缺配置。
 func (b Bounds) Validate() error {
+	if err := b.ValidateWeightLeverage(); err != nil {
+		return err
+	}
+	return b.ValidateParticipation()
+}
+
+// ValidateWeightLeverage 只校验**硬边界门**消费的字段：版本 + 单票权重上限 + 杠杆上限。
+//
+// 拆开的理由：手工单路径没有 ADT 取数口，流动性门不适用，参与率在这一侧没有
+// 配置来源；若仍强制它齐备，装配方就只能编一个参与率，那是把「不需要」洗成
+// 「有约束」。
+func (b Bounds) ValidateWeightLeverage() error {
 	if b.BoundsVersion == "" {
 		return fmt.Errorf("risk: 参数边界缺少 bounds_version —— 改边界必须换版本，没有版本号的边界无法审计（ADR-046 D3）")
 	}
@@ -53,6 +69,11 @@ func (b Bounds) Validate() error {
 	if !positive(b.MaxLeverage) || b.MaxLeverage < 1 {
 		return fmt.Errorf("risk: MaxLeverage 必须 >=1（1 = 不允许融资），得到 %v", b.MaxLeverage)
 	}
+	return nil
+}
+
+// ValidateParticipation 只校验**流动性门**消费的参与率上限。
+func (b Bounds) ValidateParticipation() error {
 	if !positive(b.ParticipationCap) || b.ParticipationCap > 1 {
 		return fmt.Errorf("risk: ParticipationCap 必须落在 (0,1]，得到 %v", b.ParticipationCap)
 	}

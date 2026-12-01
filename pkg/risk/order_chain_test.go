@@ -94,32 +94,63 @@ func TestPostprocessOrder(t *testing.T) {
 func TestOrderChainManualPreset(t *testing.T) {
 	t.Parallel()
 
-	// 手工单不需要任何闸门配置（它今天没有一条输入腿），所以空配置可装配。
-	chain, err := NewOrderChain(OrderChainConfig{})
+	// 手工单的适用集只有硬边界门（2026-12-01 接线），所以装配一份边界即可。
+	bounds, err := ManualOrderBounds(BuiltinPolicy())
+	require.NoError(t, err)
+	chain, err := NewOrderChain(OrderChainConfig{Bounds: bounds})
 	require.NoError(t, err)
 
 	decision, err := chain.Evaluate(OrderChainRequest{
 		Source:       SourceManualOrder,
 		Symbol:       "000001.SZ",
-		TargetWeight: 0.9,
+		TargetWeight: 0.05,
+		Leverage:     ManualOrderLeverage,
 		Price:        10,
 		Equity:       1e6,
 	})
 	require.NoError(t, err)
 
 	assert.True(t, decision.Allowed,
-		"缺输入不等于拒绝：用假入口换假拒绝同样不可接受（裁决原文）")
-	assertZeroClip(t, decision.Clip, "没有走裁剪类就不得产出权重")
+		"缺输入的其余五道不得拒绝整单：用假入口换假拒绝同样不可接受（裁决原文）")
 	require.Len(t, decision.Gates, len(GateOrderSteps()))
 
 	for _, assessment := range decision.Gates {
+		if assessment.Gate == GateBounds {
+			assert.Equal(t, GateStatusPass, assessment.Status, "硬边界门必须真判")
+			continue
+		}
 		assert.Equal(t, GateStatusNotEvaluated, assessment.Status,
 			"%s 在手工单下没有被评估，不得显示成 pass", assessment.Gate)
-		assert.NotEqual(t, GateStatusPass, assessment.Status)
 		assert.NotEmpty(t, assessment.Reason, "%s 必须写清为什么没评估", assessment.Gate)
 	}
+	assert.Equal(t, ChainVerdictAdjudicated, decision.Verdict(),
+		"有一道门真判过且通过 ⇒ adjudicated")
 	_, ok := decision.Assessment(GateFreshness)
 	assert.True(t, ok, "响应/日志必须能逐门读出结论")
+}
+
+// TestOrderChainManualBoundsRejectsOversize：超权重上限必须真的被这道门拒。
+func TestOrderChainManualBoundsRejectsOversize(t *testing.T) {
+	t.Parallel()
+
+	bounds, err := ManualOrderBounds(BuiltinPolicy())
+	require.NoError(t, err)
+	chain, err := NewOrderChain(OrderChainConfig{Bounds: bounds})
+	require.NoError(t, err)
+
+	decision, err := chain.Evaluate(OrderChainRequest{
+		Source:       SourceManualOrder,
+		Symbol:       "000001.SZ",
+		TargetWeight: 0.5, // BuiltinPolicy 的上限是 0.10
+		Leverage:     ManualOrderLeverage,
+		Price:        10,
+		Equity:       1e6,
+	})
+	require.NoError(t, err)
+	assert.True(t, decision.Allowed, "边界是**裁剪类**：超限裁到上限，不是拒绝")
+	assert.True(t, decision.Clip.Clipped)
+	assert.InDelta(t, 0.10, decision.Clip.Weight, 1e-9)
+	assert.Equal(t, ChainVerdictAdjudicated, decision.Verdict())
 }
 
 // TestOrderChainApplicableButUnconfigured：声明适用却没配置 = 装配错误（不是放行）。
@@ -243,17 +274,21 @@ func TestOrderChainVerdict(t *testing.T) {
 	t.Parallel()
 
 	t.Run("全空 ⇒ not_adjudicated，并显式说明未经任何闸门裁决", func(t *testing.T) {
-		chain, err := NewOrderChain(OrderChainConfig{})
-		require.NoError(t, err)
-		decision, err := chain.Evaluate(OrderChainRequest{Source: SourceManualOrder, Symbol: "000001.SZ"})
-		require.NoError(t, err)
+		// 适用集里的门全部未评估：直接构造裁决，而不是找一条「没有适用门」的来源
+		// （2026-12-01 接线后手工单已有硬边界门，没有任何来源是全空的）。
+		decision := OrderChainDecision{
+			Allowed: true,
+			Preset:  SourceManualOrder,
+			Gates: []GateAssessment{
+				{Gate: GateFreshness, Class: GateClassVeto, Position: 0, Status: GateStatusNotEvaluated, Reason: "x"},
+				{Gate: GateBounds, Class: GateClassClip, Position: 4, Status: GateStatusNotEvaluated, Reason: "y"},
+			},
+		}
 
 		assert.Equal(t, ChainVerdictNotAdjudicated, decision.Verdict(),
 			"适用集里没有任何一道真的判过 ⇒ 空不等于通过")
 		assert.Contains(t, decision.Summary(), "未经任何风控闸门裁决",
 			"总体结论必须是一句能读的话，不能只是个枚举值")
-		assert.False(t, decision.Allowed == false && decision.Verdict() == ChainVerdictAdjudicated,
-			"结论与放行/拒绝不得互相矛盾")
 	})
 
 	t.Run("全过 ⇒ adjudicated，并报出评估门数", func(t *testing.T) {

@@ -42,15 +42,17 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **破坏验证（临时 worktree，4 条红 → 逐字节还原绿）**：① `CaptureArrival` 的 nil 源返回 captured 0 ⇒ 缺来源用例红；② `EncodeArrivalPrice` 把 uncovered 编码成 0 ⇒ `TestEncodeArrivalPrice/uncovered` 红；③ `wireReq` 不带 `ArrivalPrice` ⇒ 写侧上 wire 用例红；④ `CapturePriceAt` 去掉来源必填 ⇒ 缺来源用例红。
   - **未覆盖（如实）**：真实实时 feed 未接线（core 无生产 quote feed），因此生产订单当前一律 uncovered + 原因；`GetOrder` 读回带只有值、没有来源/时戳（wire 契约如此），provenance 只保存在于本次下单结果与（将来的）账本写点。
 
-### CORE-V2-W5-V42-MANUAL-ORDER-SOURCES · 手工单六道闸门的输入腿（触发源/取数口）[P0] ⏸ 2026-12-01
+### CORE-V2-W5-V42-MANUAL-ORDER-SOURCES · 手工单剩余五道闸门的输入腿（触发源/取数口）[P0] ⏸ 2026-12-01 更新
 
 > 档 5（v2 门禁）· 来源：2026-12-01 上级裁决「`OrderChain.Evaluate` 必须从 HTTP 入口被走到；但『走到』不等于每道闸门对每一类订单都适用……未评估的闸门不得显示成通过，也不得因为缺输入就把整单拒掉；『手工单缺预测/ADT/熔断触发源』按 P0 前置单登记，写清**补的是触发源，不是补一个默认值**」· 前置：`pkg/risk` 闸门链与顺序版本化已落（`docs/design/adr-046-amendment-gate-order.md`）
+>
+> **2026-12-01 进展：硬边界（V-33）已从「不适用」转为真判。** 依据是它的输入腿本来就在场 —— 单票权重上限与版本来自 `CheckOrder` 同一份限额（`risk.ManualOrderBounds`），目标权重由 handler 用 `quantity × 参考价 / 权益` 从同一个 `PortfolioReader` 折出。手工单现在 `verdict=adjudicated`、`evaluated=1`。**剩余五道**仍不适用，原因见下。
 
-- **① 目标**：让 HTTP 手工单（`POST /api/execution/orders`）在 `risk.SourceManualOrder` 下从「六道门全为 `not_evaluated`」变成「逐门有真实输入」——**补的是触发源/取数口**，不是给闸门填默认值。
-- **② 上下文（2026-12-01 实测，事实）**：`ExecutionHandler.createOrder` 只有 symbol/side/type/qty/price；`risk.RiskEngine.CheckOrder` 裁订单（数量/停牌/单票权重），不带参数包语义。六道门的输入腿现状：输入新鲜度（无预测，也无行情时戳取数口）／熔断（生产装配没有喂 `BreakerState.Observe` 的权益曲线生产者）／冷静期（无标的/策略冷却触发源）／换手（无日度记账面与当日权益归属）／硬边界（请求不带杠杆口径）／流动性（无 ADT 取数口；`ComputeADT` 在 `pkg/backtest`，`pkg/risk` 不能 import，必须由调用方按单一口径算好传入）。
-- **③ 要求（重开后）**：① 每个触发源都要有**生产者**（谁在什么时候喂观测/触发/预算开账），没有生产者不许把该门改成适用；② `ManualOrderPreset()` 的适用集只能与触发源同批扩，改一条必须同时改 golden 用例与 ADR 台账；③ 闸门需要的数拿不到时仍然 fail-closed（该门拒绝），不得退化成「无约束」。
-- **④ 约束与非目标**：**不为凑「全绿」造默认值**（默认杠杆 1、默认 ADT、默认熔断未触发都属于把不可判洗成可判）；不改 `CheckOrder` 的职责边界（ADR-046 §5.4）；不把 `pkg/backtest` 的 ADT 算法复制进 `pkg/risk`。
-- **⑤ 验收（重开后）**：`ManualOrderPreset()` 中每道「适用」门都有真实输入来源的文件/行号或守卫；`go test ./pkg/risk -run 'TestGatePresetGolden|TestPostprocessOrder'` 与 `go test ./cmd/analysis -run TestExecution_OrderChain` 同步更新并通过；把任一门的输入源摘掉 ⇒ 对应用例红。
+- **① 目标**：让 HTTP 手工单（`POST /api/execution/orders`）在 `risk.SourceManualOrder` 下把**剩余五道**（新鲜度/熔断/冷静期/换手/流动性）从 `not_evaluated` 变成「逐门有真实输入」——**补的是触发源/取数口**，不是给闸门填默认值。
+- **② 上下文（2026-12-01 实测，事实）**：`ExecutionHandler.createOrder` 只有 symbol/side/type/qty/price；`risk.RiskEngine.CheckOrder` 裁订单（数量/停牌/单票权重），不带参数包语义。剩余五道的输入腿现状：输入新鲜度（无预测，也无行情时戳取数口）／熔断（生产装配没有喂 `BreakerState.Observe` 的权益曲线生产者，也没有任何持久化接管标志）／冷静期（无标的/策略冷却触发源）／换手（无日度记账面与当日权益归属）／流动性（无 ADT 取数口；`ComputeADT` 在 `pkg/backtest`，`pkg/risk` 不能 import，必须由调用方按单一口径算好传入）。
+- **③ 要求（重开后）**：① 每个触发源都要有**生产者**（谁在什么时候喂观测/触发/预算开账），没有生产者不许把该门改成适用；② `ManualOrderPreset()` 的适用集只能与触发源同批扩，改一条必须同时改 golden 用例、`e2e/v2/TestManualOrderChain_RealStack`（它断言 `evaluated==1`）与 ADR 台账；③ 闸门需要的数拿不到时仍然 fail-closed（该门拒绝），不得退化成「无约束」。
+- **④ 约束与非目标**：**不为凑「全绿」造默认值**（默认 ADT、默认熔断未触发、默认冷却未命中都属于把不可判洗成可判）；杠杆口径已作为**结构性事实**处理（本通道无融资字段，`risk.ManualOrderLeverage`），谁加融资字段必须同批接上这道门；不改 `CheckOrder` 的职责边界（ADR-046 §5.4）；不把 `pkg/backtest` 的 ADT 算法复制进 `pkg/risk`。
+- **⑤ 验收（重开后）**：`ManualOrderPreset()` 中每道「适用」门都有真实输入来源的文件/行号或守卫；`go test ./pkg/risk -run 'TestGatePresetGolden|TestOrderChain'`、`go test ./cmd/analysis -run TestExecution_OrderChain` 与 `./e2e/v2 -run TestManualOrderChain` 同步更新并通过；把任一门的输入源摘掉 ⇒ 对应用例红。
 - **⑥ 边界**：触发源归属由各自的产出方决定（权益曲线归组合状态机，ADT 归 `pkg/backtest` 口径，时戳归行情面）；`pkg/risk` 只消费，不生产。
 - **重开条件**：① 任一门出现**真实生产者**（例如权益曲线观测开始喂进生产风控、或行情面提供带时戳的快照）；或 ② 出现第一个生产 `Blend` 生产者（与 `CORE-V2-W5-V42-ROUTER-PROD-WIRING` 的重开条件②同源）；或 ③ 实盘通道开启前的门禁评审要求手工单必须逐门可评。三条任一成立即重开。
 

@@ -94,8 +94,10 @@ func TestExecution_UnknownGateStatusIs503(t *testing.T) {
 func TestExecution_OrderChainReachedFromHTTP(t *testing.T) {
 	t.Parallel()
 
-	chain, err := risk.NewOrderChain(risk.OrderChainConfig{})
-	require.NoError(t, err, "手工单今天不需要任何闸门配置（没有输入腿），空配置应可装配")
+	bounds, err := risk.ManualOrderBounds(risk.BuiltinPolicy())
+	require.NoError(t, err)
+	chain, err := risk.NewOrderChain(risk.OrderChainConfig{Bounds: bounds})
+	require.NoError(t, err, "手工单只需要硬边界门的配置（其余五道不适用）")
 
 	trader := &countingTrader{}
 	h := NewExecutionHandler(trader, zerolog.Nop(), "",
@@ -104,7 +106,7 @@ func TestExecution_OrderChainReachedFromHTTP(t *testing.T) {
 
 	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-	require.Equal(t, 1, trader.calls(), "链上没有适用闸门 ⇒ 不得因此拦单（缺输入不等于拒绝）")
+	require.Equal(t, 1, trader.calls(), "硬边界门通过后不得拦单")
 
 	var resp struct {
 		RiskChain *struct {
@@ -126,26 +128,28 @@ func TestExecution_OrderChainReachedFromHTTP(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.NotNil(t, resp.RiskChain, "接线后响应必须带链结论（没有它就只能靠猜）")
 
-	// 总体结论：六道门全空时必须显式标成「未经任何风控闸门裁决」。
-	// 去掉这条标记、或把全空渲染成正常，本断言必红。
-	assert.Equal(t, string(risk.ChainVerdictNotAdjudicated), resp.RiskChain.Verdict,
-		"适用集里一道门都没判过，总体结论不得是 adjudicated")
-	assert.NotEqual(t, string(risk.ChainVerdictAdjudicated), resp.RiskChain.Verdict)
-	assert.Contains(t, resp.RiskChain.Summary, "未经任何风控闸门裁决",
-		"总体结论必须与逐门明细并列给出，不能只给明细")
+	// 总体结论：硬边界真判过 ⇒ adjudicated；其余五道仍必须逐门写清「没评估」。
+	assert.Equal(t, string(risk.ChainVerdictAdjudicated), resp.RiskChain.Verdict,
+		"有一道门真判过且通过，总体结论必须是 adjudicated")
+	assert.NotContains(t, resp.RiskChain.Summary, "未经任何风控闸门裁决")
 
 	assert.Equal(t, string(risk.SourceManualOrder), resp.RiskChain.Preset)
 	assert.Equal(t, risk.GateOrderVersion, resp.RiskChain.GateOrderVersion,
 		"顺序身份必须可回查（与 provenance 同源）")
 	assert.Equal(t, risk.GateOrderHash(), resp.RiskChain.GateOrderHash)
-	assert.Equal(t, 0, resp.RiskChain.Evaluated)
-	assert.Equal(t, len(risk.GateOrderSteps()), resp.RiskChain.NotEvaluated)
+	assert.Equal(t, 1, resp.RiskChain.Evaluated, "今天恰好一道门真判（硬边界）")
+	assert.Equal(t, len(risk.GateOrderSteps())-1, resp.RiskChain.NotEvaluated)
 	require.Len(t, resp.RiskChain.Gates, len(risk.GateOrderSteps()))
 
 	for i, step := range risk.GateOrderSteps() {
 		got := resp.RiskChain.Gates[i]
 		assert.Equal(t, string(step.Gate), got.Gate, "第 %d 道门与唯一顺序源不一致", i)
 		assert.Equal(t, string(step.Class), got.Class)
+		if step.Gate == risk.GateBounds {
+			assert.Equal(t, string(risk.GateStatusPass), got.Status,
+				"硬边界门在手工单下必须真判（权重上限 + 结构性杠杆 1）")
+			continue
+		}
 		assert.Equal(t, string(risk.GateStatusNotEvaluated), got.Status,
 			"%s 在手工单下没有输入腿，不得显示成 pass", got.Gate)
 		assert.NotEqual(t, "pass", got.Status)

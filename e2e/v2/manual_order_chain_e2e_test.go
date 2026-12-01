@@ -1,13 +1,14 @@
 package v2
 
-// V-42.P4 的**会自己叫醒人的判据**：手工单在真实栈上是否仍是「零风控」。
+// V-42.P4 的**会自己叫醒人的判据**：手工单在真实栈上被哪几道门判过。
 //
-// 这条用例今天的作用**不是**证明系统正确，而是钉住一个事实：唯一的生产订单入口
-// 目前没有任何一道风控闸门真的在判（`verdict=not_adjudicated`、`evaluated=0`）。
+// 2026-12-01 起的事实：硬边界门（V-33）真判（`verdict=adjudicated`、`evaluated=1`），
+// 其余五道缺触发源或取数口，逐门 `not_evaluated`。
 //
-// 等哪天有人接上一道真判的门，`verdict` 会变成 `adjudicated`（或 `rejected`），
-// 这条用例立刻红 —— 逼着人把 P0 单 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` 与台账
-// 一起改掉。否则「零风控」会被悄悄修好、而台账还写着它。
+// 这条用例的作用**不是**证明系统正确，而是钉住「今天到底几道门在判」：
+//   - 有人再接通一道门（或摘掉边界门）⇒ `evaluated` 变化 ⇒ 立刻红，
+//     逼着人把 P0 单 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES`、ADR 与 golden 一起改；
+//   - 否则「风控悄悄变了、台账还写着旧事实」不会有人发现。
 //
 // 无栈时的规矩照 `e2e/tests`：明说「未验证」，不假装通过
 // （`E2E_REQUIRE_STACK=1` 时则失败，不允许静默跳过）。
@@ -41,72 +42,74 @@ type orderChainProbe struct {
 	} `json:"risk_chain"`
 }
 
-// checkManualOrderChainStillUnadjudicated 是判据本体（纯函数，便于无栈也能验它自己）。
+// checkManualOrderChainAdjudicatedByBounds 是判据本体（纯函数，便于无栈也能验它自己）。
 //
-// 返回 error 的三种情形都意味着「事实变了」：没接线、已有门在判、逐门计数被改。
-func checkManualOrderChainStillUnadjudicated(resp orderChainProbe) error {
+// 返回 error 的情形都意味着「事实变了」：没接线、门的数量变了、verdict 与计数矛盾。
+func checkManualOrderChainAdjudicatedByBounds(resp orderChainProbe) error {
 	if resp.RiskChain == nil {
 		return errors.New("响应里没有 risk_chain：服务端没有接线闸门链（或镜像是接线前的），无法判断订单是否经风控裁决")
 	}
-	if resp.RiskChain.Verdict != "not_adjudicated" {
+	if resp.RiskChain.Verdict != "adjudicated" {
 		return fmt.Errorf(
-			"订单链路的风控事实已经变了：verdict=%q（evaluated=%d、not_evaluated=%d）。\n"+
-				"这通常意味着有人接上了一道真判的闸门 —— 请同步改掉 P0 单 "+
-				"CORE-V2-W5-V42-MANUAL-ORDER-SOURCES（docs/TASKS.md）与 ADR-046 补篇，再改本条判据；\n"+
-				"不要为了让这条用例变绿就把断言放宽（那样「零风控」会被悄悄修好、台账还写着它）。",
+			"订单链路的风控事实变了：verdict=%q（evaluated=%d、not_evaluated=%d）。\n"+
+				"2026-12-01 起手工单的硬边界门真判，verdict 应为 adjudicated；\n"+
+				"若这是「某道门被摘掉」，请同步 P0 单 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES（docs/TASKS.md）与 ADR-046 补篇；\n"+
+				"不要为了让这条用例变绿就把断言放宽。",
 			resp.RiskChain.Verdict, resp.RiskChain.Evaluated, resp.RiskChain.NotEvaluated)
 	}
-	if resp.RiskChain.Evaluated != 0 {
-		return fmt.Errorf("verdict 说没有裁决，但 evaluated=%d —— 计数与结论矛盾，说明状态渲染坏了",
+	if resp.RiskChain.Evaluated != 1 {
+		return fmt.Errorf(
+			"真判的门数变了：evaluated=%d（今天应为 1 —— 只有硬边界）。\n"+
+				"有人接上了新的闸门（或被摘掉一道）：请同步 P0 单 "+
+				"CORE-V2-W5-V42-MANUAL-ORDER-SOURCES、ADR 与 golden，再改本条判据。",
 			resp.RiskChain.Evaluated)
 	}
 	return nil
 }
 
-// TestManualOrderChainStillUnadjudicated_AssertionIsLive 证明判据本身会红（不需要栈）。
-//
-// 判据对判据：把 `checkManualOrderChainStillUnadjudicated` 里的 verdict 断言删掉、
-// 或改成认 `adjudicated`，下面的「已裁决」用例就不再报错 ⇒ 本用例红。
-func TestManualOrderChainStillUnadjudicated_AssertionIsLive(t *testing.T) {
+// TestManualOrderChainAdjudicated_AssertionIsLive 证明判据本身会红（不需要栈）。
+func TestManualOrderChainAdjudicated_AssertionIsLive(t *testing.T) {
 	t.Parallel()
 
-	notAdjudicated := orderChainProbe{}
-	notAdjudicated.RiskChain = &struct {
+	today := orderChainProbe{}
+	today.RiskChain = &struct {
 		Preset       string `json:"preset"`
 		Verdict      string `json:"verdict"`
 		Summary      string `json:"summary"`
 		Evaluated    int    `json:"evaluated"`
 		NotEvaluated int    `json:"not_evaluated"`
-	}{Preset: "manual_order", Verdict: "not_adjudicated", Evaluated: 0, NotEvaluated: 6}
-	require.NoError(t, checkManualOrderChainStillUnadjudicated(notAdjudicated),
-		"今天的真实形态（未接线）必须被认作「未裁决」而不是失败")
+	}{Preset: "manual_order", Verdict: "adjudicated", Evaluated: 1, NotEvaluated: 5}
+	require.NoError(t, checkManualOrderChainAdjudicatedByBounds(today),
+		"今天的真实形态（硬边界一道真判）必须是绿的")
 
-	t.Run("已经有一道门在判 ⇒ 必须红（逼着改 P0 与台账）", func(t *testing.T) {
-		adjudicated := orderChainProbe{}
-		adjudicated.RiskChain = notAdjudicated.RiskChain
-		adjudicated.RiskChain.Verdict = "adjudicated"
-		adjudicated.RiskChain.Evaluated = 1
-		err := checkManualOrderChainStillUnadjudicated(adjudicated)
+	t.Run("又接上一道真判的门 ⇒ 必须红（逼着改台账与 golden）", func(t *testing.T) {
+		more := orderChainProbe{}
+		more.RiskChain = today.RiskChain
+		more.RiskChain.Evaluated = 2
+		more.RiskChain.NotEvaluated = 4
+		err := checkManualOrderChainAdjudicatedByBounds(more)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "CORE-V2-W5-V42-MANUAL-ORDER-SOURCES")
 	})
 
-	t.Run("被拒的订单也不符合「零风控」事实 ⇒ 红", func(t *testing.T) {
-		rejected := orderChainProbe{}
-		rejected.RiskChain = notAdjudicated.RiskChain
-		rejected.RiskChain.Verdict = "rejected"
-		assert.Error(t, checkManualOrderChainStillUnadjudicated(rejected))
+	t.Run("退回零风控（not_adjudicated）⇒ 红（边界门被摘掉）", func(t *testing.T) {
+		back := orderChainProbe{}
+		back.RiskChain = today.RiskChain
+		back.RiskChain.Verdict = "not_adjudicated"
+		back.RiskChain.Evaluated = 0
+		back.RiskChain.NotEvaluated = 6
+		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(back))
 	})
 
-	t.Run("verdict 说未裁决但计数不为 0 ⇒ 红（结论与计数不得矛盾）", func(t *testing.T) {
-		inconsistent := orderChainProbe{}
-		inconsistent.RiskChain = notAdjudicated.RiskChain
-		inconsistent.RiskChain.Evaluated = 2
-		assert.Error(t, checkManualOrderChainStillUnadjudicated(inconsistent))
+	t.Run("被拒的订单 ⇒ 红（交易栈上不应出现被拒的单）", func(t *testing.T) {
+		rejected := orderChainProbe{}
+		rejected.RiskChain = today.RiskChain
+		rejected.RiskChain.Verdict = "rejected"
+		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(rejected))
 	})
 
 	t.Run("响应里没有 risk_chain ⇒ 红（不许把「没接线」读成「没问题」）", func(t *testing.T) {
-		assert.Error(t, checkManualOrderChainStillUnadjudicated(orderChainProbe{}))
+		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(orderChainProbe{}))
 	})
 }
 
@@ -171,7 +174,8 @@ func TestManualOrderChain_RealStack(t *testing.T) {
 	assert.Equal(t, "manual_order", probe.RiskChain.Preset)
 
 	// 判据本体：一旦有人接上真判的门，这里会红并点名该改哪张单。
-	assert.NoError(t, checkManualOrderChainStillUnadjudicated(probe))
+	// 判据本体：一旦门数或结论变了，这里会红并点名该改哪张单。
+	assert.NoError(t, checkManualOrderChainAdjudicatedByBounds(probe))
 }
 
 func truncate(s string, n int) string {

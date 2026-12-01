@@ -51,7 +51,9 @@ func NewOrderChain(cfg OrderChainConfig) (*OrderChain, error) {
 	chain := &OrderChain{configured: map[Gate]bool{}}
 
 	if cfg.Bounds.BoundsVersion != "" {
-		if err := cfg.Bounds.Validate(); err != nil {
+		// 按门校验（ADR-046 补篇 §11）：权重/杠杆组在边界门适用时必须齐；
+		// 参与率只在流动性门适用时要求（见下方 configured[GateLiquidity]）。
+		if err := cfg.Bounds.ValidateWeightLeverage(); err != nil {
 			return nil, err
 		}
 		chain.bounds = cfg.Bounds
@@ -89,11 +91,23 @@ func NewOrderChain(cfg OrderChainConfig) (*OrderChain, error) {
 		chain.configured[GateTurnover] = true
 	}
 	if cfg.Bounds.BoundsVersion == "" {
-		// 未配置边界时，流动性闸没有参与率上限可用：把它标成未配置，让
-		// `Evaluate` 对「声明适用却没配置」的组合报装配错误（而不是悄悄跳过）。
+		// 未配置边界时，边界门与流动性门都不可装配：让 `Evaluate` 对
+		// 「声明适用却没配置」的组合报装配错误（而不是悄悄跳过）。
 		chain.configured[GateLiquidity] = false
 	} else {
-		chain.configured[GateLiquidity] = true
+		// 装配期按门校验（ADR-046 补篇 §11）：权重/杠杆组在边界门适用时必须齐；
+		// 参与率只在流动性门适用时要求 —— 参与率 0 视为「本链不含流动性门」，
+		// 不为它编造上限。
+		if err := cfg.Bounds.ValidateWeightLeverage(); err != nil {
+			return nil, err
+		}
+		chain.configured[GateBounds] = true
+		if cfg.Bounds.ParticipationCap != 0 {
+			if err := cfg.Bounds.ValidateParticipation(); err != nil {
+				return nil, err
+			}
+			chain.configured[GateLiquidity] = true
+		}
 	}
 	return chain, nil
 }
@@ -450,7 +464,7 @@ func (s *clipState) applyTurnover() error {
 
 // applyBounds 执行硬边界的可裁剪部分（权重上限），杠杆越界是**拒绝**（不可裁剪）。
 func (s *clipState) applyBounds(bounds Bounds) (string, error) {
-	if err := bounds.Validate(); err != nil {
+	if err := bounds.ValidateWeightLeverage(); err != nil {
 		return "", failClip(GateBounds, "%s", err)
 	}
 	if s.req.Symbol == "" {
@@ -480,6 +494,9 @@ func (s *clipState) applyBounds(bounds Bounds) (string, error) {
 
 // applyLiquidity 执行流动性约束（ADT 未知即拒；参与率超限即裁；不足 1 股即拒）。
 func (s *clipState) applyLiquidity(bounds Bounds) (string, error) {
+	if err := bounds.ValidateParticipation(); err != nil {
+		return "", failClip(GateLiquidity, "%s", err)
+	}
 	if !positive(s.req.ADT) || !finite(s.req.ADT) {
 		return "", failClip(GateLiquidity,
 			"risk: %s 的 ADT 未知（%v）—— 未知流动性不得视为无约束，拒绝执行（V-34）", s.req.Symbol, s.req.ADT)

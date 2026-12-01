@@ -147,21 +147,52 @@ type createOrderResponse struct {
 	RiskChain *riskChainReport `json:"risk_chain,omitempty"`
 }
 
+// accountFacts 暴露 CheckOrder 的账户事实读取面（权重与参考价的**单一来源**）。
+//
+// 生产实现是 `*risk.StandardRiskEngine`；拿不到就返回 nil，由调用方按
+// 「硬边界门无法裁决」拒绝（503），绝不退化成「权重 0 合法」。
+func (h *ExecutionHandler) accountFacts() risk.AccountFacts {
+	provider, ok := h.riskGate.(interface{ AccountFacts() risk.AccountFacts })
+	if !ok {
+		return nil
+	}
+	return provider.AccountFacts()
+}
+
 // evaluateOrderChain 用**当前来源的适用集**跑一次闸门链。
 //
 // 返回 (report, reason, err)：reason 非空 = 业务拒绝；err 非 nil = 装配错误（503）。
-func (h *ExecutionHandler) evaluateOrderChain(req createOrderRequest) (*riskChainReport, string, error) {
+func (h *ExecutionHandler) evaluateOrderChain(ctx context.Context, req createOrderRequest) (*riskChainReport, string, error) {
 	if h.orderChain == nil {
 		return nil, "", nil
 	}
-	// 手工单只提供它能证明的事实（标的、价格）。权重/ADT/权益刻意留零：它们不被
-	// 任何「适用」闸门消费；一旦有人把某道门改成适用而链上没有配置，
-	// `OrderChain.Evaluate` 会以装配错误拒绝（503），而不是拿零去算。
-	decision, err := h.orderChain.Evaluate(risk.OrderChainRequest{
-		Source: risk.SourceManualOrder,
-		Symbol: req.Symbol,
-		Price:  req.Price,
-	})
+	// 手工单只提供它能证明的事实：标的、价格，以及**硬边界门**需要的目标权重。
+	// 权重用 `quantity × 参考价 / 权益`，权益与参考价来自 `CheckOrder` 同一个
+	// `PortfolioReader`（单一来源，不在 handler 里另算市值）。ADT/时戳/冷却/换手
+	// 仍留零：它们不被任何「适用」闸门消费；一旦有人把某道门改成适用而链上没有
+	// 配置，`OrderChain.Evaluate` 会以装配错误拒绝（503），而不是拿零去算。
+	chainReq := risk.OrderChainRequest{
+		Source:   risk.SourceManualOrder,
+		Symbol:   req.Symbol,
+		Leverage: risk.ManualOrderLeverage,
+		Price:    req.Price,
+	}
+	// 手工单的适用集里有硬边界门：没有账户事实就判不了，不许拿零权重通过。
+	facts := h.accountFacts()
+	if facts == nil {
+		return nil, "", errors.New(
+			"风险: 账户事实读取面不可用（riskGate 不提供 AccountFacts）—— 硬边界门无法裁决，拒绝上报（不把未知当成权重 0）")
+	}
+	weight, refPrice, equity, err := risk.OrderTargetWeight(ctx, facts, req.Symbol, req.Quantity, req.Price)
+	if err != nil {
+		// 折不出权重 ⇒ 硬边界门无法裁决。这不是「权重 0 合法」，按依赖不可用
+		// 拒绝（503），不回 201。
+		return nil, "", err
+	}
+	chainReq.TargetWeight = weight
+	chainReq.Price = refPrice
+	chainReq.Equity = equity
+	decision, err := h.orderChain.Evaluate(chainReq)
 	if err != nil {
 		return nil, "", err
 	}
@@ -362,7 +393,7 @@ func (h *ExecutionHandler) createOrder(c *gin.Context) {
 	// V-42.P4：整链裁决（手工单按自己的适用集：未评估的门如实报告，不冒充通过）。
 	// 位置在 CheckOrder 之后：订单级硬规则（数量/停牌/单票权重）最便宜，先拒掉
 	// 明确的坏单；整链结论随响应返回，供审计与前端展示「哪几道评估了」。
-	chainReport, chainReason, chainErr := h.evaluateOrderChain(req)
+	chainReport, chainReason, chainErr := h.evaluateOrderChain(ctx, req)
 	if chainErr != nil {
 		h.logger.Error().Err(chainErr).Str("symbol", req.Symbol).
 			Msg("order gate chain failed to evaluate — order NOT submitted")

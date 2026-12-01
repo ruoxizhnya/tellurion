@@ -119,10 +119,20 @@ func TestGatePresetGolden(t *testing.T) {
 	manual := ManualOrderPreset()
 	require.NoError(t, manual.Validate())
 	assert.Equal(t, SourceManualOrder, manual.Source)
-	assert.Empty(t, manual.Applicable,
-		"手工单今天没有一条输入腿；给某道门开适用必须同时接上触发源（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES）")
-	require.Len(t, manual.NotEvaluated, len(GateOrderSteps()), "每一道门都要写明为什么没评估")
+	var manualGates []Gate
+	for _, step := range manual.Applicable {
+		manualGates = append(manualGates, step.Gate)
+	}
+	// 2026-12-01：硬边界门接线（输入腿已在场），其余五道仍缺触发源。
+	assert.Equal(t, []Gate{GateBounds}, manualGates,
+		"手工单今天只有硬边界能真判；再给一道开适用必须同时接上触发源与判据（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES）")
+	require.Len(t, manual.NotEvaluated, len(GateOrderSteps())-len(manual.Applicable),
+		"每一道未适用的门都要写明为什么没评估")
 	for _, step := range GateOrderSteps() {
+		if step.Gate == GateBounds {
+			assert.Empty(t, manual.NotEvaluated[step.Gate], "已适用的门不得再写「不适用」原因")
+			continue
+		}
 		reason := manual.NotEvaluated[step.Gate]
 		assert.NotEmpty(t, strings.TrimSpace(reason), "%s 缺少不适用原因 —— 缺省不得等于跳过", step.Gate)
 		assert.Contains(t, reason, "CORE-V2-W5-V42-MANUAL-ORDER-SOURCES",

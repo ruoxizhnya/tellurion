@@ -477,7 +477,7 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 			championFreeze, _ = champion.NewV1Freeze(freezeStore)
 		}
 	}
-	NewChampionHandler(championFreeze, newFactorStageSource(factorLedger), deps.Logger).RegisterRoutes(router)
+	NewChampionHandler(championFreeze, newFactorStageSource(factorLedger, newChampionEvidencePackReader(deps.Logger)), deps.Logger).RegisterRoutes(router)
 	// SVC-CORE-DATA-RETIRE（2026-11-08）：QT-67 的交易日历 / 上市窗口只读端点
 	// 读 trading_calendar / stocks，两表已随数据面退役；该读面回归数据服务的
 	// 已登记路由（G3 逐条处置），本进程不再注册。
@@ -517,25 +517,50 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 	// P1a④（ODR-075 D1）：手工下单与 ExecEngine.Submit 共用同一个同步裁决
 	// 闸门。deps.RiskGate 为 nil 时 createOrder 返回 503（fail-closed），
 	// 不留「没闸门就直接报送」的旁路。
-	// V-42.P4：闸门链从 HTTP 入口被真的走到（顺序单点在 pkg/risk）。手工单按
-	// `SourceManualOrder` 声明适用集：今天六道门都没有输入腿，全部落第三态并在
-	// 响应/日志里逐条写原因。补触发源是 P0 前置单
-	// CORE-V2-W5-V42-MANUAL-ORDER-SOURCES（补触发源，不补默认值）。
+	// V-42.P4：闸门链从 HTTP 入口被真的走到（顺序单点在 pkg/risk）。
 	//
-	// 空配置可装配：手工单没有任何「适用」闸门要消费配置；一旦有人把某道门改成
-	// 适用而链上没有配置，`Evaluate` 会以装配错误拒绝（503），不会拿零值去算。
-	orderChain, chainErr := risk.NewOrderChain(risk.OrderChainConfig{})
-	if chainErr != nil {
-		deps.Logger.Fatal().Err(chainErr).Msg("order gate chain assembly failed")
+	// 2026-12-01 起手工单的硬边界门（V-33）**真判**：它的输入腿已在场 —— 单票权重
+	// 上限与版本来自 `CheckOrder` 同一份限额（`ManualOrderBounds`），目标权重由
+	// handler 用 `quantity × 参考价 / 权益` 从同一个 `PortfolioReader` 折出。
+	// 其余五道（新鲜度/熔断/冷静期/换手/流动性）仍缺生产者或取数口，逐门报
+	// `not_evaluated`，不补默认值。台账：CORE-V2-W5-V42-MANUAL-ORDER-SOURCES。
+	var orderChain *risk.OrderChain
+	stdGate, gateOK := deps.RiskGate.(*risk.StandardRiskEngine)
+	switch {
+	case deps.RiskGate == nil:
+		// 无风控依赖的装配（最小装配/测试）：不接线，并在启动日志里说清
+		// —— 这种装配下的响应没有 risk_chain，e2e 会如实报「未验证」。
+		deps.Logger.Warn().Msg("risk gate not wired: order gate chain skipped (no RiskGate in deps)")
+	case !gateOK:
+		// 有风控但类型不对 = 装配错误，宁可起不来（缺闸门不等于放行）。
+		deps.Logger.Fatal().Msg("manual-order bounds assembly failed: risk gate is not *risk.StandardRiskEngine")
+	default:
+		// 限额与 `CheckOrder` 同源：从同一个 StandardRiskEngine 的 Policy 取，
+		// 不在装配层另读一份配置（否则权重上限会有两个真相）。
+		manualBounds, boundsErr := risk.ManualOrderBounds(stdGate.Policy())
+		if boundsErr != nil {
+			// 拿不到权重上限或版本 ⇒ 不许装配这道门（宁可起不来，也不要悄悄判不了）。
+			deps.Logger.Fatal().Err(boundsErr).Msg("manual-order bounds assembly failed")
+		}
+		chain, chainErr := risk.NewOrderChain(risk.OrderChainConfig{Bounds: manualBounds})
+		if chainErr != nil {
+			deps.Logger.Fatal().Err(chainErr).Msg("order gate chain assembly failed")
+		}
+		orderChain = chain
+
+		manualPreset := risk.ManualOrderPreset()
+		deps.Logger.Info().
+			Str("gate_order_version", risk.GateOrderVersion).
+			Str("gate_order_hash", risk.GateOrderHash()).
+			Str("bounds_version", manualBounds.BoundsVersion).
+			Str("bounds_hash", manualBounds.VersionHash()).
+			Float64("max_position_weight", manualBounds.MaxPositionWeight).
+			Float64("max_leverage", manualBounds.MaxLeverage).
+			Int("gates_evaluated", len(manualPreset.Applicable)).
+			Int("gates_not_evaluated", len(manualPreset.NotEvaluated)).
+			Str("pending_prerequisite", "CORE-V2-W5-V42-MANUAL-ORDER-SOURCES").
+			Msg("order gate chain wired for manual orders (bounds adjudicated; fresh/breaker/cooldown/turnover/liquidity report not_evaluated, never pass)")
 	}
-	manualPreset := risk.ManualOrderPreset()
-	deps.Logger.Info().
-		Str("gate_order_version", risk.GateOrderVersion).
-		Str("gate_order_hash", risk.GateOrderHash()).
-		Int("gates_evaluated", len(manualPreset.Applicable)).
-		Int("gates_not_evaluated", len(manualPreset.NotEvaluated)).
-		Str("pending_prerequisite", "CORE-V2-W5-V42-MANUAL-ORDER-SOURCES").
-		Msg("order gate chain wired for manual orders (sources for fresh/breaker/cooldown/turnover/bounds/liquidity not wired yet — reported per-gate, not treated as pass)")
 	NewExecutionHandler(deps.ExecutionTrader, deps.Logger, deps.EmergencyToken,
 		WithExecutionAuth(deps.AuthSvc), WithExecutionRiskGate(deps.RiskGate),
 		WithExecutionOrderChain(orderChain)).RegisterRoutes(router)
