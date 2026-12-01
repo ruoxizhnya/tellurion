@@ -45,6 +45,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 // registryGuardBacktestDir 是被整体扫描的执行路径目录（相对仓库根）。
@@ -95,8 +97,7 @@ func TestRegistryGetGuardSeesTheExecutionPath(t *testing.T) {
 			backtestFiles++
 		}
 	}
-	assert.GreaterOrEqual(t, backtestFiles, 20,
-		"pkg/backtest 生产文件只扫到 %d 个，明显低于实际规模（引擎侧至少 20 个）——扫描面坏了", backtestFiles)
+	scan.RequireScanned(t, backtestFiles, 20, "pkg/backtest 生产文件（注册表共享实例扫描）")
 }
 
 // TestProviderImplementationResolvesInstancesPerRun 执行「证」那一侧：

@@ -39,6 +39,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 // engineGuardDir 是被扫描的目录（相对仓库根）。run 流程全在这儿。
@@ -185,8 +187,7 @@ func TestEngineSeedWriteGuardSeesTheAssemblyWrites(t *testing.T) {
 			backtestFiles++
 		}
 	}
-	assert.GreaterOrEqual(t, backtestFiles, 20,
-		"pkg/backtest 生产文件只扫到 %d 个，明显低于实际规模——扫描面坏了", backtestFiles)
+	scan.RequireScanned(t, backtestFiles, 20, "pkg/backtest 生产文件（run 状态写点扫描）")
 
 	// 五个种子各自的装配写点都要在（少一个是漏判的形状）。
 	for _, want := range []string{"SetFundamentals", "SetListingWindows", "SetIntradaySnapshot", "LoadOHLCVInMemory", "LoadFactorCache"} {

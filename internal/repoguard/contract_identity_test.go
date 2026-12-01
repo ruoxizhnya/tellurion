@@ -53,6 +53,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 // contractsModulePath 是本护栏的核保对象，写死是故意的：契约仓改名属跨仓决策。
@@ -343,9 +345,7 @@ func TestMigratedPathsNotReadBySidecarCode(t *testing.T) {
 
 	// 正证据：扫到东西了才谈得上「没命中」。Python 面若整体消失（改名 / 移目录），
 	// 这条腿会因为一条都没匹配到而恒绿 —— 那是假绿，先钉住文件数。
-	require.GreaterOrEqual(t, pyFiles, minPythonFiles,
-		"只扫到 %d 个 .py（下限 %d）—— Python 面变了还是扫描根走偏了？本条腿会因走空而假绿",
-		pyFiles, minPythonFiles)
+	scan.RequireScanned(t, pyFiles, minPythonFiles, "Python 文件（契约身份扫描）")
 	sort.Strings(hits)
 	assert.Empty(t, hits,
 		"这些 Python 文件还在引用已整包迁到 %s 的旧路径 —— 按路径读文件的腿会当场 "+

@@ -22,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 // dslHostRoots 是 DSL 宿主的定义（相对仓根）。
@@ -97,8 +99,6 @@ func TestDSLExecutionBoundary(t *testing.T) {
 		"I-V09.P6：DSL 宿主不得 import 执行面/控制面 —— 执行逻辑不许进 DSL，研究产物只能以值/信号穿过显式边界：\n%s",
 		strings.Join(violations, "\n"))
 
-	require.GreaterOrEqual(t, scannedFiles, minDSLHostFiles,
-		"只扫到 %d 个 Go 文件（下限 %d）—— 扫描根走偏了还是 DSL 宿主被搬走了？本守卫会因走空而假绿",
-		scannedFiles, minDSLHostFiles)
+	scan.RequireScanned(t, scannedFiles, minDSLHostFiles, "Go 文件（DSL 宿主 import 扫描）")
 	require.Positive(t, scannedImps, "一条 import 都没读到 —— 解析面坏了")
 }

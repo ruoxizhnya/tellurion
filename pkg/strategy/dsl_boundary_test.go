@@ -92,9 +92,7 @@ func TestDSLBoundary(t *testing.T) {
 			strings.Join(violations, "\n"))
 	}
 	// 正向腿：真扫到了源码才谈得上「零命中」。
-	if scannedFiles < 10 {
-		t.Fatalf("只扫到 %d 个 Go 文件（下限 10）—— 扫描根走偏，本守卫会因走空而假绿", scannedFiles)
-	}
+	scan.RequireScanned(t, scannedFiles, 10, "Go 文件（DSL 边界扫描）")
 	if scannedImports == 0 {
 		t.Fatal("一条 import 都没读到 —— 解析面坏了")
 	}

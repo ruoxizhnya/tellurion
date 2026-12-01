@@ -32,6 +32,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 // executionPlaneRoots 是执行面的定义（相对仓根）。
@@ -125,9 +127,7 @@ func TestExecutionPlaneImports(t *testing.T) {
 		strings.Join(violations, "\n"))
 
 	// 正向腿：真扫到了东西才谈得上「没命中」。
-	require.GreaterOrEqual(t, scannedFiles, minExecutionPlaneFiles,
-		"只扫到 %d 个 Go 文件（下限 %d）—— 扫描根走偏了还是执行面被搬走了？本守卫会因走空而假绿",
-		scannedFiles, minExecutionPlaneFiles)
+	scan.RequireScanned(t, scannedFiles, minExecutionPlaneFiles, "Go 文件（执行面 import 扫描）")
 	require.Positive(t, scannedImps, "一条 import 都没读到 —— 解析面坏了")
 }
 

@@ -29,6 +29,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"tellurion/pkg/testutil/scan"
 )
 
 // retiredAITables 是 SVC-CORE-AI-RETIRE 退役的七张表（材料 §4.7）。
@@ -123,7 +125,5 @@ func TestNoProductionWritesToRetiredAITables(t *testing.T) {
 		t.Fatalf("遍历仓库失败: %v", err)
 	}
 	// 正向对照：扫描本身必须真的扫到了文件，否则零命中毫无意义。
-	if scanned < 100 {
-		t.Fatalf("只扫到 %d 个生产 Go 文件 —— 遍历路径失效，护栏假绿，检查 repoRoot 返回值", scanned)
-	}
+	scan.RequireScanned(t, scanned, 100, "生产 Go 文件（AI 遗留表退役扫描）")
 }
