@@ -69,6 +69,9 @@ func (b *RegistrationBook) Transition(name cdom.FactorType, versionHash string, 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if err := b.guardWritable("transition"); err != nil {
+		return nil, err
+	}
 	reg, ok := b.byNameHash[name][versionHash]
 	if !ok {
 		return nil, fmt.Errorf("factor %q: version %s not registered; nothing to transition", name, versionHash)
@@ -146,6 +149,9 @@ func (b *RegistrationBook) signOff(name cdom.FactorType, versionHash string, to 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if err := b.guardWritable("sign-off"); err != nil {
+		return nil, err
+	}
 	reg, ok := b.byNameHash[name][versionHash]
 	if !ok {
 		return nil, fmt.Errorf("factor %q: version %s not registered; nothing to sign off", name, versionHash)

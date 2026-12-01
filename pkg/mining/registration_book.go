@@ -21,6 +21,13 @@ import "tellurion/pkg/domain"
 // 改哈希（版本纪律），原样重放同一版是幂等而非新增。
 var ErrRegistrationDuplicate = fmt.Errorf("factor version already registered")
 
+// ErrLedgerFrozen：账本因一致性事故被冻结，拒绝一切新变更（I-V13.P5）。
+//
+// 冻结是**事故响应**而不是常规状态：回滚后校验发现账本与预期不符（钉住引用
+// 失了、或回滚版本仍被解析）时，继续接受登记/迁移只会把错误埋得更深。
+// 解冻必须走人工流程（本包不提供自动解冻）。
+var ErrLedgerFrozen = fmt.Errorf("factor ledger is frozen after an integrity incident")
+
 // RegistrationBook 是因子登记的进程内账本。
 //
 // 并发安全（REV-03）：它是**可变**账本——Register/Rollback 直接改
@@ -36,13 +43,42 @@ type RegistrationBook struct {
 	// 避免 map 遍历的随机性破坏确定性）。
 	ordered []*domain.FactorRegistration
 	audit   []domain.RegistrationAuditEntry
+	// frozen / frozenReason 是事故冻结状态（I-V13.P5）；零值 = 正常。
+	frozen       bool
+	frozenReason string
+	// verifyRollback 是回滚后的解析校验；单测可替换以钉住「校验失败即冻结」。
+	verifyRollback func(b *RegistrationBook, name cdom.FactorType, versionHash string) error
 }
 
 // NewRegistrationBook 构造空账本。
 func NewRegistrationBook() *RegistrationBook {
 	return &RegistrationBook{
-		byNameHash: make(map[cdom.FactorType]map[string]*domain.FactorRegistration),
+		byNameHash:     make(map[cdom.FactorType]map[string]*domain.FactorRegistration),
+		verifyRollback: verifyRollbackInvariants,
 	}
+}
+
+// Frozen 返回账本是否因一致性事故被冻结，以及原因。
+func (b *RegistrationBook) Frozen() (bool, string) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.frozen, b.frozenReason
+}
+
+// Freeze 冻结账本：之后一切登记/迁移/回滚都被拒（事故响应入口，人工调用）。
+func (b *RegistrationBook) Freeze(reason string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.frozen = true
+	b.frozenReason = reason
+}
+
+// guardWritable 在写路径最前面检查冻结状态（调用方持有写锁）。
+func (b *RegistrationBook) guardWritable(what string) error {
+	if !b.frozen {
+		return nil
+	}
+	return fmt.Errorf("%w: %s 被拒（冻结原因：%s）", ErrLedgerFrozen, what, b.frozenReason)
 }
 
 // NewRegistrationBookFrom 用一批已存在的登记（如从库回读）重建账本，
@@ -81,6 +117,9 @@ func NewRegistrationBookFrom(regs []domain.FactorRegistration) (*RegistrationBoo
 func (b *RegistrationBook) Register(def domain.FactorDefinition, registrar, reason string, at time.Time) (*domain.FactorRegistration, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if err := b.guardWritable("register"); err != nil {
+		return nil, err
+	}
 	reg := &domain.FactorRegistration{
 		Definition:   def,
 		VersionHash:  def.VersionHash(),
@@ -122,9 +161,16 @@ func (b *RegistrationBook) Register(def domain.FactorDefinition, registrar, reas
 // 只有**可解析**（approved / production）的版本能回滚——draft/screened 之类
 // 本来就没参与计算，谈不上回滚。找不到版本、状态不可回滚、已回滚、或
 // 缺 actor（审计「谁」）都 fail-closed 报错。
+//
+// 回滚后立即做解析校验（I-V13.P5）：回滚版本不得再被「新引用」解析到，且
+// 按 (名, 版本哈希) 钉住的历史引用必须仍能命中。任一不成立 = 账本一致性事故，
+// 立即冻结（拒绝后续一切写），错误里带上冻结原因——继续写只会把错误埋更深。
 func (b *RegistrationBook) Rollback(name cdom.FactorType, versionHash, actor, reason string, at time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if err := b.guardWritable("rollback"); err != nil {
+		return err
+	}
 	byHash := b.byNameHash[name]
 	reg, ok := byHash[versionHash]
 	if !ok {
@@ -153,6 +199,36 @@ func (b *RegistrationBook) Rollback(name cdom.FactorType, versionHash, actor, re
 		Detail:      "new references will no longer resolve this version; pinned (historical) references still hit",
 		At:          at,
 	})
+
+	if err := b.verifyRollback(b, name, versionHash); err != nil {
+		b.frozen = true
+		b.frozenReason = fmt.Sprintf("rollback of %s@%s failed post-rollback resolution verification: %v", name, versionHash, err)
+		return fmt.Errorf("%w: %s", ErrLedgerFrozen, b.frozenReason)
+	}
+	return nil
+}
+
+// verifyRollbackInvariants 是回滚后的解析校验（调用方持有写锁，直接读字段）。
+func verifyRollbackInvariants(b *RegistrationBook, name cdom.FactorType, versionHash string) error {
+	var latest *domain.FactorRegistration
+	for _, reg := range b.ordered {
+		if reg.Definition.Name != name || !reg.Status.Resolvable() {
+			continue
+		}
+		if latest == nil || reg.RegisteredAt.After(latest.RegisteredAt) {
+			latest = reg
+		}
+	}
+	if latest != nil && latest.VersionHash == versionHash {
+		return fmt.Errorf("rolled-back version still resolves for new references")
+	}
+	reg, ok := b.byNameHash[name][versionHash]
+	if !ok {
+		return fmt.Errorf("rolled-back version disappeared from the ledger")
+	}
+	if reg.VersionHash != versionHash {
+		return fmt.Errorf("pinned resolution of %s returned %s instead of %s", name, reg.VersionHash, versionHash)
+	}
 	return nil
 }
 
