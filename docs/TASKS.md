@@ -42,14 +42,16 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **破坏验证（临时 worktree，4 条红 → 逐字节还原绿）**：① `CaptureArrival` 的 nil 源返回 captured 0 ⇒ 缺来源用例红；② `EncodeArrivalPrice` 把 uncovered 编码成 0 ⇒ `TestEncodeArrivalPrice/uncovered` 红；③ `wireReq` 不带 `ArrivalPrice` ⇒ 写侧上 wire 用例红；④ `CapturePriceAt` 去掉来源必填 ⇒ 缺来源用例红。
   - **未覆盖（如实）**：真实实时 feed 未接线（core 无生产 quote feed），因此生产订单当前一律 uncovered + 原因；`GetOrder` 读回带只有值、没有来源/时戳（wire 契约如此），provenance 只保存在于本次下单结果与（将来的）账本写点。
 
-### CORE-V2-W5-V42-MANUAL-ORDER-SOURCES · 手工单剩余五道闸门的输入腿（触发源/取数口）[P0] ⏸ 2026-12-01 更新
+### CORE-V2-W5-V42-MANUAL-ORDER-SOURCES · 手工单剩余四道闸门的输入腿（触发源/取数口）[P0] ⏸ 2026-12-01 更新
 
 > 档 5（v2 门禁）· 来源：2026-12-01 上级裁决「`OrderChain.Evaluate` 必须从 HTTP 入口被走到；但『走到』不等于每道闸门对每一类订单都适用……未评估的闸门不得显示成通过，也不得因为缺输入就把整单拒掉；『手工单缺预测/ADT/熔断触发源』按 P0 前置单登记，写清**补的是触发源，不是补一个默认值**」· 前置：`pkg/risk` 闸门链与顺序版本化已落（`docs/design/adr-046-amendment-gate-order.md`）
 >
-> **2026-12-01 进展：硬边界（V-33）已从「不适用」转为真判。** 依据是它的输入腿本来就在场 —— 单票权重上限与版本来自 `CheckOrder` 同一份限额（`risk.ManualOrderBounds`），目标权重由 handler 用 `quantity × 参考价 / 权益` 从同一个 `PortfolioReader` 折出。手工单现在 `verdict=adjudicated`、`evaluated=1`。**剩余五道**仍不适用，原因见下。
+> **2026-12-01 进展：硬边界（V-33）已从「不适用」转为真判。** 依据是它的输入腿本来就在场 —— 单票权重上限与版本来自 `CheckOrder` 同一份限额（`risk.ManualOrderBounds`），目标权重由 handler 用 `quantity × 参考价 / 权益` 从同一个 `PortfolioReader` 折出。手工单现在 `verdict=adjudicated`、`evaluated=1`。
+>
+> **2026-12-01 第二笔：熔断（V-36）已适用，但只裁决接管态。** 接管态读面（`quant.risk_breaker_state`）已在，装配期挂上并启动加载；`active`/读不到 ⇒ `reject`，`clear` ⇒ **仍记 `not_evaluated`**（阈值触发因无权益观测生产者为不可判）。故 `evaluated` 仍是 1、`not_evaluated` 由 5 变 4 —— 查过一半不算判过，这是计数的诚实代价（见 ADR-046 §12）。**剩余四道**（新鲜度/冷静期/换手/流动性）仍不适用，原因见下。
 
-- **① 目标**：让 HTTP 手工单（`POST /api/execution/orders`）在 `risk.SourceManualOrder` 下把**剩余五道**（新鲜度/熔断/冷静期/换手/流动性）从 `not_evaluated` 变成「逐门有真实输入」——**补的是触发源/取数口**，不是给闸门填默认值。
-- **② 上下文（2026-12-01 实测，事实）**：`ExecutionHandler.createOrder` 只有 symbol/side/type/qty/price；`risk.RiskEngine.CheckOrder` 裁订单（数量/停牌/单票权重），不带参数包语义。剩余五道的输入腿现状：输入新鲜度（无预测；参考价端口与交易时钟判据已由 `CORE-V2-W5-V42-FRESHNESS-ASOF` 补上，仍缺**带时戳的行情生产者**）／熔断（生产装配没有喂 `BreakerState.Observe` 的权益曲线生产者；持久化接管标志与读面已由 `CORE-V2-W5-V36-BREAKER-TAKEOVER` 落地，仍缺的是观测生产者）／冷静期（无标的/策略冷却触发源）／换手（无日度记账面与当日权益归属）／流动性（无 ADT 取数口；`ComputeADT` 在 `pkg/backtest`，`pkg/risk` 不能 import，必须由调用方按单一口径算好传入）。
+- **① 目标**：让 HTTP 手工单（`POST /api/execution/orders`）在 `risk.SourceManualOrder` 下把**剩余四道**（新鲜度/冷静期/换手/流动性）从 `not_evaluated` 变成「逐门有真实输入」——**补的是触发源/取数口**，不是给闸门填默认值。（熔断已于 2026-12-01 接上接管态，只剩阈值触发这一半缺生产者。）
+- **② 上下文（2026-12-01 实测，事实）**：`ExecutionHandler.createOrder` 只有 symbol/side/type/qty/price；`risk.RiskEngine.CheckOrder` 裁订单（数量/停牌/单票权重），不带参数包语义。剩余四道的输入腿现状：输入新鲜度（无预测；参考价端口与交易时钟判据已由 `CORE-V2-W5-V42-FRESHNESS-ASOF` 补上，仍缺**带时戳的行情生产者**）／**熔断已接（2026-12-01）：接管态读面接进手工单链，只裁决接管态；仍缺权益观测生产者，阈值触发不可判**／冷静期（无标的/策略冷却触发源）／换手（无日度记账面与当日权益归属）／流动性（无 ADT 取数口；`ComputeADT` 在 `pkg/backtest`，`pkg/risk` 不能 import，必须由调用方按单一口径算好传入）。
 - **③ 要求（重开后）**：① 每个触发源都要有**生产者**（谁在什么时候喂观测/触发/预算开账），没有生产者不许把该门改成适用；② `ManualOrderPreset()` 的适用集只能与触发源同批扩，改一条必须同时改 golden 用例、`e2e/v2/TestManualOrderChain_RealStack`（它断言 `evaluated==1`）与 ADR 台账；③ 闸门需要的数拿不到时仍然 fail-closed（该门拒绝），不得退化成「无约束」。
 - **④ 约束与非目标**：**不为凑「全绿」造默认值**（默认 ADT、默认熔断未触发、默认冷却未命中都属于把不可判洗成可判）；杠杆口径已作为**结构性事实**处理（本通道无融资字段，`risk.ManualOrderLeverage`），谁加融资字段必须同批接上这道门；不改 `CheckOrder` 的职责边界（ADR-046 §5.4）；不把 `pkg/backtest` 的 ADT 算法复制进 `pkg/risk`。
 - **⑤ 验收（重开后）**：`ManualOrderPreset()` 中每道「适用」门都有真实输入来源的文件/行号或守卫；`go test ./pkg/risk -run 'TestGatePresetGolden|TestOrderChain'`、`go test ./cmd/analysis -run TestExecution_OrderChain` 与 `./e2e/v2 -run TestManualOrderChain` 同步更新并通过；把任一门的输入源摘掉 ⇒ 对应用例红。
@@ -1311,19 +1313,20 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **⑤ 验收**：`go test ./internal/champion -run TestStageGate -v` 真跑，7 组子用例：逐级晋级放行、**跳级被拒**（证据齐全也拒）、**回退走中间态**（`production→draft` 必拒并点名 shadow）、**证据缺失被拒**（影子/OOS/回退记录/身份/`run_spec_hash` 逐项点名）、版本不符、对照未做完·样本内·指标未达标、同阶段与词表外阶段。
   **`I-V43.P1` 的「五要素逐项」补记（2026-12-01）**：设计该行写的是「五要素逐项 + OOS + 可复现」，此前 ⑤ 只覆盖 OOS/可复现，五要素在代码里没有落点。已补 `V1Elements`（文件湖 / 宽表 / 事件引擎 / 风控防火墙 / OOS+身份）与 `checkV1Elements`，进入 production 时逐项点名 `v1_elements.<name>`；设计点名的入口 `go test ./internal/champion -run TestV1Gate -v` 现由 5 组子用例承载：五要素齐备才放行、五项逐项缺失各点名、五项全缺恰好五条不折叠、**OOS 缺席走拒绝分支（`Allowed=false` + `missing_evidence`，不是默认通过）**、draft→shadow 不受 V1 门禁影响（研究阶段不承担上线风险）。
 - **⑥ 边界**：判定是纯函数（无 IO/无状态），证据坐标由调用方从账本/登记面读出后传入；`Allowed=false` 时 `Missing` 与 `Rejections` 同时给出，不早退。**破坏验证**：① 删掉晋级/回退跳级检查 ⇒ 「跳级被拒」「回退走中间态」红；② `missing()` 只记录不拒绝 ⇒ 「证据缺失被拒」红；两次均逐字节还原后绿（文件哈希不变）。
-- **已知边界：真实 HTTP 读面不放行任何晋级（2026-12-01）**：`factorStageSource.Snapshot`（`cmd/analysis/champion_stage_source.go`）只把账本六态投影成阶段，**证据包恒为零值** —— 它不猜影子/OOS/V1 的坐标。因此 `/api/champion/strategies/{id}/transitions/{to}` 在真实读面上必然 `allowed=false` + `missing_evidence`，并逐项点名。缺的四个证据源：
+- **已知边界：真实 HTTP 读面不放行任何晋级（2026-12-01；B3 已把「证据包恒为零值」改掉，见下方补记）**：`factorStageSource.Snapshot`（`cmd/analysis/champion_stage_source.go`）只把账本六态投影成阶段，**证据包恒为零值** —— 它不猜影子/OOS/V1 的坐标。因此 `/api/champion/strategies/{id}/transitions/{to}` 在真实读面上必然 `allowed=false` + `missing_evidence`，并逐项点名。缺的四个证据源：
   1. **strategy 登记面**：`identity` 七项里账本只有 name / version_hash / dataset_snapshot_hash，缺 `run_spec_hash`、`seed`、比较窗口；
   2. **analytics**：影子对照报告正文（`shadow_comparison` 需要指标总条数与未达标条数，账本没有该坐标）；
   3. **orchestration**：OOS 结论正文（账本只有 `oos_report_ref` 坐标，不含「已完成/通过/样本外」结论）；
   4. **E-V44**：V1 五要素验收报告（目前不存在，五要素只能被拦、不能凭空生成）。
   判据：`TestProductionStageSource_DoesNotFabricateEvidence` 钉「读面不造证据 + 闸门逐项点名拒绝」；`TestChampionHandlers` 的放行子用例已改名为「（假 source 造证据；生产读面不放行）」，假 source 类型也改名 `championFabricatingStageSource` 并写明不代表生产通路。**接上任一项证据源后，这条判据里的缺失清单会缩短，必须同步改；不许反过来让读面造证据把它喂绿。** 证据面调查件：`reports/v2/E-V43-1/evidence-surface-survey.md`（只查不改；含四类证据的产出/存储/读面、12 仓扫描、方案 A/B 与代价、`present|absent|unavailable` 失败语义；本单**未裁决**方案，裁决前不施工）。
-- **B4 补记（2026-12-01，`E-V43-1` 的真判据；contracts 升 `v0.19.0`）**：证据包改为携带结论本体 —— 上面「四类里没有一类能诚实喂进闸门」的结论在影子 / OOS 两类上作废。
-  - **契约**：`PackItem` 带 `shadow` / `oos` 结论（typed）；`Pack.Validate` 要求 present 的这两类必须带结论、坐标与结论的 `report_ref`/`report_hash` 一致、过各自 `Validate(run_id)`。`ShadowComparisonPayload` 增 `candidate_version_hash` / `baseline_version_hash`，`OOSPayload` 增 `candidate_version_hash` / `basis`（都必填，**写入时即被拒**）。
-  - **orch**：包把账本载荷解成结论并挂上；解不出 / 缺字段 ⇒ 该类 `unavailable` 并点名（B4 之前的历史行缺 `candidate_version_hash` 就走这条），不补默认值。
-  - **core**：`champion_evidence.go` 把结论原样映射进 `champion.StageRequest`（`Completed` / `Basis` / `MetricsTotal` / `MetricsFailed` / `Passed` / 两个版本哈希），不再对 `present` 报 unavailable；`present` 但结论残缺 ⇒ `unavailable` + 点名，**不填默认值**。
-  - **真判据**：`TestProductionStageSource_RealEvidenceStopsAtIdentityV1` —— 生产 source + 真实包形状（present 且通过）下，闸门 `missing` 里不再出现 `shadow_comparison` / `oos_conclusion`，也不再出现 `comparison_not_done` / `in_sample_basis` / `metrics_not_met` / `oos_not_passed`；只剩 `strategy_identity`、`reproducibility.*`、`v1_elements.*`。`allowed` 仍为 false —— **放行仍被 identity / v1 挡住**（identity 七项不齐、E-V44-2/3 不存在），不为此放松任何别的类，也不再用假 source 冒充通路。
-  - **破坏验证（三仓各一条，均还原后复绿）**：① 包里漏结论 ⇒ orch `TestEvidencePack_PresentCarriesConclusions` 等三条红（contracts `TestPackPresentMustCarryConclusion` 同口径）；② 写入侧跳过 `Validate` ⇒ orch `TestRecordReportEvidence_RejectsIncompleteShadowComparison` 的「缺候选版本 / 缺基线版本」两子用例红；③ core 缺结论时补默认值 ⇒ `TestLedgerClassOf` 与 `TestFactorStageSource_EvidenceClasses/包报_present_但结论残缺` 红。
-  - **仍未通过的只剩 identity / v1**：这两类要真来源（provenance 七项补齐、E-V44-2/3 验收），属另两条，不在 B4。
+- **B3 补记（2026-12-01，`E-V43-1` 的 core 消费腿；contracts 升 `v0.18.0`）**：上面那段「证据包恒为零值」已被改掉。`factorStageSource.Snapshot(ctx, strategy, runID)` 现在合并四类证据、逐类给三态（`present` / `absent` / `unavailable`）：
+  - `strategy_identity`：来源是因子登记面（`CatalogEntry`）。七项里登记面只有 name / version_hash，缺 `run_spec_hash` / `data_version` / `seed` / `comparison` 起止 ⇒ 如实 `absent` 并在 reason 点名缺项，**不合成半份身份**。
+  - `shadow_comparison` / `oos_conclusion`：来源是 orchestration 的 `GET /api/runs/{id}/evidence-pack`（B2）。端点 503 / 超时 / 404 全部传导成 `unavailable`（**读不到 ≠ 没有**）；**`present` 在 core 这一层也只能报 `unavailable`** —— B2 的包只携带 `ref` + `hash`，不携带结论字段（`complete` / `basis` / `metrics_total` / `metrics_failed` / `passed`）与版本绑定，拿 ref 拼半结构会让闸门说出「尚未做完 / 未通过」这种账本并未断言的话。补齐它要扩证据包载荷（另立一条，不在 B3 里「凑」）。
+  - `v1_elements`：E-V44 只有 `reports/v2/E-V44-1/k3-authority-firewall.md`（事件引擎 + 风控两腿），E-V44-2/3 不存在、无机器可读读面 ⇒ `absent` + 原因。
+  - 失败语义：任一类 `unavailable` ⇒ `/transitions/{to}` **503 `evidence_unavailable`** 并逐类带出 `evidence`，**不返回 `allowed`**；`absent` 才进闸门 `missing`，且逐类逐条点名（`missing` 与 `rejections` 等长，不合并成一句）。缺 run 坐标不报 400，而是 `unavailable`（账本按 run 存证据，core 没有「策略→候选 run」的持久登记；坐标由调用方可选 `?run_id=` 给出，openapi 已登记）。
+  - 判据：`go test ./cmd/analysis -run "TestOrchestrationEvidencePackReader|TestLedgerClassOf|TestFactorStageSource|TestProductionStageSource|TestChampionHandlers" -v`。
+  - **破坏验证（独立 worktree，逐条还原后复绿）**：① 把 503 当 `absent` ⇒ `TestOrchestrationEvidencePackReader/503` 红；② 把缺席类别补成零值结构 ⇒ `TestFactorStageSource_EvidenceClasses` 三个子用例 + `TestProductionStageSource_DoesNotFabricateEvidence` 红；③ 把闸门的缺失清单合并成一条（五要素折成 `v1_elements`）⇒ `TestProductionStageSource_DoesNotFabricateEvidence` 与 `TestChampionHandlers/四类缺席` 红。
+  - **仍然不得声称 E-V43-1 通过**：四类里没有一类能诚实喂进闸门（原因见上），生产读面今天到不了「放行」；唯一 `allowed=true` 的用例走的是假 source `championFabricatingStageSource`，注释已写明它不代表生产通路。
 - **给 strategy 仓（`STRATEGY-V2-W5-V43-STAGE-GATE`）**：core 已有 `internal/champion/stage_gate.go`，`I-V43.P1` 的 core 腿落地，重开条件①的 `stage_gate.go` 一半已满足；**另一半 `pkg/router/gate.go` 由 `pkg/router/enable.go` 满足**（2026-12-01，`c5295c0`）：`Gate` 判三条硬判据——OOS 增益成立、训练/评估不重叠、权重摘要可复算，任一不成立即 `ErrNotEnabled`（不是警告后继续），且「算出来」与「生效」分层（`Active` 只能由 `Activate` 用门禁凭证换出，凭证按权重摘要 + 评估段指纹双向绑定，拿 A 的凭证启 B 直接拒）。判据 `go test ./pkg/router -run TestEnablement -v`，证据见 `reports/v2/E-V42-4/blend-oos.md` §5 与同目录 `mutation.log` M4（改回「无增益仍启用」⇒ 红）。**重开条件①至此两半齐备。**
 - **对 strategy 侧两条缺口的判读（2026-12-01，读设计原文后的裁决）**：台账旧句「缺 V2 参数包 + V1 五要素，所以 E-V43-1/E-V43-2 不能声称通过」把两件不同性质的事捆在了一起：
   - **V1 五要素**：设计 `I-V43.P1` 明确要「五要素逐项」，落点在 core `stage_gate.go` —— **该做没做**，本次已补（见 ⑤ 补记与 `TestV1Gate`）。

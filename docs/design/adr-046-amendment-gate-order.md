@@ -216,6 +216,14 @@
 | 适用集只多熔断一道 | `pkg/risk/TestManualOrderPresetWithBreakerTakeover` | 删门/改顺序/留重复原因 ⇒ 红 |
 | 事实自醒 | `e2e/v2/TestManualOrderChainAdjudicated_AssertionIsLive`（无栈可验）+ `_RealStack` | 熔断门退回不适用、clear 记 pass、reason 只写一半、明细缺 breaker 行 ⇒ 各自红 |
 
+### 12.1 后续把 regime 路由接成参数包来源时的硬约束（2026-12-01 裁决）
+
+`I-V08.P4` 的路由结果**不进闸门链**（不新增第七道门、不动 `gate-order-v1`）。它若被用作参数包来源（例如给 `bounds` 提供 `MaxPositionWeight`），必须满足：
+
+1. **响应与 provenance 里必须写清三件事**：用了哪套包（`pack_version`）、是不是兜底（`pack_source` = `routing:regime` / `fallback:on_unknown`）、兜底原因（`fallback_reason`）；
+2. 只把 `MaxPositionWeight` 的数字换掉而不写这三项 = **把「不知道」藏进数字里**，判据必须红；
+3. 兜底不是判定：`fallback:on_unknown` 与 `routing:regime` 必须在台账里可区分，运维据此知道「这一单走的是兜底」。
+
 ## 13. 修订记录
 - 2026-12-01 初版：两类闸门、单点、顺序版本化、适用集第三态、P0 前置单。
 - 2026-12-01 补：总体结论（`adjudicated/rejected/not_adjudicated`）必须与逐门明细并列 —— 六道空着不等于通过；P0 单措辞改为「唯一生产订单入口目前零风控」，重开条件以实盘/仿真通道开启前的硬门禁为首；新增 §6「`CheckOrder` 拦得住/拦不住」。
