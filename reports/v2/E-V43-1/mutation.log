@@ -1,7 +1,163 @@
-E-V43-1 · mutation.log
+# E-V43-1 · 晋级证据面（core 消费腿）破坏验证
 
-未执行：本条目是只读调查（证据面 survey），没有生产代码或判据可改坏，故没有破坏验证。
-下游若按调查结论落地方案 A/B，需在其工单里补「改坏就红」证据（至少两条：
-让证据读面把 unavailable 降级成 absent ⇒ 红；让缺席证据放行 ⇒ 红）。
+任务单 `CORE-V2-V43-P1-STAGE-GATE`（`docs/TASKS.md`）；设计 `I-V43.P1` / 验收 `E-V43-1` 的 core 消费腿。
 
-本文件保留为空账说明，仓库证据门禁（R-E）认可「未执行 + UNCOVERED.md」出口。
+本目录原有 `evidence-surface-survey.md`（调查件）与 `UNCOVERED.md`（未覆盖出口），本文件此前的
+内容是「调查期没有可改坏的代码」的空账说明。B3/B4 把证据读面落成生产代码
+（`cmd/analysis/champion_evidence.go` / `champion_stage_source.go` / `handlers_champion.go`，
+闸门在 `internal/champion/stage_gate.go`）之后，「判据能不能红」就必须有实测留痕 —— 本文件补两刀。
+
+**纪律**：两刀全部在独立 worktree（`git worktree add --detach %TEMP%\tellurion-ev43wt 56263b6`，
+即 main `56263b6`）里做；共享工作树只承载还原后的内容。每刀都是「改坏 → 跑判据记红 → 逐字节还原 → 再跑复绿」。
+
+判据入口（`docs/TASKS.md` B4 补记里的同一条命令）：
+
+```
+$ go test ./cmd/analysis -run "TestOrchestrationEvidencePackReader|TestLedgerClassOf|TestFactorStageSource|TestProductionStageSource|TestChampionHandlers" -count=1
+$ go test ./internal/champion -count=1
+```
+
+改坏对象两处（下列 sha256 / `git hash-object` 即**还原后 = 改坏前**的值）：
+
+- `cmd/analysis/champion_evidence.go`：sha256
+  `e931830cac9921d5b80c585d058686545235835c9693e09462ccdbb8d9eaaf79`，
+  `git hash-object` = `dad073ad16d6207a97620afd866dc8a7b81bcf07`；
+- `internal/champion/stage_gate.go`：sha256
+  `c505b467da5ed01e9c673f05fc467ce9451086e18c9ca18911dba5c70a7b94e1`，
+  `git hash-object` = `e16e0856170cc3de83fa9e87a9909e3b190e0458`。
+
+基线（改坏前，工作树 `git status --short` 为空）：
+
+```
+$ go test ./cmd/analysis -run "TestOrchestrationEvidencePackReader|TestLedgerClassOf|TestFactorStageSource|TestProductionStageSource|TestChampionHandlers" -count=1
+ok  	tellurion/cmd/analysis	0.160s
+exit 0
+
+$ go test ./internal/champion -count=1
+ok  	tellurion/internal/champion	0.056s
+exit 0
+```
+
+---
+
+## M1 读不到降级成「没有」（unavailable ⇒ absent）
+
+改动 `cmd/analysis/champion_evidence.go` 三处出口（`git diff --stat`：1 file changed,
+4 insertions(+), 4 deletions(-)）：
+
+- `Pack` 的 `http.StatusServiceUnavailable` 分支：
+  `return pack, fmt.Errorf("%w: %s", ErrChampionEvidenceUnavailable, reason)` → `return pack, nil`
+  （把 503 当读成功，`reason` 一并丢掉）；
+- `ledgerClassOf` 的 `evidence.StatusUnavailable` 分支：`Status: evidence.StatusUnavailable`
+  → `Status: evidence.StatusAbsent`；
+- `ledgerClassOf` 的 `cause != nil` 出口与「读到包了却没有这一类」出口：同样把 `unavailable` 改成 `absent`。
+
+改完后读面不再区分「这次读不到」与「账本说没有」：平台故障一律折成缺席（正是 R-E 要堵的那种降级）。
+
+```
+$ go test ./cmd/analysis -run "TestOrchestrationEvidencePackReader|TestLedgerClassOf|TestFactorStageSource|TestProductionStageSource|TestChampionHandlers" -count=1
+--- FAIL: TestOrchestrationEvidencePackReader (0.01s)
+    --- FAIL: TestOrchestrationEvidencePackReader/503：读不到（保留_reason），不是_absent (0.00s)
+        champion_evidence_test.go:66: 503 必须报读不到，实际 <nil>
+--- FAIL: TestLedgerClassOf (0.00s)
+    champion_evidence_test.go:224: 读取失败应报 unavailable：{Class:shadow_comparison Status:absent Ref: Hash: Reason:证据包读不到：champion: 证据包读不到: 账本读取失败} <nil>
+--- FAIL: TestFactorStageSource_EvidenceClasses (0.00s)
+    --- FAIL: TestFactorStageSource_EvidenceClasses/未接线且无_run_坐标：账本拥有的两类读不到，不冒充没有 (0.00s)
+        champion_stage_source_test.go:139: expected "unavailable"，actual "absent"
+        Messages: shadow_comparison 应报读不到（未接线/无坐标），实际 absent
+    --- FAIL: TestFactorStageSource_EvidenceClasses/端点_503：unavailable，不是_absent (0.00s)
+        champion_stage_source_test.go:188: expected "unavailable"，actual "absent"
+        Messages: shadow_comparison 读不到必须报 unavailable，实际 absent
+    --- FAIL: TestFactorStageSource_EvidenceClasses/读取超时（无条目）：unavailable_且原因保留 (0.00s)
+        champion_stage_source_test.go:203: expected "unavailable"，actual "absent"
+    --- FAIL: TestFactorStageSource_EvidenceClasses/账本_unknown_run：unavailable，不替账本断言「没有」 (0.00s)
+        champion_stage_source_test.go:216: expected "unavailable"，actual "absent"
+FAIL	tellurion/cmd/analysis	0.140s
+exit 1
+```
+
+红的位置：客户端出口（`TestOrchestrationEvidencePackReader/503`）、映射层（`TestLedgerClassOf` 的
+cause 分支）、合并层（`TestFactorStageSource_EvidenceClasses` 四个子用例），共 6 条断言。
+`TestChampionHandlers/证据读不到` 这一刀下仍绿：它的假 source 直接构造 `unavailable` 分类、
+不经过 `ledgerClassOf`，它钉的是 handler 的 503 出口 —— 如实记录，不把一处刀面夸大成「所有层都被这一刀覆盖」。
+
+**还原**：`git checkout -- cmd/analysis/champion_evidence.go`；sha256 =
+`e931830cac9921d5b80c585d058686545235835c9693e09462ccdbb8d9eaaf79`（与改坏前同值），
+`git hash-object` = `dad073ad16d6207a97620afd866dc8a7b81bcf07`（同值）—— **逐字节一致**。
+
+## M2 让缺席的证据放行
+
+改动 `internal/champion/stage_gate.go` 两处（`git diff --stat`：1 file changed, 1 insertion(+),
+4 deletions(-)）：
+
+- `checkIdentity`：`req.Identity.Validate()` 失败时不再 `decision.missing(...)`，直接 `return`
+  —— 身份缺席/残缺既不进 `Missing` 也不产生拒绝理由；
+- `checkV1Elements`：五要素缺失时以 `continue` 代替
+  `decision.Missing = append(..., "v1_elements."+field.name)` + `decision.reject("missing_evidence", ...)`
+  —— V1 五要素缺席直接放行。
+
+即「缺席的证据不再挡路」，闸门对没有证据的类目给出 `allowed` 方向。
+
+```
+$ go test ./internal/champion -count=1
+--- FAIL: TestStageGate (0.00s)
+    --- FAIL: TestStageGate/证据缺失被拒 (0.00s)
+        stage_gate_test.go:204: Should be true
+        Messages: 缺身份必须被点名，实际 []
+--- FAIL: TestV1Gate (0.00s)
+    --- FAIL: TestV1Gate/五要素逐项缺失都被点名 (0.00s)
+        stage_gate_test.go:377: Should be false
+        Messages: 文件湖 缺证据不得放行
+    --- FAIL: TestV1Gate/五要素全缺：五项各自点名，不折叠成一条 (0.00s)
+        stage_gate_test.go:389: Should be false
+FAIL	tellurion/internal/champion	0.059s
+exit 1
+
+$ go test ./cmd/analysis -run "TestOrchestrationEvidencePackReader|TestLedgerClassOf|TestFactorStageSource|TestProductionStageSource|TestChampionHandlers" -count=1
+--- FAIL: TestProductionStageSource_DoesNotFabricateEvidence (0.00s)
+    champion_stage_source_test.go:313: Not equal
+        expected: 11 项（strategy_identity + shadow_comparison + oos_conclusion + reproducibility×3 + v1_elements×5）
+        actual  : 5 项（shadow_comparison + oos_conclusion + reproducibility×3）
+        Messages: 缺证据必须逐类逐条点名
+--- FAIL: TestProductionStageSource_RealEvidenceStopsAtIdentityV1 (0.00s)
+    champion_stage_source_test.go:369: Not equal
+        expected: 9 项（strategy_identity + reproducibility×3 + v1_elements×5）
+        actual  : 3 项（reproducibility×3）
+        Messages: 影子 / OOS 已能喂闸门：缺失清单里不该再出现它们
+--- FAIL: TestChampionHandlers (0.05s)
+    --- FAIL: TestChampionHandlers/四类缺席：缺失清单逐类逐条，不合并成一句 (0.00s)
+        handlers_champion_test.go:288: 缺失清单必须逐类逐条（11 条），实际 5
+FAIL	tellurion/cmd/analysis	0.144s
+exit 1
+```
+
+红的位置：闸门自身（`TestStageGate/证据缺失被拒`、`TestV1Gate` 两个子用例）、生产读面的合并结果
+（`DoesNotFabricateEvidence` 的 11 项 → 5 项、`RealEvidenceStopsAtIdentityV1` 的 9 项 → 3 项）、
+handler 的 `missing` 逐类逐条（11 条 → 5 条），共 5 条断言，跨两个包。
+
+**还原**：`git checkout -- internal/champion/stage_gate.go`；sha256 =
+`c505b467da5ed01e9c673f05fc467ce9451086e18c9ca18911dba5c70a7b94e1`（与改坏前同值），
+`git hash-object` = `e16e0856170cc3de83fa9e87a9909e3b190e0458`（同值）—— **逐字节一致**。
+
+---
+
+## 复绿（两刀还原后同一次运行）
+
+```
+$ go test ./internal/champion -count=1
+ok  	tellurion/internal/champion	0.058s
+exit 0
+
+$ go test ./cmd/analysis -run "TestOrchestrationEvidencePackReader|TestLedgerClassOf|TestFactorStageSource|TestProductionStageSource|TestChampionHandlers" -count=1
+ok  	tellurion/cmd/analysis	0.212s
+exit 0
+```
+
+还原后 worktree `git status --short` 为空（两处文件与 `56263b6` 的版本一致）。
+
+## 这两刀不改变 E-V43-1 的验收结论
+
+- 判据现在能红的是「读不到不得降级成没有」与「缺席不得放行」这两条；`identity` / `v1_elements`
+  两类在生产读面上仍是 `absent`（登记面缺 `run_spec_hash` / `seed` / 比较窗口；E-V44-2/3 报告不存在），
+  所以生产通路今天仍然到不了 `allowed`。
+- `UNCOVERED.md` 的「不可判定」与重开条件继续有效：本次补的是**判据可红的留痕**，不是验收通过证据。
