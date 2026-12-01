@@ -77,6 +77,25 @@ func runBatchHandler(batchEngine *backtest.BatchEngine, logger zerolog.Logger) g
 		if req.Config.WFStepDays > 0 {
 			config.WFStepDays = req.Config.WFStepDays
 		}
+		// V-27：隔离带原样透传（负数不吞掉，交给下面统一判 400）。
+		config.WFPurgeDays = req.Config.WFPurgeDays
+		config.WFEmbargoDays = req.Config.WFEmbargoDays
+		if config.RunWF {
+			// 与批量引擎的守卫同口径（引擎侧那条是给直接调用方的）：缺隔离带的
+			// 批量 WFA 在这里就 400，不留一份 gap=0 却被当成样本外的报告。
+			if config.WFPurgeDays < 0 || config.WFEmbargoDays < 0 {
+				httpserver.Failf(c, http.StatusBadRequest,
+					"wf_purge_days / wf_embargo_days must be non-negative (purge=%d embargo=%d)",
+					config.WFPurgeDays, config.WFEmbargoDays)
+				return
+			}
+			if config.WFPurgeDays+config.WFEmbargoDays == 0 {
+				httpserver.Fail(c, http.StatusBadRequest,
+					"run_walk_forward requires a purge/embargo band: wf_purge_days + wf_embargo_days must be >= 1 "+
+						"(gap=0 的 walk-forward 报告不能作为样本外证据)")
+				return
+			}
+		}
 		// REV-11：ctx 加超时。批量语义 = 最多 100 个单回测，故不套用同步
 		// 回测的 10min（那是**单个**回测的预算），按 30min 上限成文；到点
 		// 由 ctx 取消，workers 停止取新任务、在跑的随 ctx 退出。
@@ -144,4 +163,8 @@ type batchConfigRequest struct {
 	WFTrainDays int  `json:"wf_train_days"`
 	WFTestDays  int  `json:"wf_test_days"`
 	WFStepDays  int  `json:"wf_step_days"`
+	// V-27.P2：walk-forward 的训练/测试隔离带（run_walk_forward=true 时必填，
+	// 合计 ≥1 个交易日）。
+	WFPurgeDays   int `json:"wf_purge_days"`
+	WFEmbargoDays int `json:"wf_embargo_days"`
 }

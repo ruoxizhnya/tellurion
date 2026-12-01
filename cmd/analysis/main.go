@@ -230,6 +230,7 @@ func main() {
 		JobService:      ds.JobService,
 		TaskClient:      ds.TaskClient,
 		WFEngine:        ds.WFEngine,
+		WFTradingDays:   ds.WFTradingDays,
 		BatchEngine:     ds.BatchEngine,
 		PluginLoader:    pluginLoader,
 		AuthSvc:         authSvc,
@@ -428,7 +429,7 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 		artifactReader = deps.Store
 	}
 	registerAnalysisArtifactRoutes(router, artifactReader, deps.Logger)
-	registerWalkForwardRoutes(router, deps.WFEngine, deps.Logger)
+	registerWalkForwardRoutes(router, deps.WFEngine, deps.WFTradingDays, deps.Logger)
 	registerBatchRoutes(router, deps.BatchEngine, deps.Logger)
 	registerStrategyRoutes(router)
 	registerDatasourceRoutes(router, deps.Engine)

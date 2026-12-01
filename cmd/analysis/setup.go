@@ -186,6 +186,11 @@ type dataServices struct {
 	WFEngine    *backtest.WalkForwardEngine
 	BatchEngine *backtest.BatchEngine
 
+	// WFTradingDays 是 walk-forward 的交易日历来源，与 WFEngine 的
+	// SetTradingDaysSource 共用同一个函数：锁的签发与引擎的切窗必须看同一份
+	// 日历（V-27.P3，见 cmd/analysis/walkforward_leakage.go）。
+	WFTradingDays tradingDaysSource
+
 	// TaskClient — 编排任务面客户端（SVC-ORCH-G3）。nil = 未配置
 	// ORCHESTRATION_URL，异步入口维持本地旧路径。
 	TaskClient *orchestrationworker.Client
@@ -320,6 +325,7 @@ func buildDataServices(
 		JobService:     jobService,
 		TaskClient:     taskClient,
 		WFEngine:       wfEngine,
+		WFTradingDays:  dataAdapter.GetTradingDays,
 		BatchEngine:    batchEngine,
 		EngineRegistry: engineRegistry,
 	}

@@ -43,6 +43,10 @@ type BatchResult struct {
 	Result      *domain.BacktestResult    `json:"result,omitempty"`
 	WalkForward *domain.WalkForwardReport `json:"walk_forward,omitempty"`
 	Score       *BatchScore               `json:"score,omitempty"`
+
+	// LeakageControl 自证本任务 walk-forward 的隔离带与锁状态（V-27）。
+	// 批量侧不签发测试窗锁 ⇒ oos_valid=false，报告不得当作样本外证据。
+	LeakageControl *LeakageControl `json:"leakage_control,omitempty"`
 }
 
 type BatchScore struct {
@@ -87,6 +91,12 @@ type BatchConfig struct {
 	WFTrainDays int  `json:"wf_train_days"`
 	WFTestDays  int  `json:"wf_test_days"`
 	WFStepDays  int  `json:"wf_step_days"`
+
+	// WFPurgeDays / WFEmbargoDays 是 walk-forward 的训练/测试隔离带（V-27.P2）。
+	// RunWF=true 时二者合计必须 ≥1：gap=0 的分段回测不能作为样本外证据，
+	// 缺配置即整批拒绝（fail-closed），不静默按 0 跑。
+	WFPurgeDays   int `json:"wf_purge_days"`
+	WFEmbargoDays int `json:"wf_embargo_days"`
 }
 
 func DefaultBatchConfig() BatchConfig {
@@ -161,6 +171,13 @@ func (b *BatchEngine) Run(ctx context.Context, tasks []BatchTask, cfg BatchConfi
 		return nil, fmt.Errorf("no tasks to run")
 	}
 	cfg = b.normalizeConfig(cfg)
+	// H1：要跑 walk-forward 就必须先配隔离带。缺配置整批拒绝，不静默按 gap=0
+	// 跑出一份没有隔离带的「OOS」报告。
+	if cfg.RunWF {
+		if err := validateWalkForwardConfig(cfg); err != nil {
+			return nil, err
+		}
+	}
 
 	batchID := fmt.Sprintf("batch_%d", time.Now().UnixNano())
 	startTime := time.Now()
@@ -246,32 +263,63 @@ func (b *BatchEngine) runSingleTask(ctx context.Context, task BatchTask, cfg Bat
 
 	br := toBacktestResult(resp)
 	result.Result = br
-	result.Status = "completed"
-	result.DurationMs = time.Since(taskStart).Milliseconds()
 
-	if cfg.RunWF && b.wfEng != nil && len(task.StockPool) > 0 {
-		wfReq := walkforward.WalkForwardRequest{
-			Strategy:       task.Strategy,
-			StockPool:      task.StockPool,
-			StartDate:      task.StartDate,
-			EndDate:        task.EndDate,
-			InitialCapital: task.Capital,
-			RiskFreeRate:   task.RiskFreeRate,
-			WalkForwardParams: domain.WalkForwardParams{
-				TrainDays: cfg.WFTrainDays,
-				TestDays:  cfg.WFTestDays,
-				StepDays:  cfg.WFStepDays,
-			},
+	if cfg.RunWF {
+		wfReport, wfErr := b.runWalkForwardForTask(ctx, task, cfg)
+		if wfErr != nil {
+			// H2：walk-forward 失败必须是**任务失败**。此前这里只写一条 Debug
+			// 然后照常 completed —— 泄漏触发的作废会退化成「少一份报告」。
+			result.Status = "failed"
+			result.Error = "walk-forward validation failed: " + wfErr.Error()
+			result.DurationMs = time.Since(taskStart).Milliseconds()
+			return result
 		}
-		wfReport, wfErr := b.wfEng.RunWalkForward(ctx, wfReq)
-		if wfErr == nil {
-			result.WalkForward = wfReport
-		} else {
-			b.logger.Debug().Err(wfErr).Str("task", task.ID).Msg("Walk-forward skipped for this task")
-		}
+		result.WalkForward = wfReport
+		result.LeakageControl = newUnlockedLeakageControl(cfg)
 	}
 
+	result.Status = "completed"
+	result.DurationMs = time.Since(taskStart).Milliseconds()
 	return result
+}
+
+// runWalkForwardForTask 执行单任务的 walk-forward，并把隔离带带进请求。
+//
+// 每条失败路径都返回错误（而不是 nil 报告 + nil error）：调用方据此把任务判为
+// failed。装配缺失（wfEng 为 nil）、股票池为空同样是错误 —— 静默跳过 WFA 会让
+// 评分回落到「没有样本外证据」却看不出来。
+func (b *BatchEngine) runWalkForwardForTask(
+	ctx context.Context,
+	task BatchTask,
+	cfg BatchConfig,
+) (*domain.WalkForwardReport, error) {
+	if b.wfEng == nil {
+		return nil, fmt.Errorf("walk-forward engine is not configured")
+	}
+	if len(task.StockPool) == 0 {
+		return nil, fmt.Errorf("walk-forward requires a non-empty stock_pool")
+	}
+	gap := walkforward.PurgeEmbargoSpec{
+		PurgeDays:   cfg.WFPurgeDays,
+		EmbargoDays: cfg.WFEmbargoDays,
+	}
+	if err := gap.Validate(); err != nil {
+		return nil, fmt.Errorf("隔离带配置非法：%w", err)
+	}
+	return b.wfEng.RunWalkForward(ctx, walkforward.WalkForwardRequest{
+		Strategy:       task.Strategy,
+		StockPool:      task.StockPool,
+		StartDate:      task.StartDate,
+		EndDate:        task.EndDate,
+		InitialCapital: task.Capital,
+		RiskFreeRate:   task.RiskFreeRate,
+		WalkForwardParams: domain.WalkForwardParams{
+			TrainDays: cfg.WFTrainDays,
+			TestDays:  cfg.WFTestDays,
+			StepDays:  cfg.WFStepDays,
+		},
+		PurgeEmbargo: &gap,
+	})
 }
 
 func (b *BatchEngine) computeScores(report *BatchReport) {

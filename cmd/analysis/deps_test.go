@@ -40,6 +40,7 @@ func TestServerDeps_HasExpectedFields(t *testing.T) {
 		"JobService",
 		"TaskClient",
 		"WFEngine",
+		"WFTradingDays",
 		"BatchEngine",
 		"PluginLoader",
 		"AuthSvc",

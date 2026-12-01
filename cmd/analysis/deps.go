@@ -52,6 +52,12 @@ type ServerDeps struct {
 	// WFEngine — walk-forward analysis (POST /walkforward).
 	WFEngine *backtest.WalkForwardEngine
 
+	// WFTradingDays — walk-forward 的交易日历来源（与 WFEngine 的
+	// SetTradingDaysSource 是同一份）。POST /api/walkforward 用它签发/复判
+	// 测试窗锁（V-27.P3）：锁必须和引擎的切窗看同一份日历。nil = 未装配，
+	// 该端点 fail-closed 503，而不是跳过锁定照常出报告。
+	WFTradingDays tradingDaysSource
+
 	// BatchEngine — batch backtests (POST /batch/backtest).
 	BatchEngine *backtest.BatchEngine
 

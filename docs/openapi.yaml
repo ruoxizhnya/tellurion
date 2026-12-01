@@ -776,6 +776,24 @@ paths:
         `strategy_params`（QT-68）是 run 级覆写：每个窗口的 train / test 两段
         都带上同一份 map，生效值仍由引擎按「清单默认 ⊕ 覆写」解析（QT-20）。
         非法参数（未知键 / 类型 / 范围 / 嵌套）在启动任何窗口之前 400 点名。
+
+        **泄漏控制（V-27，fail-closed）**：
+
+        1. `purge_embargo` **必填**。缺字段、两项皆 0、任一为负 ⇒ `400`，不产出
+           任何报告。理由：gap=0 的滚动前向报告不能作为样本外证据，静默按 0 跑
+           正是历史缺陷。
+        2. `test_window_lock` **不被采信**，请求里带这个字段直接 `400`。测试窗锁
+           由服务端按订单的交易日历签发并记录在进程内（身份 = 策略 ⊕ 股票池 ⊕
+           起止日期）；同一身份之后的改参（train/test/step/min_train 或 purge/
+           embargo 或折边界）一律 `400` 且不产出报告。客户端自铸的锁（Digest 是
+           无密钥的自算指纹，可重铸）不具备约束力。
+        3. 每份 `200` 报告都带 `leakage_control` 自证块：生效的隔离带、锁的
+           Digest/折数/签发时间、`oos_valid` / `oos_status`。只有
+           `oos_status: locked` 且 `oos_valid: true` 的报告才可以当作样本外证据。
+
+        已知边界（如实声明）：锁记录住在进程内存，重启即清空，重启后首次运行会
+        重新签发；身份键不含 `strategy_params` 与数据版本（前者不改窗边界，后者
+        锁本来就不绑）。
       operationId: runWalkForward
       x-agent-coarse-action: submit_walkforward
       requestBody:
@@ -803,7 +821,16 @@ paths:
     post:
       tags: [Batch]
       summary: Run batch backtests
-      description: Runs multiple backtest tasks concurrently with optional walk-forward validation.
+      description: |
+        Runs multiple backtest tasks concurrently with optional walk-forward
+        validation.
+
+        **泄漏控制（V-27）**：`run_walk_forward=true` 时 `wf_purge_days +
+        wf_embargo_days` 必须 >= 1，缺配置直接 400（整批拒绝）。每个任务的
+        `leakage_control` 自证隔离带与锁状态；批量引擎**不签发**测试窗锁，
+        因此批量 WFA 一律 `oos_valid=false` / `oos_status=unlocked`，只作稳健性
+        参考，不得作为样本外证据。walk-forward 失败的单个任务判 `failed`
+        （不是静默跳过）。
       operationId: runBatch
       x-agent-coarse-action: submit_batch_backtest
       requestBody:
@@ -818,7 +845,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/BatchReport'
         '400':
           $ref: '#/components/responses/BadRequest'
         '500':
@@ -841,7 +868,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/BatchReport'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -5443,6 +5470,7 @@ components:
 
     WalkForwardRequest:
       type: object
+      required: [strategy, stock_pool, start_date, end_date, purge_embargo]
       properties:
         strategy:
           type: string
@@ -5476,6 +5504,9 @@ components:
             lookback_days: 40
         walk_forward_params:
           type: object
+          description: >-
+            切窗参数（交易日粒度）。字段名就是线上口径（snake_case）：服务端按
+            此名字绑定，改成 camelCase 会被静默忽略并按默认值跑。
           properties:
             train_days:
               type: integer
@@ -5488,6 +5519,69 @@ components:
               default: 60
             min_train_days:
               type: integer
+              description: 缺省（或 <=0）= train_days / 2。
+        purge_embargo:
+          $ref: '#/components/schemas/PurgeEmbargoSpec'
+        test_window_lock:
+          $ref: '#/components/schemas/TestWindowLock'
+
+    PurgeEmbargoSpec:
+      type: object
+      description: >-
+        V-27.P2 训练/测试之间的泄漏隔离带（交易日粒度）：purge 从训练段尾部切除，
+        embargo 让测试段再往后空出。`purge_days + embargo_days` 必须 >= 1，
+        否则 400（「配置了隔离带但合计为 0」等于没配）。
+      required: [purge_days, embargo_days]
+      properties:
+        purge_days:
+          type: integer
+          minimum: 0
+        embargo_days:
+          type: integer
+          minimum: 0
+
+    TestWindowLock:
+      type: object
+      description: >-
+        V-27.P3 测试窗锁的形状（服务端签发并记录的权威副本）。Digest 覆盖
+        「切窗参数 + 隔离带 + 逐折日期」，用于发现锁定内容被就地改写。
+        **请求里带 `test_window_lock` 会直接 400**：客户端自铸的锁（Digest 是
+        可重算的无密钥指纹）不被采信，锁只能由服务端签发。本 schema 只说明形状。
+      properties:
+        walk_forward_params:
+          type: object
+          properties:
+            train_days:
+              type: integer
+            test_days:
+              type: integer
+            step_days:
+              type: integer
+            min_train_days:
+              type: integer
+        purge_embargo:
+          $ref: '#/components/schemas/PurgeEmbargoSpec'
+        folds:
+          type: array
+          items:
+            type: object
+            properties:
+              fold:
+                type: integer
+              train_start:
+                type: string
+                format: date
+              train_end:
+                type: string
+                format: date
+              test_start:
+                type: string
+                format: date
+              test_end:
+                type: string
+                format: date
+        digest:
+          type: string
 
     WalkForwardReport:
       type: object
@@ -5512,6 +5606,66 @@ components:
           type: number
         overall_pass:
           type: boolean
+        leakage_control:
+          $ref: '#/components/schemas/LeakageControl'
+
+    LeakageControl:
+      type: object
+      description: |
+        V-27 泄漏控制自证块。报告必须能自证隔离带与锁的状态：
+
+        - `oos_status: locked` —— 服务端已为该身份签发并复判测试窗锁，隔离带
+          gap >= 1，`oos_valid: true` 时才可把结论当作样本外证据；
+        - `oos_status: unlocked` —— 没有测试窗锁（批量侧就是这一类），
+          `oos_valid: false`，报告不得声称「OOS 有效」，`warnings` 会写明原因；
+        - **拒绝态不在本枚举里**：缺隔离带 / 改参 / 带客户端锁都是 `400`，不产出
+          报告，也就没有 `oos_status` 可读。
+      required: [purge_embargo, test_window_lock, oos_valid, oos_status]
+      properties:
+        purge_embargo:
+          type: object
+          required: [purge_days, embargo_days, gap_days, source]
+          properties:
+            purge_days:
+              type: integer
+            embargo_days:
+              type: integer
+            gap_days:
+              type: integer
+              description: purge_days + embargo_days。
+            source:
+              type: string
+              enum: [request, batch_config]
+              description: >-
+                隔离带取值的来源：`request` = 请求显式给出（HTTP 入口不代填默认值）；
+                `batch_config` = 批量配置 wf_purge_days / wf_embargo_days。
+        test_window_lock:
+          type: object
+          required: [locked]
+          properties:
+            locked:
+              type: boolean
+            digest:
+              type: string
+              description: 服务端签发锁的指纹（locked=true 时存在）。
+            folds:
+              type: integer
+            issuer:
+              type: string
+              example: core.walkforward
+            issued_at:
+              type: string
+              format: date-time
+        oos_valid:
+          type: boolean
+          description: 只有 true 时本报告的样本外结论才立得住。
+        oos_status:
+          type: string
+          enum: [locked, unlocked]
+        warnings:
+          type: array
+          items:
+            type: string
 
     BatchRunRequest:
       type: object
@@ -5552,6 +5706,67 @@ components:
               type: integer
             wf_step_days:
               type: integer
+            wf_purge_days:
+              type: integer
+              minimum: 0
+              description: >-
+                V-27.P2 隔离带的 purge 项。run_walk_forward=true 时必填：
+                wf_purge_days + wf_embargo_days 必须 >= 1，否则 400（gap=0 的
+                walk-forward 报告不能作为样本外证据）。
+            wf_embargo_days:
+              type: integer
+              minimum: 0
+              description: V-27.P2 隔离带的 embargo 项（与 wf_purge_days 合计 >= 1）。
+
+    BatchReport:
+      type: object
+      properties:
+        batch_id:
+          type: string
+        status:
+          type: string
+          enum: [running, completed]
+        total_tasks:
+          type: integer
+        completed:
+          type: integer
+        failed:
+          type: integer
+        duration_ms:
+          type: integer
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/BatchResult'
+        summary:
+          type: object
+
+    BatchResult:
+      type: object
+      description: |-
+        单任务结果。`run_walk_forward=true` 时 walk-forward 的任何失败（含引擎
+        未装配、股票池为空、日历取不到、隔离带非法）都会让任务 status=failed，
+        不会退化成「少一份 walk-forward 报告」的 completed。
+      properties:
+        task_id:
+          type: string
+        strategy:
+          type: string
+        status:
+          type: string
+          enum: [completed, failed]
+        error:
+          type: string
+        duration_ms:
+          type: integer
+        result:
+          type: object
+        walk_forward:
+          $ref: '#/components/schemas/WalkForwardReport'
+        score:
+          type: object
+        leakage_control:
+          $ref: '#/components/schemas/LeakageControl'
 
     BulkOHLCVRequest:
       type: object

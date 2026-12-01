@@ -27,7 +27,7 @@ func TestWriteWalkForwardReport_MalformedReportFails(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 
 	// 函数值无法被 encoding/json 序列化：用它代表「结构上畸形的报告」。
-	err := writeWalkForwardReport(c, map[string]any{"broken": func() {}})
+	err := writeWalkForwardReport(c, map[string]any{"broken": func() {}}, nil)
 	require.Error(t, err, "畸形报告必须让序列化失败，不得静默写空响应")
 	assert.Equal(t, 0, w.Body.Len(), "失败时不得写任何 body")
 	assert.False(t, c.Writer.Written(), "失败时不得已经把状态码刷出去")
@@ -54,7 +54,7 @@ func TestWriteWalkForwardReport_NonFiniteIsEncodable(t *testing.T) {
 		},
 	}
 
-	require.NoError(t, writeWalkForwardReport(c, report), "指标未定义不得让报告失败")
+	require.NoError(t, writeWalkForwardReport(c, report, nil), "指标未定义不得让报告失败")
 	assert.Equal(t, http.StatusOK, w.Code)
 
 	var got map[string]any
@@ -89,7 +89,7 @@ func TestWriteWalkForwardReport_WritesBody(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 
-	require.NoError(t, writeWalkForwardReport(c, map[string]any{"windows": 3, "avg_test_sharpe": 1.25}))
+	require.NoError(t, writeWalkForwardReport(c, map[string]any{"windows": 3, "avg_test_sharpe": 1.25}, nil))
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "application/json; charset=utf-8", w.Header().Get("Content-Type"))
 
