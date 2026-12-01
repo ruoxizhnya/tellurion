@@ -256,3 +256,86 @@ exit 0
 - 无 DSN 时的「绿」只有一个来源：显式 `SKIP_DB_TESTS=1`，且 stderr 上必有一行
   「本套件未验证任何数据库语义」。`ok tellurion/pkg/storage` 不再能单独冒充「库层语义验过了」。
 - 库不可用（DSN 在但连不上 / 迁移 080 未跑）同样是 `t.Fatalf`，不降级成跳过。
+
+## V-35.P6：判据参数进 run 身份（第 4 轮）
+
+被测的两条口径：
+
+- 判据身份必须是**执行前**的身份 → `RunSpecInput.RiskCooldownIdentity` 进 `run_spec_hash`
+  （`contracts v0.21.0`，4fe6859）；
+- 两侧（配置值 / 实际生效值）不一致要能红 → `verifyCooldownIdentity` 三条红向。
+
+隔离：core 侧在 `%TEMP%\wt-v35p6`（ad9a7cd）、contracts 侧在 `%TEMP%\wt-v35p6-contracts`
+（v0.21.0）的干净 worktree 里改坏；改坏前后取 SHA256，`Copy-Item` 覆盖式还原后再复绿。
+
+### 第 1 刀：用配置侧顶替生效侧
+
+改坏：`pkg/backtest/provenance.go` 的 `p := rc.cooldownCtl.Policy()` → `p := *configured`
+（生效侧不再从 run 真正用的控制器取，改拿装配期声明顶替）。
+改坏前 sha256 `FA48F90C82BFA2F53B3F29E1CAADDBB3FCA6FA8BB207544A54D904DE76555AEF`，
+改坏后 `22A45490D6E16711B87CFEF55C1DFDA2768DEB8A3699D21F928446AE2EA6805E`。
+
+```
+$ go test ./pkg/backtest -run 'TestVerifyCooldownIdentity|TestRunProvenance_Cooldown' -count=1
+--- FAIL: TestRunProvenance_CooldownEffectiveDiffersFromConfigured (0.00s)
+    provenance_cooldown_test.go:193:
+        Error:       An error is expected but got nil.
+        Test:        TestRunProvenance_CooldownEffectiveDiffersFromConfigured
+        Messages:    run 实际判据与装配期声明不同 ⇒ 必须红（否则身份记的是「打算怎么判」）
+FAIL
+FAIL	tellurion/pkg/backtest	0.078s
+exit 1
+```
+
+还原后 sha256 同上（逐字节一致），复绿 exit 0。
+
+**这一刀起初没红**（第一次改坏时现有用例全绿）：当时所有用例里两侧恒等，顶替看不出来。
+补了 `TestRunProvenance_CooldownEffectiveDiffersFromConfigured`（runContext 直接持有
+「另一份判据造出来的控制器」——控制器从持久化读回 / 按 run 覆写的现场）之后才有牙。
+本刀因此是**先补用例、再验刀**，顺序如实记在这里。
+
+### 第 2 刀：摘掉两侧比对
+
+改坏：`if configuredID != effectiveID {` → `if false && configuredID != effectiveID {`。
+改坏前 `FA48F90C…55AEF`，改坏后 `4721664A5C0DAEAE910C126D17C02038280ED030C88CC895E7EED04F5BDA59C8`。
+
+```
+$ go test ./pkg/backtest -run TestVerifyCooldownIdentity -count=1
+--- FAIL: TestVerifyCooldownIdentity (0.00s)
+    --- FAIL: TestVerifyCooldownIdentity/两侧不一致_⇒_红且点名两侧 (0.00s)
+        provenance_cooldown_test.go:81:
+            	Error:      	An error is expected but got nil.
+FAIL
+FAIL	tellurion/pkg/backtest	0.079s
+exit 1
+```
+
+还原后 sha256 同上（逐字节一致），复绿 exit 0。
+
+### 第 3 刀：摘掉 run_spec_hash 里的判据帧（contracts）
+
+改坏：`engine/provenance.go` 的 `if in.RiskCooldownIdentity != "" {` → `if false && … {`
+（帧永远不写，等于「判据换了身份不变」）。
+改坏前 `70FA2773F9F15567397F37DE927A36908810C7FAC9D6E91E4FE4E11AC0B99D76`，
+改坏后 `C537B7B779F55E13F2A854C16EA8D85B339DC91467A2D2DCB2FE2CB5B92DDC51`。
+
+```
+$ go test ./engine -run TestRunSpecHash -count=1
+--- FAIL: TestRunSpecHash_ChangesOnEveryDecidingInput/risk_cooldown_identity
+        Should not be: "d7ea72c64600660be1af01f203734fbd278e558f3a9b62294e707a4db78cef8f"
+--- FAIL: TestRunSpecHash_CooldownIdentityIsOptionalFrame
+        Should not be: "d7ea72c64600660be1af01f203734fbd278e558f3a9b62294e707a4db78cef8f"
+        （两条：①接了判据 hash 不变；②同版本换阈值仍是同一身份）
+FAIL
+FAIL	github.com/ruoxizhnya/tellurion-contracts/engine	0.052s
+exit 1
+```
+
+还原后 sha256 同上（逐字节一致），复绿 exit 0。
+
+### 边界（如实登记）
+
+- 三刀都在**无数据库**环境跑：判据身份在日循环之前算，且核对放在 sink 判定之前，
+  所以「不接库」不影响这三条腿的结论；`quant.run_provenance` 真库写入未在本轮验证。
+- 未改 `quant.run_provenance` 的 14 列冻结面：身份只以 `run_spec_hash` 的一个分量形式存在，
+  读回规范串需要按同一份 `Identity()` 复算（这是路线①的已知代价，不是遗漏）。
