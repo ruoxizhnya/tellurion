@@ -101,6 +101,18 @@ type asyncBacktestRequest struct {
 	LockedParams json.RawMessage `json:"locked_params"`
 }
 
+// asyncSubmitAccepted 是异步创建成功的响应体（202）。
+//
+// `idempotent_replay` 是 CORE-V2-V40-BACKTEST-IDEMPOTENCY 加的**唯一**新字段：
+// true = 这个 job_id 是上次提交的结论，不是这次新跑的。没有它，调用方无法区分
+// 「新起了一次」与「拿到了上次的结果」，幂等就只对服务端有效、对调用方不可见。
+type asyncSubmitAccepted struct {
+	JobID            string `json:"job_id"`
+	Status           string `json:"status"`
+	Queued           bool   `json:"queued"`
+	IdempotentReplay bool   `json:"idempotent_replay"`
+}
+
 // monitorReportSource 是监控读面对引擎的最小依赖（单测可注入假实现）。
 type monitorReportSource interface {
 	GetBacktestMonitorReport(backtestID string) (*backtest.RunMonitorReport, bool)
@@ -165,6 +177,10 @@ func newBacktestMonitorHandler(
 }
 
 func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineRegistry *contracts.EngineRegistry, jobService *backtest.JobService, marketRouter *contracts.MarketRouter, tasks *orchestrationworker.Client, provenanceReader backtestProvenanceReader, logger zerolog.Logger, strategyAssetGate *wiring.StrategyAssetGate) {
+	// CORE-V2-V40-BACKTEST-IDEMPOTENCY：`Idempotency-Key` 的进程内记录表。
+	// 每条路由一棵（= 每个服务实例一份）；能力边界见 backtest_idempotency.go 文件头。
+	idemStore := newIdempotencyStore(defaultIdempotencyTTL, time.Now)
+
 	api := router.Group("/api/backtest")
 	{
 		// QT-72：X0 三 hash 对外读面（读 quant.run_provenance ⋈ run.backtest_results）。
@@ -189,6 +205,14 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 			bodyBytes, err := io.ReadAll(c.Request.Body)
 			if err != nil || len(bodyBytes) == 0 {
 				httpserver.Fail(c, http.StatusBadRequest, "empty request body")
+				return
+			}
+
+			// CORE-V2-V40-BACKTEST-IDEMPOTENCY：键的形状在**任何执行之前**定死。
+			// 超长键不截断、不改写 —— 悄悄改写等于让幂等失效。
+			idemKey, keyErr := requestIdempotencyKey(c)
+			if keyErr != "" {
+				httpserver.FailCode(c, http.StatusBadRequest, invalidIdempotencyKeyCode, keyErr)
 				return
 			}
 
@@ -258,20 +282,69 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 					Float64("commission_rate", lockCaliber.CommissionRate).
 					Msg("async backtest params lock verified")
 
-				submitted, submitErr := tasks.Submit(c.Request.Context(), uuid.New().String(), 0, spec)
-				if submitErr != nil {
-					logger.Error().Err(submitErr).Msg("Failed to submit run to orchestration")
-					httpserver.FailCause(c, http.StatusBadGateway, "failed to submit run", submitErr)
+				// CORE-V2-V40-BACKTEST-IDEMPOTENCY（异步腿）：口径 = 这次提交的
+				// 全部输入（DTO 每个字段 + locked_params）。同键同口径只提交一次；
+				// 转给编排的键由我们命名空间化，跨重启/多副本的判重落在它自己的
+				// `run.backtest_jobs.idempotency_key` 唯一索引 + request_hash 上。
+				caliber, caliberErr := caliberOf(backtestModeAsync, jobReq, jobReq.LockedParams)
+				if caliberErr != nil {
+					httpserver.FailCause(c, http.StatusInternalServerError, "failed to build idempotency caliber", caliberErr)
 					return
 				}
-				// queued 是「排队中」的可读标记：编排侧在 worker 领取前把作业记为
-				// pending。默认栈不含 worker（要另开 --profile orchestration-worker），
-				// 没有它时作业会一直停在 pending —— 这个字段让调用方一眼分出
-				// 「已排队、等 worker」与「已被领取、在跑」，而不是把 pending 误读成失败。
-				c.JSON(http.StatusAccepted, gin.H{
-					"job_id": submitted.JobID,
-					"status": submitted.Status,
-					"queued": submitted.Status == "pending",
+				idemStore.run(c, idemKey, backtestModeAsync, caliber, func() *idempotencyOutcome {
+					// 无键 ⇒ 建一个新键（今天的 uuid 行为不变）；有键 ⇒ 同一个键
+					// 永远转成同一个编排键，编排侧才能把重放认成同一次。
+					orchKey := uuid.New().String()
+					if idemKey != "" {
+						orchKey = orchIdempotencyPrefix + idemKey
+					}
+					submitted, submitErr := tasks.Submit(c.Request.Context(), orchKey, 0, spec)
+					if submitErr != nil {
+						if isOrchestrationIdempotencyConflict(submitErr) {
+							// 跨重启/多副本的那一层判重生效：同键、不同 run_spec。
+							httpserver.FailCode(c, http.StatusConflict, idempotencyConflictCode,
+								fmt.Sprintf("%s %q was already used by a different run_spec "+
+									"(rejected by orchestration); not submitting it a second time",
+									idempotencyKeyHeader, idemKey))
+							return nil
+						}
+						logger.Error().Err(submitErr).Msg("Failed to submit run to orchestration")
+						httpserver.FailCause(c, http.StatusBadGateway, "failed to submit run", submitErr)
+						return nil
+					}
+					// queued 是「排队中」的可读标记：编排侧在 worker 领取前把作业记为
+					// pending。默认栈不含 worker（要另开 --profile orchestration-worker），
+					// 没有它时作业会一直停在 pending —— 这个字段让调用方一眼分出
+					// 「已排队、等 worker」与「已被领取、在跑」，而不是把 pending 误读成失败。
+					//
+					// idempotent_replay 是「这次不是新跑、是上次的结论」的唯一标记：
+					// 内存重放与编排侧重放都置 true，两个读面（body + 响应头）同源。
+					accepted := asyncSubmitAccepted{
+						JobID:            submitted.JobID,
+						Status:           submitted.Status,
+						Queued:           submitted.Status == "pending",
+						IdempotentReplay: submitted.IdempotentReplay,
+					}
+					body, marshalErr := json.Marshal(accepted)
+					if marshalErr != nil {
+						httpserver.FailCause(c, http.StatusInternalServerError, "failed to encode response", marshalErr)
+						return nil
+					}
+					return &idempotencyOutcome{
+						status: http.StatusAccepted,
+						runID:  accepted.JobID,
+						render: func(replay bool) []byte {
+							if !replay || accepted.IdempotentReplay {
+								return body
+							}
+							accepted.IdempotentReplay = true
+							replayed, reErr := json.Marshal(accepted)
+							if reErr != nil {
+								return body
+							}
+							return replayed
+						},
+					}
 				})
 				return
 			}
@@ -349,30 +422,54 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 					Float64("commission_rate", lockCaliber.CommissionRate).
 					Msg("backtest params lock verified")
 
+				// 写截止时间必须在**任何等待之前**放宽：同键的重复请求会先等 owner
+				// 跑完再重放结论，服务级 60s WriteTimeout 会把等待方截断成 EOF。
 				if err := extendWriteDeadline(c.Writer, syncBacktestRunBudget+syncBacktestWriteSlack); err != nil {
 					// 不拒绝请求：退回服务级 60s（现状），但把原因留在日志里。
 					logger.Warn().Err(err).Msg("failed to extend write deadline for sync backtest; falling back to server WriteTimeout")
 				}
-				ctx, cancel := context.WithTimeout(baseCtx, syncBacktestRunBudget)
-				defer cancel()
-				result, err := runner.RunBacktest(ctx, req)
-				if err != nil {
-					// 引擎返回的是**带类别**的错误（pkg/errors），别把它拍平成 500 ——
-					// 见 httpserver.StatusForAppError 的注释（AUD-60）。
-					// 4xx 走 Error：把原因原样给用户（那本来就是给他看的）；
-					// 5xx 走 FailCause：只回静态文案，真实原因只进日志
-					// （P1-5 的信息泄露收口 —— DB 报错、连接串、内部路径不能出去）。
-					if status := httpserver.StatusForAppError(err); status < http.StatusInternalServerError {
-						httpserver.Error(c, status, err)
-					} else {
-						httpserver.FailCause(c, status, "backtest failed", err)
-					}
+
+				// CORE-V2-V40-BACKTEST-IDEMPOTENCY（同步腿）：口径 = 这次提交的全部
+				// 输入（BacktestRequest 每个字段 + locked_params）。同键同口径只跑
+				// 一次、只落一次库；同键不同口径 409 并逐项点名。
+				caliber, caliberErr := caliberOf(backtestModeSync, req, env.LockedParams)
+				if caliberErr != nil {
+					httpserver.FailCause(c, http.StatusInternalServerError, "failed to build idempotency caliber", caliberErr)
 					return
 				}
-				if saveErr := jobService.SaveSyncResult(c.Request.Context(), result); saveErr != nil {
-					logger.Warn().Err(saveErr).Str("backtest_id", result.ID).Msg("Failed to persist backtest result to DB")
-				}
-				c.JSON(http.StatusOK, result)
+				idemStore.run(c, idemKey, backtestModeSync, caliber, func() *idempotencyOutcome {
+					ctx, cancel := context.WithTimeout(baseCtx, syncBacktestRunBudget)
+					defer cancel()
+					result, err := runner.RunBacktest(ctx, req)
+					if err != nil {
+						// 引擎返回的是**带类别**的错误（pkg/errors），别把它拍平成 500 ——
+						// 见 httpserver.StatusForAppError 的注释（AUD-60）。
+						// 4xx 走 Error：把原因原样给用户（那本来就是给他看的）；
+						// 5xx 走 FailCause：只回静态文案，真实原因只进日志
+						// （P1-5 的信息泄露收口 —— DB 报错、连接串、内部路径不能出去）。
+						if status := httpserver.StatusForAppError(err); status < http.StatusInternalServerError {
+							httpserver.Error(c, status, err)
+						} else {
+							httpserver.FailCause(c, status, "backtest failed", err)
+						}
+						return nil
+					}
+					if saveErr := jobService.SaveSyncResult(c.Request.Context(), result); saveErr != nil {
+						logger.Warn().Err(saveErr).Str("backtest_id", result.ID).Msg("Failed to persist backtest result to DB")
+					}
+					body, marshalErr := json.Marshal(result)
+					if marshalErr != nil {
+						httpserver.FailCause(c, http.StatusInternalServerError, "failed to encode response", marshalErr)
+						return nil
+					}
+					// 同步 body 是冻结契约（BacktestResponse），不能加
+					// `idempotent_replay` 字段；重放标记走 `Idempotent-Replay` 头。
+					return &idempotencyOutcome{
+						status: http.StatusOK,
+						runID:  result.ID,
+						render: func(bool) []byte { return body },
+					}
+				})
 				return
 			}
 

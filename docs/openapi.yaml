@@ -288,8 +288,43 @@ paths:
         without a parameter lock is refused with 400 `params_unlocked` before
         anything executes or is persisted — a run that cannot be reproduced must
         not produce an artifact that looks reproducible.
+
+        **Idempotency (optional, both formats)** — pass `Idempotency-Key`:
+
+        - Same key + same caliber ⇒ **the same run** (`run_id` / `job_id`), no
+          second execution, no second DB write, no second orchestration submit.
+          The replay is identifiable: async puts `idempotent_replay: true` in the
+          body, both formats set the `Idempotent-Replay: true` header.
+        - Same key + different caliber (any request field, or a different
+          `locked_params` block) ⇒ **409 `idempotency_conflict`**, naming each
+          changed field. Never silently treated as the same run, never run twice.
+        - No key ⇒ unchanged behaviour (every call runs).
+
+        Caliber = every field of the request DTO plus the `locked_params` block —
+        i.e. exactly the inputs that decide what the run is.
+
+        Storage boundary: the sync leg is deduped by an **in-process table**
+        (24h TTL, lost on restart, per-replica) — it is the deprecated
+        compatibility leg and has no cross-process unique key to borrow; making it
+        durable requires a `run.idempotency_keys` table with a unique key traded in
+        the same transaction as the run insert. The async leg additionally forwards
+        the key (namespaced `core-backtest:<key>`) to orchestration, whose
+        `run.backtest_jobs.idempotency_key` unique index + `request_hash` make the
+        dedupe survive restarts and multiple core replicas.
       operationId: runBacktest
       x-agent-coarse-action: submit_backtest
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: |
+            调用方自带的幂等键（1..100 字节；core 转发给编排时会加
+            `core-backtest:` 前缀，因此上限留了前缀的余量）。同一个键 + 同一口径
+            = 同一次提交；同一个键 + 不同口径 = 409 `idempotency_conflict`。
+            不带键 = 今天的语义（每次都跑/都提交）。
+          schema:
+            type: string
+            maxLength: 100
       requestBody:
         required: true
         content:
@@ -301,12 +336,26 @@ paths:
       responses:
         '200':
           description: Synchronous backtest result
+          headers:
+            Idempotent-Replay:
+              description: >-
+                `true` = 这份响应是同一个 run 的结论重放，不是这次新跑的结果。
+                同步 body 是冻结契约（BacktestResponse），标记只走响应头。
+              schema:
+                type: string
+                enum: ['true']
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/BacktestResponse'
         '202':
           description: Async job created
+          headers:
+            Idempotent-Replay:
+              description: '`true` = 这个 job 是上次提交的结论重放（与 body 的 `idempotent_replay` 同源）。'
+              schema:
+                type: string
+                enum: ['true']
           content:
             application/json:
               schema:
@@ -322,6 +371,12 @@ paths:
                     description: >-
                       true 表示作业已提交但尚无 worker 领取（status=pending）。默认栈与 full
                       都不含 worker，需另开 --profile orchestration-worker；此时 202 仍是成功提交。
+                  idempotent_replay:
+                    type: boolean
+                    description: >-
+                      true = 这个 job_id 是上次同键提交的结论，不是这次新起的 run。
+                      false（或缺失）= 新提交。没有它，调用方无法区分「新跑了一次」
+                      与「拿到了上次的结果」。
         '400':
           description: |
             Bad request. 除字段校验/路由/资产闸门之外，`POST /api/backtest`
@@ -340,7 +395,19 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          $ref: '#/components/responses/ConflictPrecondition'
+          description: |
+            两种互不相同的冲突，靠 `code` 分诊：
+
+            - `idempotency_conflict` —— `Idempotency-Key` 已被一次**不同口径**的
+              提交用过：core 逐项点名差异（如
+              `request.end_date: "2024-02-02" → "2024-03-02"`）；或编排侧判定同一个键
+              对应不同 `run_spec`（跨重启/多副本那一层）。既不当成同一次，也不悄悄跑第二次。
+            - 数据前置条件不满足：见 `ConflictPrecondition`（交易日历未覆盖请求区间等）——
+              请求本身没错，应先让数据可用（`POST /api/sync/jobs`），不要「改请求」。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/InternalError'
         '502':

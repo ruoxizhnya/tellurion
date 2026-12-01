@@ -3693,6 +3693,55 @@ When an execution port is attached, the engine can run in "paper trading" mode w
   未登记不落库 / 冲突拒绝 / 存量回归 + nil 表 fail-closed；破坏验证：
   吞掉路由错误 → 反证腿红）。
 
+#### 幂等入口（`Idempotency-Key`，CORE-V2-V40-BACKTEST-IDEMPOTENCY，2026-12-01）
+
+编排的技能宿主重试会重复建 run。回测上代价是多跑一次；这条路径一旦接到真实下单，
+代价就是**重复下单**。编排在它自己的 ADR 0005 里把「core 不认 `Idempotency-Key`」
+记成了已知代价 —— 本节是 core 侧的收口。
+
+- **形状**：HTTP 头 `Idempotency-Key`（1..100 字节），两条腿（同步 / 异步）都认。
+  不用 body 字段：body 的形状由 `classifyBacktestRequest` 按字段判别两条腿，加一个
+  body 字段等于给「混用字段」多一种 400 的理由。**不带键 = 今天的语义**（每次都跑）。
+- **口径（caliber）**：请求 DTO 的**每个字段** + `locked_params` 块 —— 即「决定这次
+  run 是什么」的全部输入；不含服务端时钟、run_id、部署配置（同实例内恒定）。
+  规范形式 = `encoding/json` 对 map 键排序后的 JSON，因此键序/空白不同的同一份请求
+  落到同一个指纹上。
+- **三条不变量**（互不合并）：
+  1. 同键 + 同口径 ⇒ **同一个 run**（同 `run_id` / `job_id`），不重复执行、不重复落库、
+     不重复提交编排；响应带可识别标记 —— 异步 body `idempotent_replay: true`，
+     两条腿都带 `Idempotent-Replay: true` 头（同步 body 是冻结契约，不能加字段）。
+  2. 同键 + 不同口径 ⇒ **409 `idempotency_conflict`**，逐项点名差异
+     （`request.end_date: "2024-02-02" → "2024-03-02"`）。不当成同一次，也不跑第二次。
+  3. 不带键 ⇒ 行为不变。
+- **并发**：同键请求在内存表里共享一条「在飞记录」，等待方阻塞到 owner 出结论后重放
+  —— 因此「并发同键」与「重试同键」是同一种判定，不会退化成「并发重复建 run」。
+  等待方的写截止时间在等待**之前**放宽（同步腿最长 10 分钟预算），否则会被服务级
+  60s `WriteTimeout` 截断成 EOF。
+- **未产出 run 的失败不占用键**：校验失败 / 编排拒绝 / 引擎报错时键被释放，
+  调用方可以拿同一个键改对参数重试；否则一个坏请求会把这个键永久钉死。
+- **存储与能力边界（如实）**：
+  - **同步腿**（legacy 兼容腿，带 `Deprecation` 头）：只有**进程内内存表**
+    （`cmd/analysis/backtest_idempotency.go`，24h TTL，在飞记录不淘汰）。
+    适用边界 = 单实例 core + 进程存活期。**重启丢记录、多副本各自一份**，这两种情况下
+    同键会再跑一次。它没有跨进程的唯一键可借（不经过编排）。
+  - **异步腿**：内存表只负责「同进程内不重复提交 + 逐字段 409」；跨重启/多副本的判重
+    由**编排侧**承担 —— core 把键命名空间化成 `core-backtest:<key>` 后透传，编排的
+    `run.backtest_jobs.idempotency_key` 唯一索引 + `request_hash` 决定「重放」还是
+    「409 `idempotency_conflict`」，core 原样映射回来。
+  - **什么时候必须换成库表唯一键**（换的判据，不是「以后有空再说」）：
+    ① core 变成多副本（同步腿的判重立刻失效，而同步腿是既有调用方还在用的那条）；
+    ② 要求「重启后同键仍返回原 run」（内存表做不到）；
+    ③ 幂等键需要审计留痕（谁在什么时候用了哪个键、对应哪个 run）。
+    实现形态：`run.idempotency_keys(key PRIMARY KEY, caliber_fingerprint, run_id,
+    response, created_at)`，与建 run 在**同一事务**里提交 —— 两段提交的窗口里崩一次
+    就会留下「有键无 run」或「有 run 无键」，那是比没有幂等更坏的状态。
+  - **残留（不在本单改）**：`locked_params` 不进 `run_spec`，所以「重启后同键 +
+    run_spec 相同但 `locked_params` 不同」编排侧看不见，会被当作同一次。关闭它依赖
+    `CORE-V2-V40-LOCKED-PARAMS-RECORD`（锁定值随 run 持久化 + 执行期复验）。
+- **护栏**：`cmd/analysis/backtest_idempotency_test.go`（同键重放同 run / 改口径 409 /
+  无键逐次执行 / 并发只跑一次 / TTL 过期 / 编排侧重放与冲突的映射）。破坏验证：
+  绕过内存表 ⇒ 5 条红；把 `locked_params` 从指纹里去掉 ⇒ 口径用例红。
+
 ### ResultSpec 冻结（K9，2026-10-12）：BacktestResponse canonical schema
 
 回测结果的 **canonical schema**，四契约（ADR-031）里 ResultSpec 的落地形态，实现于

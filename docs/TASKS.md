@@ -347,6 +347,18 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **影响（如实记录）**：删掉该行后，该部署样例的生效滑点由 **1bp（0.01%）→ 10bp（0.1%）**，本地栈的基线数字（成交价、总收益、对账/对比报告、以该 yaml 跑出的任何历史实测）都会向 0.1% 靠。**凡拿旧基线做对比的地方，一律标「口径已变，旧基线不可直接比」**，要可比就先按现口径重跑。`docs/SPEC.md`「滑点口径」节已同步这段提示。
   - **验证口径**：无测试依赖该 yaml 的 `backtest.slippage_rate` 键（`pkg/backtest/engine_trading_config_test.go` 的 dead-key 守卫只覆盖 `trading:` 段；引用该 yaml 的 `rate_limit_budget_test.go` / `repotest_helper_test.go` / `redis_retired_test.go` / `risk_limit_config_retired_test.go` 均不涉滑点）；未配置时的生效值由 `pkg/backtest/slippage_caliber_test.go` 钉为 `fees.FixedSlippageRate`。
 
+### CORE-V2-V40-BACKTEST-IDEMPOTENCY · `POST /api/backtest` 幂等入口（同键同口径复用一次，不同口径 409）✅ 已落
+
+> 档 5（v2 门禁）· 来源：编排的技能宿主重试会重复建 run —— 编排在自己的 ADR 0005 里把「core 不认 `Idempotency-Key`」记成了已知代价 · 落点：`cmd/analysis`（core 侧收口，不动编排）
+
+- **① 目标**：`POST /api/backtest` 接受 `Idempotency-Key`。同键 + 同口径 ⇒ **同一个 run**，不重复执行、不重复落库、不重复提交编排；同键 + 不同口径 ⇒ **409 并点名差异**；不带键 ⇒ 行为与今天一致（不强制）。
+- **② 为什么现在**：回测上重复只是多跑一次，这条路径一旦接到真实下单就是**重复下单**。
+- **③ 做法**：新增 `cmd/analysis/backtest_idempotency.go` —— 进程内表（每键一条「在飞记录」，等待方阻塞到 owner 出结论后重放）+ 口径指纹（请求 DTO 每个字段 + `locked_params`，规范形式 = json 键排序）+ 逐字段差异报文。同步腿在参数锁定闸门之后、执行之前拦截；异步腿把客户端的键命名空间化成 `core-backtest:<key>` 透传给编排（编排侧 `idempotency_key` 唯一索引 + `request_hash` 负责跨重启/多副本判重），并把编排的 `idempotent_replay` 原样透出。两条腿的成功响应都带 `Idempotent-Replay: true` 头，异步 body 另带 `idempotent_replay` 字段（同步 body 是冻结契约，不能加字段）。**未产出 run 的失败不占用键**（校验失败/编排拒绝/引擎报错），否则一个坏请求会把键永久钉死。
+- **④ 口径与非目标**：口径只含「决定这次 run 是什么」的输入，不含时钟、run_id、部署配置。不改 `contracts` 任何字段、不改 run_spec、不新增 DB 表。
+- **⑤ 验收（实跑）**：`go test ./cmd/analysis/ -run TestIdempotency -count=1 -v` → 12 条全绿：同键重放返回同 run 且执行 1 次/落库 1 次；改 `end_date` 同键 ⇒ 409 且报文点名 `request.end_date` 与两侧取值；无键两次 = 两个 run；超长键 400；并发 8 路同键只跑一次；TTL 过期后同键重新执行；异步同键只提交编排一次且转发键为 `core-backtest:<key>`；编排侧重放/冲突如实透出与映射。破坏验证：让所有请求绕过内存表 ⇒ 5 条红；把 `locked_params` 从口径里去掉 ⇒ 口径用例红（还原复绿）。
+- **⑥ 边界（如实）**：同步腿只有进程内内存表（24h TTL，单实例 + 进程存活期；重启丢记录、多副本各一份），它不经过编排、没有跨进程唯一键可借；异步腿的跨进程判重靠编排库表。**换成库表唯一键的三个触发条件**（core 多副本 / 要求重启后仍命中 / 需要键的审计留痕）与表形态写在 `docs/SPEC.md`「幂等入口」一节。残留：`locked_params` 不进 run_spec，「重启后同键 + run_spec 同但锁定不同」编排侧看不见 —— 关闭它依赖 `CORE-V2-V40-LOCKED-PARAMS-RECORD`。
+
+
 ### CONTRACTS-V2-V40-SLIPPAGE-DEFAULT-SINGLE-TRUTH · 外发需求单：滑点默认值单一化或分域命名 [P1] ✅ 已发 v0.14.0（A 方案）
 
 > 落点：`tellurion-contracts:fees`（`ashare.go` 常量与 `DefaultAShareFees`、`docs/API.md`、`docs/api-surface.txt`）· 发起：`CORE-V2-V40-SLIPPAGE-DEFAULT-SPLIT` · **本仓不动 contracts**，派单后在 contracts 仓立正式条目
