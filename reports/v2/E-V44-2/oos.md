@@ -1,118 +1,197 @@
 # E-V44-2 · OOS 报告（真栈 walk-forward，2026-12-01）
 
 - 栈：`tellurion-next`（analysis @ 127.0.0.1:8085；隔离库 pg @ 15432）
-- 镜像：`tellurion-core:ev442`，由干净 worktree（HEAD `fb45991` + 本单的写截止修复）构建，
-  只重建 analysis 一个容器；`/readyz` → database / schema ok
-- 请求：`POST /api/walkforward`（`mode` 同步），200，耗时 **210.89 s**，响应 **237,237 bytes**
-- 判据：`oos_status=locked` + `oos_valid=true` + 服务端签发锁（`issuer=core.walkforward`）
+- 镜像：`tellurion-core:ev442`（由干净 worktree `%TEMP%\wt-ev442` 构建，只重建 analysis 一个容器）
+- 请求：`POST /api/walkforward`，**200**，耗时 **529.15 s**，响应 **383,249 bytes**
+- 请求体：见 §8（50 只票的完整 JSON，直接可跑；`reports/**/*.json` 被 `.gitignore:98` 挡住，故内联在本文，不另存文件）
+- 票池逐票覆盖：`reports/v2/E-V44-2/pool.csv`
+- 机器可读摘要：`reports/v2/E-V44-2/metrics.md`（本文数字均取自该响应，未经手工改写）
+- 判据：`oos_status=locked` + `oos_valid=true` + 服务端签发锁（`issuer=core.walkforward`）+ **样本外成交非 0**
 
 ## 1. 结论先说（不粉饰）
 
-**这是一份真的 OOS 报告，结论是「策略未通过样本外」。**
+**这是一份真的样本外报告：票池含退市票、样本外 221 笔成交、锁与服务端一致。结论是「策略未通过样本外」。**
 
-- `pass_rate = 0.5`，`overall_pass = false`，`avg_test_sharpe = -1.32`，`avg_test_return = -0.92%`；
-- 两折合计样本外成交 145 笔（72 / 73），不是空样本；
-- 第二折样本外明显劣化（Sharpe -3.19、胜率 30.1%、`oos_vs_train = -123.99`），第一折为正（Sharpe 0.56）。
+- `pass_rate = 0`（0/3 折通过）、`overall_pass = false`；
+- `avg_test_sharpe = -1.3683`、`avg_test_return = -4.10%`、`avg_test_max_drawdown = -4.49%`、`std_test_sharpe = 1.4923`；
+- 三折样本外成交 **78 / 76 / 67 = 221 笔**（训练段合计 223 笔），**不是空样本**；
+- 三折样本外收益 +0.10% / -4.20% / -0.63%，Sharpe -0.264 / -3.066 / -0.775；
+- `overfit_score=1`、`prob_no_overfit=0`、`stability_score=1` —— 这套样本**不支持「稳健」结论**，如实记录。
 
-按验收口径，本报告**不构成 E-V44-2 通过**：设计要求 OOS 样本「扣费 / 含退市 / 含制度约束」，
-本次满足扣费与制度约束（见 §5），但**样本不含退市票**（选票规则要求窗口内 ≥300 个交易日有数据，
-退市票会被这条规则排除）、且票池只有 30 只（非全市场）。这两点写在 §6，不作为通过理由。
+**本报告能算 E-V44-2 的「OOS 报告」产物，但不能算「策略通过验收」。** 两件事必须分开：
+前者要求「真跑、真锁、真成交、含退市」，本报告四条齐；后者是策略质量结论，今天的事实是**未通过**。
 
 ## 2. 这次跑的到底是什么
 
 | 项 | 值 |
 |---|---|
 | 策略 | `momentum`（`top_n=5`，`lookback_days=10`）|
-| 票池 | **30 只**，规则：`market.ohlcv_daily_qfq` 在 2025-01-02..2026-06-29 内 ≥300 个交易日有数据，按代码升序取前 30（`000001.SZ`…`000042.SZ`，全部深市主板）|
-| 区间 | 2025-01-02 .. 2026-06-29 |
-| 折数 | **2**（train 90 / test 90 / step 90）|
+| 票池 | **50 只** = **20 只退市票** + 30 只存续票（明细见 `pool.csv`）|
+| 区间 | 2025-01-02 .. 2026-11-13（**451** 个交易日，区间内数据覆盖完整）|
+| 折数 | **3**（train 90 / test 90 / step 90）|
 | 隔离带 | `purge_days=2` + `embargo_days=2` ⇒ `gap_days=4`（`source=request`，显式给出）|
-| 锁 | `locked=true`，`digest=321665820d25982f8f866a2d538bc04ed4be21da4d4c6b6f8f918323f5adeb6f`，`folds=2`，`issuer=core.walkforward`，`issued_at=2026-12-01T12:37:10Z` |
+| 锁 | `locked=true`，`digest=49c7eaf11654acc285bb40b09b6450daf925bb05e5949bad66cc85b9c40a87d0`，`folds=3`，`issuer=core.walkforward`，`issued_at=2026-12-01T13:08:31Z` |
 | OOS 状态 | `oos_status=locked`、`oos_valid=true` |
+| 成交口径 | `fill_timing=next_open`；`commission=0.0003`（0.03%）、`slippage=0.001`（0.1%）|
 
-逐折（`window_index` / 训练窗 / 测试窗 / 样本外指标）：
+逐折（样本外 = 测试窗；训练窗指标只作对照）：
 
-| # | 训练窗 | 测试窗 | 样本外成交 | 收益 | Sharpe | 最大回撤 | 胜率 | 训练 Sharpe |
-|---|---|---|---|---|---|---|---|---|
-| 1 | 2025-01-02..2025-05-19 | 2025-05-26..2025-09-29 | 72 | +2.14% | 0.556 | -2.57% | 52.8% | -1.626 |
-| 2 | 2025-05-22..2025-09-23 | 2025-09-30..2026-02-12 | 73 | -3.10% | -3.191 | -3.47% | 30.1% | +0.026 |
+| # | 训练窗 | 测试窗 | 训练成交 | 训练收益 | 训练 Sharpe | 样本外成交 | 样本外收益 | 样本外 Sharpe | 样本外最大回撤 | 胜率 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 2025-01-02..2025-05-19 | 2025-05-26..2025-09-29 | 77 | -6.54% | -1.523 | **78** | +0.10% | -0.264 | -4.49% | 37.2% |
+| 2 | 2025-05-22..2025-09-23 | 2025-09-30..2026-02-12 | 72 | +0.75% | -0.051 | **76** | -4.20% | -3.066 | -5.28% | 32.9% |
+| 3 | 2025-09-26..2026-02-06 | 2026-02-13..2026-07-03 | 74 | -4.49% | -3.243 | **67** | -0.63% | -0.775 | -3.66% | 35.8% |
 
-**digest 的绑定范围（别把它当票池指纹）**：`test_window_lock.digest` 是锁定的**测试窗（日期）**指纹；
-服务端的**锁身份**是「策略 ⊕ 股票池（排序）⊕ 起止日期」（`walkForwardIdentity`，
-`cmd/analysis/walkforward_leakage.go:156`），但**身份不进 digest**。实测：同策略同区间只把票池改成 3 只
-（`000001/000002/000004.SZ`）复跑，digest 仍是本表的 `32166582…5adeb6f`。所以复现时**票池以 §2 表为准**，
-digest 只能证明「同一组测试窗、服务端签发」，不能证明「同一票池」。
+`undefined_metrics` 只有一条：`avg_degradation` —— 第 2 折训练 Sharpe ≈ 0 ⇒ 比值无定义。
+报告**没有**用 0 或上次值顶替这个数（契约的 `MarshalJSON` 写 `null` + `undefined_metrics` 说明原因）。
 
-## 3. 票池：数据够，但同步请求的长度是硬约束
+## 3. 票池：数据覆盖不是瓶颈，同步请求长度才是
 
-- 全库可用票：`market.ohlcv_daily_qfq` 共 **5774** 只，2025-01-01 起 ≥400 个交易日的有 **5351** 只；
-  2025-01-02..2026-11-13 覆盖 **451** 个交易日。**数据覆盖不是瓶颈。**
-- 本次只取 30 只，原因是**同步请求时长**：WFA 时长 ≈ 票池 × (train+test) × 折数，随票池线性增长，
-  且 `/api/walkforward` 没有异步出口。实测：100 票 × (240+60) 跑 15 分钟仍未结束（客户端 `--max-time 900`
-  主动切断）；30 票 × (90+90) × 2 折 = **211 秒**完成。
-- 因此本报告是**机制级样本**，不是全市场样本外结论。
+先回答「票池够不够」这个问题，四问四答（均为 `market` schema 实测）：
 
-## 4. 73.9 秒那次「服务端 200、客户端空回复」的根因与修复
+| 问题 | 实测 | 结论 |
+|---|---|---|
+| 全库有多少票有日线 | `market.ohlcv_daily_qfq` 共 **5774** 只（2021-11-15..2026-12-01，6,355,817 行）| 数据在 |
+| 区间内够长的票有多少 | 2025-01-02..2026-11-13（451 个交易日）内 ≥300 个交易日有数据的：存续 **5356** 只 + 退市 **20** 只 | 数据在 |
+| **退市票有没有数据** | `market.stocks` 有 `delist_date`/`status`：delisted **344** 只，其中 **195** 只有日线，**55** 只落在本区间 | **有**（上一版报告说「不含退市」是选票规则造成的，不是没数据）|
+| 为什么只取 50 只 | 同步端点的时长 ≈ 票池 × 窗口 × 折数。实测：6 只 39.9 s、50 只 2 折 352.7 s、**50 只 3 折 529.2 s**；100 只 × (240+60) 跑 15 分钟未结束（客户端自设上限切断）| **卡在同步请求长度**，不是数据 |
 
-- 根因：服务级 `WriteTimeout` = **60 s**（`pkg/bootstrap/server.go`），是**绝对**写截止。
-  WFA 在 60 s 时早已算完一部分但响应还没写，服务端在 60 s 处把连接关掉 → 客户端 `curl` 得到
-  empty reply（exit 52），而中间件日志仍记 `status=200 latency=73943ms`。**不是客户端超时，
-  也不是网关超时。**
-- 修复（`cmd/analysis/handlers_walkforward.go`）：与同步回测同一处置——只用
-  `extendWriteDeadline(w, walkForwardWriteBudget)` 放宽**本端点**的写截止，不动全局 `WriteTimeout`，
-  不靠调用方调大超时。预算 = `syncBacktestRunBudget + syncBacktestWriteSlack`。
-- 修复后的实证：同一端点 **281 s / 211 s** 两次完整返回，客户端拿到 222,633 / 237,237 bytes；
-  另有一次 100 票请求持续 **15 分钟**连接未断（客户端自设上限退出，服务端仍在跑）。
-  这条不能用「调大超时」替代：预算写在端点里，且判据（`mutation.log` M1/M2）证明隔离带与锁不可绕过。
+本次选票**改成按上市/退市日取交集**（不再按「窗口内数据行数 ≥300」筛，那会把退市票天然排除），
+规则可复核：
 
-## 5. 扣费与制度约束（本次实际生效的口径）
+1. 退市腿：`market.stocks.delist_date IS NOT NULL` 且在区间内 ≥300 个交易日有日线 ⇒ 命中的全部 20 只入池
+   （退市日 2026-04-27..2026-11-13，覆盖深主板 / 创业板 / 沪主板 / 科创板 / 北交所）；
+2. 存续腿：`delist_date IS NULL` 且在区间内 ≥300 个交易日有日线，按板块前缀各取头部若干
+   （`000`3 + `002`6 + `300`6 + `600`5 + `601`2 + `603`4 + `688`4 = 30 只）；
+3. 逐票的 `delist_date` / `days_in_window` / `first_bar` / `last_bar` 落盘在 `pool.csv`，**可逐行复核**。
 
-- 成本：`commission = 0.03%`（`fees.DefaultCommissionRate`）、`slippage = 0.1%`
-  （`backtest.DefaultSlippageRate` = `fees.FixedSlippageRate`，V-40 收口后不再用 0.01%）、
-  成交时点 `next_open`。
-- 制度约束在真栈日志里可见（同一次运行的容器日志）：
-  `Trade blocked: stock hit limit-up (涨停), cannot buy`（涨停拒买）、
-  `stop_loss_checker … take profit triggered`（止盈触发）、
-  `Adjusted target: netting actual owned qty` / `Target position reconciled with tracker holdings`（T+1 可卖量约束）。
-- 退市：**未覆盖**（见 §6）。
+**仍未覆盖的**（写在 §7，不当脚注）：50 / 5774 = **0.87%**，不是全市场。要做全市场样本外，
+必须有**异步 WFA 出口**（提交 + 轮询）或分批跑并合并，同步端点做不到 —— 这一条是能力缺口，不是数据缺口。
 
-## 6. 局限（决定本报告不能算验收通过）
+## 4. 上次 73.9 s「服务端 200、客户端空回复」的根因（已核清并修复）
 
-1. **不含退市票**：选票规则要求窗口内 ≥300 个交易日有数据，退市/长期停牌票被这条规则天然排除
-   ⇒ 存在幸存者偏差。要满足 E-V44-2「含退市」，需要一份**含退市票的票池**（按上市日/退市日取交集，
-   而不是按数据行数筛）。
-2. **非全市场**：30 只 / 5351 只可用票（0.56%），且集中在深市主板；全市场样本受 §3 的同步时长约束，
-   需要异步 WFA 出口或分批折数。
-3. **测试窗 warm-up 侵蚀**：同参数下把测试窗压到 20 个交易日时，样本外 **0 成交**（策略需要
-   10 个交易日回看才能出信号，窗口太短则整段空仓）。本次因此把测试窗放到 90 个交易日；
-   更短的窗会产出「锁签齐全但 OOS 全 0」的报告，**那种报告不得当证据**。
-4. **折数只有 2**：样本外 272 个交易日、145 笔成交，统计功效有限；`overfit_score=1`、
-   `prob_no_overfit=0`、`stability_score=1` 也说明这套样本不足以支撑「稳健」结论。
+- **根因**：`pkg/bootstrap/server.go:219` 的 `WriteTimeout: 60 * time.Second` 是**绝对**写截止。
+  WFA 在 60 s 时已算完一部分但响应还没写完，服务端在 60 s 处关连接 ⇒ 客户端 `curl` 得到
+  empty reply（exit 52），而中间件仍记 `status=200 latency=73943ms`（响应码在写头时已定）。
+  **不是客户端超时，也不是网关超时。**
+- **修复**：`cmd/analysis/handlers_walkforward.go:194` 只对**本端点**放宽写截止
+  （`extendWriteDeadline(c.Writer, walkForwardWriteBudget)`，`http.ResponseController`），
+  预算 = `syncBacktestRunBudget(10m) + syncBacktestWriteSlack(2m) = 12m`；**不动全局 `WriteTimeout`，
+  也不靠调用方调大超时**。
+- **实证（本次同一条链）**：6 只 39.9 s / 50 只 2 折 352.7 s / **50 只 3 折 529.2 s 均完整返回**
+  （100,652 / 262,721 / 383,249 bytes）。529.2 s 是旧 60 s 截止的 **8.8 倍**，且客户端拿到完整 JSON。
+- **这条修复的边界**：预算写死在端点里，所以 **票池 × 折数的乘积有上限**（约 12 分钟）。
+  想把票池做大，要的是异步出口，不是把超时继续调大 —— 调大只会把「送不出去」掩盖成「偶发失败」。
 
-## 7. 复现
+## 5. 扣费与制度约束（本次实际生效的口径，均取自同一次运行）
+
+- **扣费**：`commission = 0.0003`（`fees.DefaultCommissionRate`，`tellurion-contracts` `ashare.go:68`）、
+  `slippage = 0.001`（`fees.FixedSlippageRate`，`ashare.go:140`；V-40 收口后默认值单一口径）、
+  成交时点 `next_open`。三者都在 `quant.run_provenance` 的 `run_spec_hash` 里（`fill_timing` 列可见 `next_open`）。
+- **制度约束**（同一次运行的容器日志计数，`docker logs tellurion-next-analysis-service-1`）：
+
+  | 约束 | 命中 |
+  |---|---|
+  | 涨停拒买 `Trade blocked: stock hit limit-up (涨停), cannot buy` | **106** |
+  | T+1 可卖量削减 `T+1 partial fill: reducing sell quantity to sellable shares` | **20** |
+  | 持仓对账 `Adjusted target: netting actual owned qty` | **670** |
+  | 停牌/陈旧价顺延止损止盈 `deferred: symbol suspended` | **24** |
+  | 止损 / 止盈触发 | 397 / 278 |
+
+  退市票的最后一个交易日之后不再有 bar，引擎按「无价不成交」处理（不是补价、不是沿用旧价）。
+
+## 6. 身份：能复现的三维有值，`version_hash` 结构性为空（这是缺口，不是通过项）
+
+本次 6 次窗口回测在 `quant.run_provenance` 落 6 行（3 折 × train/test），逐行可查：
+
+| 维度 | 值 | 状态 |
+|---|---|---|
+| `run_spec_hash` | `ae9dd66f…` / `3572605d…` / `bc3ad3ad…` / `3320288d…` / `6e87b84f…` / `6f230f09…`（逐窗不同）| 有值 |
+| `dataset_snapshot_hash` | `5e533158…` / `ba3e2fc4…` / `6d96c432…` / `fb44a1a2…` / `a3d9e261…` / `939cb9ad…` | 有值 |
+| `params_hash` | `adae2f45a94f8718dfd3d043ddb6640855f966b6960cd414b012d8c82bce082b`（6 行全同）| 有值 |
+| `version_hash` / `artifact_hash` | **空** | **结构性缺口** |
+| `engine_version` | `devel` | 弱身份 |
+| `risk_rules_hash` | **空** | 本栈未接 risk 服务 |
+
+### 6.1 为什么 `version_hash` 是空的（核到代码，不是「没跑出来」）
+
+- `lookupStrategyGitHash`（`pkg/backtest/engine.go:1184`）只在 `strategy.GlobalPluginLoader` 里
+  查得到该策略的 `GitHash` 时才返回值；`momentum` 是**编译进二进制的内置 Go 策略**，
+  不走插件 loader（loader 只加载 `.so`），所以恒为 `""`。
+- `provenance.go:431-432` 把这条写成显式设计：「内置策略的载体是编译进二进制的 Go 代码：
+  没有 wasm / 插件字节码，也就没有 artifact_hash（N7：执行真相为空 = 无独立字节码可锁定）」。
+- **全库佐证**：`select count(*) from quant.run_provenance` = **749** 行，
+  `count(nullif(version_hash,''))` = **0**，`count(nullif(artifact_hash,''))` = **0**。
+  即这个部署里**从来没有过**非空的 `version_hash`，与票池、折数、区间无关。
+- **结论**：换成任何票池、任何折数都填不上 `version_hash`。要填只有两条真路径（都不是本单该做的）：
+  ① 策略走**资产路径**（strategy 服务 `resolve` 返回 `identity.VersionHash`，`provenance.go:435-437` 已支持）；
+  ② 把内置策略注册成插件并带源码 git 指纹（容器内无 `.git`，需构建期注入）。
+- **它影响什么**：`E-V44-3`（身份冻结与复现）**仍然被挡着** —— 冻结只能覆盖 `run_spec` + 数据集两维。
+  本报告**不**把这条写成「已完成」，`v1_elements` 的 OOS+身份一档继续按实际报 `absent`。
+
+### 6.2 `engine_version=devel` 是第二个弱身份
+
+`engineVersionWithSource`（`provenance.go:873`）的优先级是：构建期注入 → Go 构建信息 `vcs.revision`
+→ 模块版本 → `"devel"`。本镜像在 `docker build` 下没有注入也没有 build info，落到 `devel`。
+这是**已登记的已知边界**（`CORE-V2-P1A-ENGINE-VERSION-STAMP`），修法是构建时加版本 ldflags，
+不是本单能顺手改的。本报告如实标 `devel`，不当成「等于某个 commit」。
+
+## 7. 局限（决定本报告该怎么用）
+
+1. **非全市场**：50 / 5774 = 0.87%，且存续腿是按板块前缀取的头部票（不是随机抽样，也不是市值加权）。
+   统计结论只对「这 50 只」成立，**不得外推成全市场**。
+2. **退市覆盖偏「近期退市」**：20 只退市票的退市日集中在 2026-04-27..2026-11-13；
+   区间内更早退市的票因「窗口内 ≥300 个交易日」的入选门槛被排除（55 只里有 35 只不足 300 天）。
+   要覆盖更早退市，需要按「上市日..退市日与测试窗取交集」逐票建窗，而不是共用一条全局窗口。
+3. **只 3 折**：样本外 270 个交易日、221 笔成交。`overfit_score=1` / `prob_no_overfit=0` /
+   `stability_score=1` 说明这套样本撑不起「稳健」判断；`avg_degradation` 因分母≈0 而无定义。
+4. **测试窗不能压太短**：同参数把测试窗压到 20 个交易日时样本外 **0 成交**（策略要 10 个交易日
+   回看才出信号）。**「锁签齐全但 OOS 全 0 成交」的报告不得当证据** —— 这条已写进判据。
+5. **同步出口的硬上限**：12 分钟写预算 ⇒ 50 只 × 3 折已是本端点的实用上限（529 s，占预算 74%）。
+   再往上必须做异步出口。
+
+## 8. 复现
 
 ```powershell
-# 1) 修复版 image（干净 worktree，只重建 analysis）
-docker build -f %TEMP%\wt-ev442\Dockerfile.service -t tellurion-core:ev442 %TEMP%\wt-ev442
+# 1) 栈（既有 tellurion-next + 隔离 pg 15432；本单只重建 analysis 一个容器）
+#    image: tellurion-core:ev442（含 handlers_walkforward.go 的写截止修复）
 docker compose -p tellurion-next -f docker-compose.yml `
-  -f deploy/compose/isolated-test.override.yml `
-  -f %TEMP%\tellurion-next.override.yml -f %TEMP%\ev442.override.yml `
-  up -d --no-deps --force-recreate analysis-service
+  -f deploy/compose/isolated-test.override.yml -f %TEMP%\tellurion-next.override.yml `
+  -f %TEMP%\ev442.override.yml up -d --no-deps --force-recreate analysis-service
 
-# 2) 请求体（与本报告 §2 一致）
-curl.exe -s --max-time 1800 -X POST http://127.0.0.1:8085/api/walkforward `
-  -H "Content-Type: application/json" --data-binary "@%TEMP%\wfa30b.json"
+# 2) 请求体（下面这段原样存成 %TEMP%\wfa50full.json，注意 UTF-8 无 BOM）
+#    {
+#      "strategy": "momentum", "initial_capital": 1000000,
+#      "stock_pool": ["000004.SZ","000016.SZ","000638.SZ","002731.SZ","002808.SZ","002898.SZ",
+#                     "300029.SZ","301139.SZ","600193.SH","600355.SH","600421.SH","600599.SH",
+#                     "600608.SH","600636.SH","600696.SH","601059.SH","601198.SH","605081.SH",
+#                     "688287.SH","920305.BJ",
+#                     "000001.SZ","000002.SZ","000006.SZ",
+#                     "002001.SZ","002003.SZ","002004.SZ","002005.SZ","002006.SZ","002007.SZ",
+#                     "300001.SZ","300002.SZ","300003.SZ","300004.SZ","300005.SZ","300006.SZ",
+#                     "600000.SH","600004.SH","600006.SH","600007.SH","600008.SH",
+#                     "601000.SH","601001.SH",
+#                     "603000.SH","603001.SH","603002.SH","603004.SH",
+#                     "688001.SH","688002.SH","688003.SH","688004.SH"],
+#      "strategy_params": {"lookback_days": 10, "top_n": 5},
+#      "start_date": "2025-01-02", "end_date": "2026-11-13",
+#      "walk_forward_params": {"step_days": 90, "test_days": 90, "train_days": 90},
+#      "purge_embargo": {"purge_days": 2, "embargo_days": 2}
+#    }
+curl.exe -s --max-time 1500 -X POST http://127.0.0.1:8085/api/walkforward `
+  -H "Content-Type: application/json" `
+  --data-binary "@%TEMP%\wfa50full.json" -o %TEMP%\wfa50full.out.json
 
-# 3) 验收这三项
-#    status=200 / leakage_control.oos_status=locked / leakage_control.oos_valid=true
-#    digest 应为 321665820d25982f8f866a2d538bc04ed4be21da4d4c6b6f8f918323f5adeb6f
-#    （只证明同一组测试窗；票池不进 digest，见 §2 的「digest 绑定范围」）
+# 3) 验四条判据（缺一条即本报告不成立）
+#    status=200
+#    leakage_control.oos_status = "locked"
+#    leakage_control.oos_valid  = true
+#    三折 test_result.total_trades 之和 > 0 且逐折均 > 0（本次 78/76/67）
+
+# 4) 身份与口径（逐窗一行，共 6 行）
+docker exec tellurion-next-pg-1 psql -U postgres -d tellurion -c `
+  "select run_spec_hash, dataset_snapshot_hash, params_hash, engine_version, fill_timing
+     from quant.run_provenance order by created_at desc limit 6;"
 ```
 
 判据（隔离带 + 锁不可绕过）与两刀破坏验证见同目录 `mutation.log`。
-
-**定稿后同代复核（2026-12-01）**：本单提交 `2139cbf` 后，从该 SHA 的**干净 worktree** 重建
-`tellurion-core:ev442`、只 `up -d --no-deps --force-recreate analysis-service`，`/readyz` →
-`database/schema/sandbox_pit_audit` 全 ok；同参数 3 票冒烟 `POST /api/walkforward` → 200 / 18.48 s /
-70,854 bytes、`oos_status=locked` + `oos_valid=true`、digest 与上式同值（说明重建后端点与锁仍在原位）。
-冒烟仅用于「重建没弄坏端点」，不作为样本外证据。
