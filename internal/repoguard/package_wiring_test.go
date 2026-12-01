@@ -126,6 +126,12 @@ var unwiredPackages = map[string]string{
 	// 到那时这两条条目会因「已有人 import」被本护栏自己报成陈旧并删除。
 	// pkg/decision 不在此列：它已有生产导入者（pkg/storage 的决策账本适配器）。
 	"tellurion/pkg/state": "V2.0 W0 能力先写、W1/W2 接线（V-10 状态机 / V-23 InfoSet）",
+	// 2026-12-01（V2.0 W5，I-V42.P3）：pkg/router 是 E-V42-4 的融合层（先验 + 似然 + 收缩、
+	// 训练/评估分段与 OOS 增益）。生产消费者是 I-V42.P4 的后处理链（pkg/risk/manager.go
+	// 在陈旧预测之后取组合权重）与 I-V42.P6 的启用门禁；两条腿都排在 W5 后续，且 pkg/risk
+	// 正被 contracts v0.17.0 迁移占用，故本单只落能力、不接线。接线后本条目会因
+	// 「已有人 import」被本护栏自己报成陈旧，那时删掉它。
+	"tellurion/pkg/router": "V2.0 W5 I-V42.P3 融合层（E-V42-4）；生产消费者待 I-V42.P4 后处理链接线与 I-V42.P6 启用门禁",
 	// pkg/feature 已于 V2.0 W2（V-20.P1）接线，生产导入者：
 	// pkg/backtest/factor_derive.go、pkg/backtest/provenance.go、pkg/expression/registry.go。
 	// 按本护栏的规矩（白名单只列「当前无人用」的包）删掉白名单条目。

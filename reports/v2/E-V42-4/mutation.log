@@ -1,0 +1,72 @@
+# E-V42-4 · 破坏验证留痕（`pkg/router` 融合与 OOS 门禁）
+
+- 日期：2026-12-01
+- 方法：**独立 worktree**（`git worktree add <tmp> HEAD`），把 `pkg/router` 整目录拷进去改坏；
+  改坏 → `go test` 红 → 从共享树拷回原文件 → SHA256 与改坏前**逐字节一致** → 复绿。
+  共享工作树全程只保留终态，没有「改坏 → 跑 → 还原」窗口。
+- 三刀对应 `blend-oos.md` §3 的反证表；每刀的 SHA256 都是**改坏前 / 改坏后 / 还原后**三段对照。
+
+## M1 · 权重按输入顺序累加（去掉字典序排序）
+
+- 改坏：`pkg/router/blend.go` 删掉 `BlendWeights` 里的 `sort.Slice(ordered, …)`（权重按调用方给的
+  顺序累加；浮点加法不满足结合律 ⇒ 乱序输入末位就变）。
+- 命令与结果：
+
+```
+$ go test ./pkg/router -run TestBlendWeightsDeterministic -v
+--- FAIL: TestBlendWeightsDeterministic (0.00s)
+    --- FAIL: TestBlendWeightsDeterministic/输入顺序不影响权重 (0.00s)
+    --- FAIL: TestBlendWeightsDeterministic/输出恒按策略名升序 (0.00s)
+exit code : 1
+```
+
+- SHA256（`pkg/router/blend.go`）：
+  - 改坏前：`68D6BB94DC2373459E81259CD85B9C1CFE770084E477D8A9123F5F80A30A8D60`
+  - 改坏后：`5335E7DB1D7DA303C2B28CF971EF53FB4BBA48DD9DD0C7C46DBF2BD9F59AAE09`
+  - 还原后：`68D6BB94DC2373459E81259CD85B9C1CFE770084E477D8A9123F5F80A30A8D60`
+- 还原后复绿：`go test ./pkg/router` → `ok tellurion/pkg/router`，exit code : 0
+
+## M2 · 权重偷看评估段（训练段均值改成整段均值）
+
+- 改坏：`pkg/router/oos.go` 把证据构造里的 `mean(s.Returns[split.Train.Start:split.Train.End])`
+  改成 `mean(s.Returns)` —— 权重读到了评估段。
+- 命令与结果：
+
+```
+$ go test ./pkg/router -run TestBlendOOSWeightsIgnoreEvalRows -v
+        	Messages:   	评估段改了，权重摘要却变了 —— 说明权重读到了评估段（偷看未来）
+        	Messages:   	权重必须逐位一致
+--- FAIL: TestBlendOOSWeightsIgnoreEvalRows (0.00s)
+exit code : 1
+```
+
+- SHA256（`pkg/router/oos.go`）：
+  - 改坏前：`3786CC0D54C92FCAFB2862A5FB2BF05346EC8DD505CF9FD3F06FD2BBCD4EFF07`
+  - 改坏后：`858D11A2B8EA3BC4CA9DF718111BD1C2CEDFFCE64F12D75E87B3388987881238`
+  - 还原后：`3786CC0D54C92FCAFB2862A5FB2BF05346EC8DD505CF9FD3F06FD2BBCD4EFF07`
+- 还原后复绿：`go test ./pkg/router` → `ok tellurion/pkg/router`，exit code : 0
+
+## M3 · 允许训练段与评估段重叠（去掉重叠检查）
+
+- 改坏：`pkg/router/oos.go` 的 `if s.Train.End > s.Eval.Start {` 改成 `if false {` —— 重叠分段不再被拒。
+- 命令与结果：
+
+```
+$ go test ./pkg/router -run TestBlendOOSRejectsOverlap -v
+--- FAIL: TestBlendOOSRejectsOverlap (0.00s)
+    --- FAIL: TestBlendOOSRejectsOverlap/训练段压进评估段 (0.00s)
+    --- FAIL: TestBlendOOSRejectsOverlap/完全重合 (0.00s)
+exit code : 1
+```
+
+- SHA256（`pkg/router/oos.go`）：
+  - 改坏前：`3786CC0D54C92FCAFB2862A5FB2BF05346EC8DD505CF9FD3F06FD2BBCD4EFF07`
+  - 改坏后：`1C00D86C14E021ABD50BE9947EB6584C2145DAFA6042549551F928B2867B5E23`
+  - 还原后：`3786CC0D54C92FCAFB2862A5FB2BF05346EC8DD505CF9FD3F06FD2BBCD4EFF07`
+- 还原后复绿：`go test ./pkg/router -count=1` → `ok tellurion/pkg/router`，exit code : 0
+
+## 汇总
+
+- 三刀都由真实用例判红（exit code 非 0，输出含 `FAIL`），还原后全部 exit code 0。
+- 每刀还原后的 SHA256 与改坏前的相同 —— 文件是**逐字节**还原的，不是「重新写一遍看起来一样」。
+- 本日志只证明门禁会红、会复绿；权重与增益数字在 `blend-oos.md`，两者不互相顶替。
