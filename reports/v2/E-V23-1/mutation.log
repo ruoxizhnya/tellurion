@@ -1,0 +1,248 @@
+# E-V23-1 · 前视反例套件（`TestLookaheadCases`）的破坏验证（core）
+
+- 判据入口：`e2e/v2/lookahead_cases_test.go` 的 `TestLookaheadCases`（8 条反例）
+- 判据命令：`go test ./e2e/v2 -run TestLookaheadCases -v`
+- 失败条件：任一反例通过（系统在决策时点用上了当时还不存在的数据）
+- 破坏环境：独立 worktree `wt-ev231-core`（`git worktree add --detach … HEAD`，HEAD = `2ba88aa`）。
+  共享工作树里**没有**任何改坏窗口；本文件每条改动都先 `git checkout -- <file>` 还原，再核 SHA256。
+- 手法：一条反例对应一组改坏，改坏后只跑该条（`-run 'TestLookaheadCases/<case>'`）；
+  还原后整条套件复绿。7 组改坏覆盖 8 条反例（M1 同时覆盖「提前财报」与「修订重述」）。
+
+## M1 · 财报可用日闸门 —— earnings_disclosed_later / restatement_only_after_announcement
+
+改坏文件：`pkg/strategy/expression/data_provider.go`（`fundamentalSeries`）
+
+```go
+// 改坏：把「按可用日前前前进 + 未披露给 NaN」整段换成「直接取最后一版」
+	for i := range bars {
+		vals[i] = math.NaN()
+		v, ok := fundamentalValue(records[len(records)-1], field) // mutation：直接取最后一版
+		if !ok {
+			continue
+		}
+		vals[i] = v
+	}
+```
+
+```
+$ go test ./e2e/v2 -run 'TestLookaheadCases/(earnings_disclosed_later|restatement_only_after_announcement)' -v
+--- FAIL: TestLookaheadCases/earnings_disclosed_later
+    Messages: 第 0 根（2024-01-02）早于公告日 2024-01-05：PE 必须不可得（NaN），实际 10 —— 真的读到了未来
+--- FAIL: TestLookaheadCases/restatement_only_after_announcement
+    Messages: 第 3 根（2024-01-05）重述尚未公告：必须用原值 10，不得用 2024-01-09 才公告的 20
+FAIL	tellurion/e2e/v2
+exit code: 1
+```
+
+还原：`git checkout -- pkg/strategy/expression/data_provider.go`
+
+| 时点 | SHA256 |
+|---|---|
+| 改动前 | `3BAFD08ECCD55A15FA48E90602F2BFFD50FC5D0FA894C4CD433CE02C8F39C552` |
+| `git checkout --` 还原后 | `3BAFD08ECCD55A15FA48E90602F2BFFD50FC5D0FA894C4CD433CE02C8F39C552` |
+
+两次 SHA256 **逐字节一致**（byte-identical，还原没有手改任何字）。
+
+## M2 · 宏观不得悄悄进入决策路径 —— macro_fields_not_on_decision_path
+
+改坏文件：`pkg/strategy/expression/data_provider.go`（`OHLCVDataProvider.GetField` 的默认分支）
+
+```go
+// 改坏：目录外字段（如宏观）不再报错，改成给一串 0
+	default:
+		return make([]float64, len(bars)), nil // mutation：未知字段给 0 序列
+```
+
+```
+$ go test ./e2e/v2 -run 'TestLookaheadCases/macro_fields_not_on_decision_path' -v
+--- FAIL: TestLookaheadCases/macro_fields_not_on_decision_path
+    Messages: 宏观字段取不到时必须报错；返回 [0] 等于把「没有宏观」静默变成「宏观为零」
+FAIL	tellurion/e2e/v2
+exit code: 1
+```
+
+口径说明：core 没有宏观数据消费者（宏观表/端口在数据仓，`state.InfoSet` 尚无生产接线），
+所以「喂一份滞后发布的 CPI 给决策路径」在 core 结构上构造不出来。本条据此改为钉**边界**：
+宏观不得出现在决策路径的字段目录、目录外字段必须报错而不是给 0；等宏观接线时必须补
+`knowledge_time <= as_of` 闸门与消费方级反例，本条随之退场（见 testLookaheadMacro 注释）。
+
+| 时点 | SHA256 |
+|---|---|
+| 改动前 | `3BAFD08ECCD55A15FA48E90602F2BFFD50FC5D0FA894C4CD433CE02C8F39C552` |
+| 还原后 | `3BAFD08ECCD55A15FA48E90602F2BFFD50FC5D0FA894C4CD433CE02C8F39C552` |
+
+两次 SHA256 **逐字节一致**。
+
+## M3 · 复权基准 digest 校验 —— qfq_rebase_after_the_fact_is_refused
+
+改坏文件：`pkg/backtest/adjustment_snapshot.go`（`verifyAgainstFrozen`）
+
+```go
+// 改坏：让 digest 不一致不再报错（`digest == ""` 恒假，条件永不成立）
+if digest := seriesDigest(rebaseBars(checkSet, ratio)); digest != hash && digest == "" { // mutation：跳过复权 digest 校验
+```
+
+```
+$ go test ./e2e/v2 -run 'TestLookaheadCases/qfq_rebase_after_the_fact_is_refused' -v
+--- FAIL: TestLookaheadCases/qfq_rebase_after_the_fact_is_refused
+    Messages: 同一 start 的第二次 run 吃到了拆股后回写的旧历史价却成功了（trades=0）—— 用事后数据重写历史
+FAIL	tellurion/e2e/v2
+exit code: 1
+```
+
+| 时点 | SHA256 |
+|---|---|
+| 改动前 | `C9BFA894333BC8B2EC7B417A7ED68A86C7271E886D979C7BB7EE0831E6C55A8F` |
+| 还原后 | `C9BFA894333BC8B2EC7B417A7ED68A86C7271E886D979C7BB7EE0831E6C55A8F` |
+
+两次 SHA256 **逐字节一致**。
+
+## M4 · 票池「当日在市」闸门 —— pool_member_listed_later_is_not_tradable
+
+改坏文件：`pkg/backtest/listing_window.go`（`ListingWindow.IsListed`）
+
+```go
+// 改坏：不再判「还没上市」
+	if false && !w.List.IsZero() && date.Before(w.List) { // mutation：不判「还没上市」
+```
+
+```
+$ go test ./e2e/v2 -run 'TestLookaheadCases/pool_member_listed_later_is_not_tradable' -v
+--- FAIL: TestLookaheadCases/pool_member_listed_later_is_not_tradable
+    Messages: 688981.SH 在上市日 2024-01-08 之前的 2024-01-02 就成交了 —— 用了事后才成立的名单
+FAIL	tellurion/e2e/v2
+exit code: 1
+```
+
+| 时点 | SHA256 |
+|---|---|
+| 改动前 | `23462760103965C7A3C19A2477B741A19C55BE26C701E17C118A1A770D8D84D7` |
+| 还原后 | `23462760103965C7A3C19A2477B741A19C55BE26C701E17C118A1A770D8D84D7` |
+
+两次 SHA256 **逐字节一致**。
+
+## M5 · 下一根 bar 不得用于成交/估值 —— next_bar_price_not_used_for_fill_or_valuation
+
+改坏文件：`pkg/backtest/engine_daily.go`（`processStockJob`），两处必须一起改才构造得出来：
+
+```go
+// 改坏①：日环取数窗口从「截至当日」延到「截至次日」
+	ohlcvData, err := rc.getOHLCV(ctx, job.symbol, params.StartDate, date.AddDate(0, 0, 1)) // mutation：窗口延到次日
+
+// 改坏②：去掉「末根不是当日 ⇒ 停牌/数据缺口」的判定
+	// mutation：不判「末根不是当日」（配合窗口延到次日 = 用下一根 bar 成交/估值）
+```
+
+```
+$ go test ./e2e/v2 -run 'TestLookaheadCases/next_bar_price_not_used_for_fill_or_valuation' -v
+--- FAIL: TestLookaheadCases/next_bar_price_not_used_for_fill_or_valuation
+    Error: "[]" should have 1 item(s), but has 0
+    Messages: 夹具必须真的成交一笔（status=invalid invalid=[zero_trades]）
+FAIL	tellurion/e2e/v2
+exit code: 1
+```
+
+口径说明（不夸大这条的强度）：改坏后该 run 直接变成 `zero_trades` —— 因为信号日期晚于
+回放日的过滤（同一批守卫中的第三条）也一起把委托挡掉了。**用例红的机制是「这条反例对
+前视改动敏感」**；它同时用正控制钉住正确行为（未改坏时必须有一笔成交、成交价 = 决策日
+收盘、决策日市值 ≈ 初始资金）。结构事实：日环取数窗口是 `[StartDate, 当日]`，次日 bar
+在当日计算里物理不存在，所以这条前视无法「只改一行」造出来。
+
+| 时点 | SHA256 |
+|---|---|
+| 改动前 | `CDC24C36F1DB38769A848AAB2FEB4C264EEF0B1903FA567508104B595F2FDA33` |
+| 还原后 | `CDC24C36F1DB38769A848AAB2FEB4C264EEF0B1903FA567508104B595F2FDA33` |
+
+两次 SHA256 **逐字节一致**。
+
+## M6 · 隔离带不得被静默跳过 —— embargo_band_samples_never_read
+
+改坏文件：`pkg/backtest/walkforward/walkforward.go`（`buildWindowsWithGap`）
+
+```go
+// 改坏：需求天数不再含 purge+embargo
+	totalNeed := params.TrainDays + params.TestDays // mutation：隔离带不计入需求天数
+```
+
+```
+$ go test ./e2e/v2 -run 'TestLookaheadCases/embargo_band_samples_never_read' -v
+--- FAIL: TestLookaheadCases/embargo_band_samples_never_read
+    Messages: 拒绝理由必须指向隔离带/样本不足（拿到的是：all walk-forward windows failed）
+    Messages: 拒绝必须发生在任何窗口开跑之前 —— 一旦跑了就是已经读到隔离带之内的样本
+FAIL	tellurion/e2e/v2
+exit code: 1
+```
+
+| 时点 | SHA256 |
+|---|---|
+| 改动前 | `55574AD95858617C9577CE99D1275437E9B5B9B74C9C46294F67A1128E480C13` |
+| 还原后 | `55574AD95858617C9577CE99D1275437E9B5B9B74C9C46294F67A1128E480C13` |
+
+两次 SHA256 **逐字节一致**。
+
+## M7 · 事后名单不得回灌 —— blacklist_announced_later_is_invisible
+
+改坏文件：`pkg/backtest/blacklist_pit.go`（`BlacklistPIT.Blocked`）
+
+```go
+// 改坏：不再拒绝「决策时点早于名单 as_of」
+	if false && at.Before(b.asOf) { // mutation：事后名单不拦
+```
+
+```
+$ go test ./e2e/v2 -run 'TestLookaheadCases/blacklist_announced_later_is_invisible' -v
+--- FAIL: TestLookaheadCases/blacklist_announced_later_is_invisible
+    Messages: 用 2024-01-03 的名单判定 2024-01-02 必须报错（事后名单不得回灌）
+FAIL	tellurion/e2e/v2
+exit code: 1
+```
+
+| 时点 | SHA256 |
+|---|---|
+| 改动前 | `0704EEF27D54DA11C5FD40B4FAE5A9DD8CBC18E69D4E49D0EBB58B01F946AA7E` |
+| 还原后 | `0704EEF27D54DA11C5FD40B4FAE5A9DD8CBC18E69D4E49D0EBB58B01F946AA7E` |
+
+两次 SHA256 **逐字节一致**。
+
+## 复绿
+
+七处改动全部 `git checkout --` 还原后（工作树只剩本套件新增文件
+`e2e/v2/lookahead_cases_test.go`）：
+
+```
+$ go test ./e2e/v2 -run TestLookaheadCases
+ok  	tellurion/e2e/v2	0.105s
+exit code: 0
+
+$ go test ./e2e/v2
+ok  	tellurion/e2e/v2	0.247s
+exit code: 0
+
+$ go test ./pkg/state ./pkg/backtest/walkforward ./pkg/strategy/expression
+ok  	tellurion/pkg/state	0.108s
+ok  	tellurion/pkg/backtest/walkforward	0.076s
+ok  	tellurion/pkg/strategy/expression	0.078s
+exit code: 0
+
+$ go test ./pkg/backtest
+ok  	tellurion/pkg/backtest	7.033s
+exit code: 0
+```
+
+## 覆盖与不覆盖（如实列出）
+
+覆盖：提前财报、宏观（边界：不得进入决策路径）、财报修订/重述、复权历史价回写、票池/名单
+（在市区间）、下一根 bar 的价格、隔离带样本、事后公告名单 —— 共 8 条反例。
+
+不覆盖 / 口径说明：
+
+- **宏观**：core 没有宏观消费者，无法构造消费方级反例（见 M2 口径说明）。本条钉的是
+  「宏观不得出现在决策路径字段目录 + 目录外字段必须报错」，不是「宏观发布滞后」本身；
+  后者等接线后补。
+- **指数成分股**：成分读面已随 `index_constituents` 退役（生产侧传 nil reader），当前可执行
+  的「名单」判据只有在市区间与治理黑名单两条 —— 后者见本条与 E-V31-3。
+- **静态守卫**：`xs[i+1]` / `xs[i+1:]` / `time.Now()` 三类形态归 `internal/repoguard` 的
+  `TestNoFutureAccess`（另一条验收编号，门禁维护者维护）；本套件不重复实现。
+- **环境变动**：破坏验证在 detached `2ba88aa` 上做；完成后在 `2136835` 上复跑，8 条仍全绿，
+  `./e2e/v2`、`./pkg/state`、`./pkg/backtest/walkforward`、`./pkg/strategy/expression`、
+  `./internal/repoguard` 全 ok（exit code: 0）。
