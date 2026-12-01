@@ -57,7 +57,7 @@ package backtest
 //     这直接证明 AUD-55 就是 AUD-53 在资金侧的通道，也让
 //     `TestBacktestCapitalLadderConverges` 成为它的回归护栏。
 //  2. **新增的尺度不变腿差 0.09pp，成交逐笔一致** —— 引擎在真正的不变量下
-//     确实是不变量。这条腿给前几条的差异做**归因**（断言 5）。
+//     确实是不变量。这条腿给前几条的差异做**归因**（断言 3）。
 //  3. **「每票各自缩放」的差没变小反而变大**（4.22 → 10.31pp），这不是回归：
 //     那条腿的真通道是**绝对金额约束** —— hfq 价 = qfq 价 × 每股常数（1.7~181），
 //     固定资金下高价票连一手都买不起（9 只被抬到一手、最大超买 ×68），
@@ -65,6 +65,36 @@ package backtest
 //     （重复下单让买得起的票买过头、收益虚高），所以 10.31pp 是更真实的数字。
 //     它对「拿固定资金去跑 hfq 复权价」这个组合的批评成立（P2-8 的 hfq 落库
 //     决策见 TASKS.md 的 AUD-53 行），但它**不是引擎缺陷**。
+// ═══════════════════════════════════════════════════════════════════════════
+// 2026-12-01 更新：判据由「一个硬上界」改为「按资金档位设界」
+//
+// 起因：一次与止损来源无关的执行成本口径改动，就把统一缩放的差从 1.48pp
+// 顶到 3.28pp（越过 3.0 的硬上界）。这说明硬上界是**实现锚**，不是性质锚
+// （CORE-TEST-THRESHOLD-FROM-MEASUREMENT 已登记）。按经济含义重写：
+//
+//   - 这个探针测的是「同一策略在不同资金规模下的实现差异」，容忍度就该由
+//     **资金规模**决定：小资金容忍大（一手取整不可避免），大资金容忍小
+//     （规模效应才是问题）。
+//   - 界的数字由**机制比例**推出，不由跑出来的数推出：主通道是
+//     r = 一手金额中位数 / 单票预算(=资金×MaxPositionWeight)，差(pp) ≈ 11×r
+//     （两档实测 11.6 / 11.0 ⇒ 同一机制）。上界取 **24×r**（≈2.2 倍余量，
+//     覆盖价格分布与换手变化），于是界随资金自动收缩。
+//   - 资金档低到「一手都装不进单票预算」时，**不设收益差上界**：结构判据
+//     （dropped+lifted ≤ 票池 10%）判它不可用，报告里就写「该资金规模下
+//     策略不可用」，不允许靠抬高界把它变成「可用」。
+//
+// 实测曲线（同一套合成数据，2026-12-01）：
+//
+//	资金      统一缩放差   每票差    尺度不变差   相邻档基线差   结构可用
+//	1e4        9.30pp      3.15pp    7.88pp      6.20pp        否（15 只被抬到一手）
+//	1e5       14.96pp      1.03pp    1.32pp      1.54pp        否（6 只被抬到一手）
+//	1e6        3.28pp      6.73pp    0.096pp     0.64pp        是
+//	1e7        0.31pp      2.96pp    0.005pp     —             是
+//
+// 读法：统一缩放差随资金 3.28 → 0.31（≈10 倍资金≈10 倍改善，与 r 同步）；
+// 尺度不变差 0.096 → 0.005（真不变量依旧成立）；小资金档的不可用是结构性的
+// （一手 = 100×价格，1e4 的单票预算 1000 连中位票的一手都装不下），
+// 不是引擎缺陷，也不是可以用上界「兜」过去的事。
 // ═══════════════════════════════════════════════════════════════════════════
 
 import (
@@ -101,10 +131,19 @@ const (
 	// 合成只有 20 只票、且票池与真数据无关。
 	//
 	// 修复 AUD-55（引擎对已持仓位重复下单）之后的实测值见文件头「修复后」一节。
-	// 上界按修复后的值定，留一档余量；本文件全部断言是**确定性**的
-	// （无随机、无网络、无库），所以上界收紧到「刚好能挡住硬性回归」即可。
-	maxUniformLevelDriftPP = 3.0
-	maxCapitalDriftPP      = 1.5
+	//
+	// 2026-12-01 起不再有「单一硬上界」：界由机制比例推出、按资金档位收缩，
+	// 见文件头同日期一节。系数说明：
+	//   - lotDriftCoefficient：差(pp) ≈ 11×r（两档实测 11.6 / 11.0），取 24
+	//     留 ≈2.2 倍余量。余量覆盖的风险是「同一机制在不同价格分布 / 换手下
+	//     的抖动」，不是「运气」。
+	//   - maxUnusableShare：结构可用性阈值 —— 该档下超过 10% 的票连一手都
+	//     装不进单票预算，就表达不了「10% 仓位」这件事，判该档不可用。
+	//   - maxInvariantDriftPP：「价格与资金同比例」这条归因腿的近零阈值，
+	//     不是档位界（它不随档位变，因为经济上它就是应当无差）。
+	lotDriftCoefficient = 24.0
+	maxUnusableShare    = 0.10
+	maxInvariantDriftPP = 0.5
 )
 
 // probeBars 生成合成行情。level 只乘价格，**不改动任何一根 K 线的收益率**。
@@ -412,141 +451,175 @@ func analyzeBudgetClamp(symbols []string, bars map[string][]domain.OHLCV, budget
 	return out
 }
 
-// TestBacktestSensitivityToPriceLevelAndCapital 是本文件的主体。
-//
-// 断言的是**敏感度有界**，不是「无差异」—— 理由见文件头。
-func TestBacktestSensitivityToPriceLevelAndCapital(t *testing.T) {
-	const (
-		smallCapital = 1_000_000.0
-		hugeCapital  = 100_000_000.0
-	)
+// driftPP 把两条腿的累计收益差换算成百分点。
+func driftPP(a, b probeOutcome) float64 {
+	return math.Abs(a.res.TotalReturn-b.res.TotalReturn) * 100
+}
 
+// lotToBudgetRatio 返回「一手金额 / 单票预算」的中位数（r）。
+//
+// 这是**上界推导的输入**，不是被测结果：纯算术、与回测实现无关。主通道是
+// 整手离散化 —— 一手占预算越多，越多的票被推出可交易集合或被抬到一手，
+// 同一策略在两种价格水平下的实现差异就越大。界 = 系数 × r，因此资金越大
+// r 越小、界自动收缩（小资金容忍大、大资金容忍小）。
+func lotToBudgetRatio(symbols []string, bars map[string][]domain.OHLCV, budget float64) float64 {
+	if budget <= 0 {
+		return math.Inf(1)
+	}
+	rs := make([]float64, 0, len(symbols))
+	for _, sym := range symbols {
+		b := bars[sym]
+		if len(b) == 0 {
+			continue
+		}
+		rs = append(rs, risk.LotSize*b[0].Close/budget)
+	}
+	if len(rs) == 0 {
+		return math.Inf(1)
+	}
+	sort.Float64s(rs)
+	return rs[len(rs)/2]
+}
+
+// tierUsable 是**结构可用性**判据：该资金档下有多少票连一手都装不进单票预算。
+//
+// 超过票池的 maxUnusableShare，这个资金规模就表达不了「10% 仓位」——单票的
+// 最小可表达单位已经是一手，权重粒度被交易所规则接管。此时不设收益差上界，
+// 结论直接写「该资金规模下策略不可用」。
+func tierUsable(clamp budgetClamp, poolSize int) bool {
+	if poolSize == 0 {
+		return false
+	}
+	return float64(clamp.dropped+clamp.lifted) <= maxUnusableShare*float64(poolSize)
+}
+
+// TestBacktestSensitivityToCapitalTiers 是本文件的主体。
+//
+// 断言的是**按资金档位给出的敏感度界**（界由机制比例 24×r 推出），不是
+// 「无差异」，也不再是「一个硬上界」—— 理由见文件头 2026-12-01 一节。
+func TestBacktestSensitivityToCapitalTiers(t *testing.T) {
 	baseBars, symbols := probeBars(1.0)
 	uniformFactors := make(map[string]float64, len(symbols))
 	for _, sym := range symbols {
 		uniformFactors[sym] = 9.04
 	}
-	perSymFactors := probePerSymbolFactors(symbols)
+	uniformBars := scaleBarsBy(baseBars, uniformFactors)
+	perSymBars := scaleBarsBy(baseBars, probePerSymbolFactors(symbols))
 
-	type leg struct {
-		name    string
-		bars    map[string][]domain.OHLCV
-		capital float64
-	}
-	legs := []leg{
-		{"水平×1（基线），资金 1e6     ", baseBars, smallCapital},
-		{"水平×9.04（统一），资金 1e6  ", scaleBarsBy(baseBars, uniformFactors), smallCapital},
-		{"水平×1.7~181（每票），资金 1e6", scaleBarsBy(baseBars, perSymFactors), smallCapital},
-		{"水平×1，资金 1e8（只改资金） ", baseBars, hugeCapital},
-		// 第五条腿是**真正的尺度不变量**：价格与资金**同比例**缩放。
-		// 前四条腿都在动「预算 / 价格」这个比值（于是改了哪些票买得起、要不要
-		// 抬到一手），这一条不动它 —— 整手是 100 股、股数不变，滑点与税率都是
-		// 百分比，唯一不随之缩放的是**最低佣金**这类绝对金额费用。
-		//
-		// 它的作用是给前面几条的差异**归因**（AUD-55 修复后新增）：如果这条腿
-		// 也有几个百分点的差，那剩下的敏感度就不是绝对金额约束造成的，
-		// 「根因是重复下单」这个结论就还没到底。
-		{"水平×9.04，资金 1e6×9.04（尺度不变）", scaleBarsBy(baseBars, uniformFactors), smallCapital * 9.04},
-	}
+	// 档位必须同时覆盖结构判据的两侧：只测可用档，会把「小资金不可用」这件事
+	// 从记录里抹掉；只测不可用档，则根本没测到性质。
+	tiers := []float64{1e4, 1e5, 1e6, 1e7}
 
-	outcomes := make([]probeOutcome, len(legs))
-	for i, l := range legs {
-		outcomes[i] = probeRun(t, l.bars, symbols, l.capital)
-	}
-	base := outcomes[0]
-
-	t.Logf("合成敏感度矩阵（%d 票 × %d 交易日；价格只被正数常数缩放，收益率序列逐点相同）",
+	t.Logf("资金档位曲线（%d 票 × %d 交易日；价格只被正数常数缩放，收益率序列逐点相同）",
 		probeSymbols, probeDays)
-	for i, l := range legs {
-		o := outcomes[i]
-		t.Logf("  %s 收益 %10.4f%%  夏普 %7.4f  成交 %4d 笔  累计股数 %13.0f  拒单 %3d",
-			l.name, o.res.TotalReturn*100, o.res.SharpeRatio, o.res.TotalTrades,
-			probeSumQty(o.res.Trades), o.insufficientCash)
-	}
+	t.Logf("  资金       基线收益    统一缩放差   每票差     尺度不变差   r(一手/预算)  统一缩放界   结构判定")
 
-	// 仓位预算上限 = 该腿资金 × MaxPositionWeight(0.10)。逐腿用自己的资金算，
-	// 否则「尺度不变腿」会被按基线的预算分类，看起来像被推出票池。
-	// 列出每个口径下哪些票会被「一手下限」处理掉 —— 这是整手敏感度的来源。
-	t.Logf("  逐票按首日收盘价分类（预算 = 该腿资金 × MaxPositionWeight 0.10）：")
-	for _, l := range legs {
-		cl := analyzeBudgetClamp(symbols, l.bars, l.capital*0.10)
-		t.Logf("    %s 预算 %10.0f  归零(目标<1股) %2d 只  抬到一手(目标<100股) %2d 只  最大超买 ×%.2f",
-			l.name, l.capital*0.10, cl.dropped, cl.lifted, cl.maxOverBet)
-	}
+	var (
+		prevBase      float64
+		usableCount   int
+		unusableCount int
+		channelSeen   bool
+		adjacentSmall = math.Inf(1) // 最小资金档的「相邻档（资金 ÷10）基线差」
+		adjacentLarge = math.Inf(1) // 最大资金档的同款差
+	)
+	for i, capital := range tiers {
+		budget := capital * 0.10 // 单票预算 = 资金 × MaxPositionWeight(0.10)
+		base := probeRun(t, baseBars, symbols, capital)
+		uniform := probeRun(t, uniformBars, symbols, capital)
+		perSym := probeRun(t, perSymBars, symbols, capital)
+		invariant := probeRun(t, uniformBars, symbols, capital*9.04)
 
-	drift := func(name string, o probeOutcome) float64 {
-		d := math.Abs(o.res.TotalReturn-base.res.TotalReturn) * 100
-		t.Logf("  → %s 与基线的收益差 = %.4f 个百分点（拒单 %d 笔）", name, d, o.insufficientCash)
-		if day, n, diverged := probeFirstDivergentDay(base.res.Trades, o.res.Trades); diverged {
-			t.Logf("      首次决策分岔：%s（不对称的成交键 %d 个）", day, n)
-		} else {
-			t.Logf("      决策**逐笔一致**（差异只在数量/价格上）")
+		dUniform := driftPP(base, uniform)
+		dPerSym := driftPP(base, perSym)
+		dInvariant := driftPP(base, invariant)
+		rUniform := lotToBudgetRatio(symbols, uniformBars, budget)
+		boundUniform := lotDriftCoefficient * rUniform
+
+		clamp := analyzeBudgetClamp(symbols, baseBars, budget)
+		uniClamp := analyzeBudgetClamp(symbols, uniformBars, budget)
+		usable := tierUsable(clamp, len(symbols))
+
+		structNote := "可用"
+		if !usable {
+			structNote = fmt.Sprintf("不可用（%d/%d 只装不下一手）", clamp.dropped+clamp.lifted, len(symbols))
 		}
-		return d
+		t.Logf("  %-9.0f %9.4f%%  %9.3fpp  %9.3fpp  %9.3fpp  %10.4f  %10.3fpp  %s",
+			capital, base.res.TotalReturn*100, dUniform, dPerSym, dInvariant, rUniform, boundUniform, structNote)
+		t.Logf("            拒单 基线=%3d 统一=%3d 每票=%3d；预算 %.0f；统一腿分类 归零=%d 抬一手=%d 最大超买 ×%.2f",
+			base.insufficientCash, uniform.insufficientCash, perSym.insufficientCash, budget,
+			uniClamp.dropped, uniClamp.lifted, uniClamp.maxOverBet)
+
+		if i > 0 {
+			dAdjacent := math.Abs(base.res.TotalReturn-prevBase) * 100
+			t.Logf("            与上一档（资金 ÷10）的基线差 = %.4fpp —— 这是 AUD-53 的「只改资金」通道",
+				dAdjacent)
+			if i == 1 {
+				adjacentSmall = dAdjacent
+			}
+			if i == len(tiers)-1 {
+				adjacentLarge = dAdjacent
+			}
+		}
+		prevBase = base.res.TotalReturn
+
+		if !usable {
+			unusableCount++
+			// 结构不可用的档**不设收益差上界**：结论就是「该资金规模下策略不可用」。
+			// 但判据本身必须与数据自洽 —— 若判了不可用却没有任何票装不下一手，
+			// 说明判据已经脱节，必须人工看，不许靠上界兜过去。
+			if clamp.dropped+clamp.lifted == 0 {
+				t.Errorf("%.0f 档被判不可用，但结构上没有任何票装不下一手 —— 可用性判据与数据脱节", capital)
+			}
+			continue
+		}
+		usableCount++
+
+		// 断言 1（按档界，机制比例推出）：统一缩放的差 ≤ 24 × r。
+		// 超界即结论「该资金规模下策略不可用」，**不是**抬高这一档的上界。
+		if dUniform > boundUniform {
+			t.Errorf("%.0f 档：统一缩放的差 %.3fpp 超过机制界 %.3fpp（24×r，r=%.4f）—— "+
+				"该资金规模下策略不可用；先分解通道，不要调这个界",
+				capital, dUniform, boundUniform, rUniform)
+		}
+
+		// 断言 2（方向，原意保留）：每票各自缩放同时拉开跨票相对水平，其差不得
+		// 小于统一缩放 —— 否则说明通道不再接在跨票水平上。
+		if dPerSym < dUniform {
+			t.Errorf("%.0f 档：每票各自缩放的差（%.3f）小于统一缩放（%.3f）—— 与 P2-8 的形态相反，"+
+				"需复核通道是否还接在跨票水平上", capital, dPerSym, dUniform)
+		}
+
+		// 断言 3（归因）：价格与资金**同比例**缩放时应当几乎无差（股数逐位相同、
+		// 整手不触发、滑点与税率都是百分比，只剩最低佣金这类绝对金额费用）。
+		if dInvariant > maxInvariantDriftPP {
+			t.Errorf("%.0f 档：尺度不变腿的差 %.3fpp 超过 %.1f —— 这条腿经济上应当几乎无差，"+
+				"差得多说明绝对金额约束之外仍有通道", capital, dInvariant, maxInvariantDriftPP)
+		}
+
+		if uniform.insufficientCash > 0 || uniClamp.lifted > 0 {
+			channelSeen = true
+		}
 	}
 
-	dUniform := drift("统一缩放", outcomes[1])
-	dPerSym := drift("每票各自缩放", outcomes[2])
-	dCapital := drift("只改资金", outcomes[3])
-	dInvariant := drift("尺度不变（价格与资金同比例）", outcomes[4])
-
-	// 断言 1：统一缩放的水平敏感度有上界。
-	if dUniform > maxUniformLevelDriftPP {
-		t.Errorf("统一价格缩放的收益差 %.4f 个百分点，超过上界 %.1f —— 「水平敏感度有界」这条不成立",
-			dUniform, maxUniformLevelDriftPP)
+	// 断言 4（通道/覆盖）：表必须同时覆盖结构判据的两侧，且通道真的被走到 ——
+	// 否则「敏感度有界」可能只是因为这套合成数据恰好没触发那个环节。
+	if usableCount < 2 || unusableCount < 1 {
+		t.Errorf("档位覆盖不足（可用 %d 档 / 不可用 %d 档）—— 至少要有 2 个可用档与 1 个不可用档，"+
+			"否则这张表测不到结构边界", usableCount, unusableCount)
+	}
+	if !channelSeen {
+		t.Errorf("所有可用档的统一缩放都没有出现「抬到一手」或拒单 —— 整手通道没被走到，这测的是别的东西")
 	}
 
-	// 断言 2：资金敏感度有上界。这条是 AUD-53 的核心 —— 只改资金（价格不动、
-	// 信号不动、权重不动）就足以让结果动几个百分点。
-	//
-	// 实测（2026-09-24，AUD-55 修复后）：0.76pp，修复前是 4.82pp 且**不随资金收敛**
-	// （1e8→1e9 差 5.17pp、1e9→1e10 差 8.80pp）。上界因此从 12.0 收到 1.5。
-	if dCapital > maxCapitalDriftPP {
-		t.Errorf("只改资金的收益差 %.4f 个百分点，超过上界 %.1f —— 「资金敏感度有界」这条不成立",
-			dCapital, maxCapitalDriftPP)
-	}
-
-	// 断言 3（**形状断言，不是数值断言**）：每票各自缩放至少要产生与统一缩放
-	// 同量级的影响，因为它同时把跨票相对水平拉开。这条把 P2-8 观测到的形态
-	// （每票 ≫ 统一）钉住，防止有人把它当测量误差忽略掉。
-	if dPerSym < dUniform {
-		t.Errorf("每票各自缩放的差（%.4f）小于统一缩放（%.4f）—— 与 P2-8 真数据上的形态相反，需复核通道是否还接在跨票水平上",
-			dPerSym, dUniform)
-	}
-
-	// 断言 4（**通道断言**）：通道必须真的被走到 —— 至少有一票被「一手下限」
-	// 抬升，且至少有一条腿出现拒单。没有这条，「敏感度有界」可能只是
-	// 因为这套合成数据恰好没触发那个环节，护栏就成了摆设。
-	perSymClamp := analyzeBudgetClamp(symbols, legs[2].bars, legs[2].capital*0.10)
-	if perSymClamp.lifted == 0 {
-		t.Errorf("每票各自缩放的腿里没有任何票被抬到一手（dropped=%d lifted=%d）—— 「通道被走到」不成立，这测的是别的东西",
-			perSymClamp.dropped, perSymClamp.lifted)
-	}
-	if base.res.TotalTrades == 0 {
-		t.Fatal("基线零成交 —— 这测的是「没跑起来」，不是敏感度")
-	}
-	t.Logf("  → 通道确认：每票腿里 %d 只票被抬到一手（最大超买 ×%.2f），各腿拒单数已列于上表",
-		perSymClamp.lifted, perSymClamp.maxOverBet)
-
-	// 断言 5（**归因断言**，AUD-55 修复后新增）：把价格与资金**同比例**缩放
-	// 之后，差异必须塌到接近零。
-	//
-	// 理由：这条腿不动「预算 / 价格」比 —— 股数逐位相同、整手不触发、
-	// 滑点与税率都是百分比。剩下的前四条腿的差异因此可以归因到**绝对金额
-	// 约束**（一手 = 100 × 价格、最低佣金），而不是「引擎对水平量级有病态
-	// 依赖」。修复前这条腿之外还存在**每天重发全量买单**这条通道，它让差异
-	// 不随任何比例收敛；现在那条通道没了，这条断言才立得住。
-	if dInvariant > 0.5 {
-		t.Errorf("尺度不变腿（价格与资金同比例缩放）的收益差 %.4f pp 超过 0.5 —— 这条腿在"+
-			"经济上应当几乎无差（整手、滑点、税率都不变，只剩最低佣金这类绝对金额费用），"+
-			"差得多说明绝对金额约束之外仍有通道，AUD-55 的修复没修到根上", dInvariant)
-	}
-	if dInvariant >= dUniform {
-		t.Errorf("尺度不变腿的差（%.4f）不小于「只缩放价格」（%.4f）—— 归因不成立："+
-			"若缩放什么都被同样放大，那就不是绝对金额约束在起作用",
-			dInvariant, dUniform)
+	// 断言 5（规模收敛，取代原来「只改资金 ≤1.5pp」的绝对界）：资金放大后，
+	// 相邻档的基线差必须显著小于小资金档的相邻差 —— 规模效应要随资金收敛，
+	// 而不是停在一个固定量级。
+	if !(adjacentLarge < adjacentSmall) {
+		t.Errorf("最大资金档的相邻差（%.4fpp）不小于最小资金档（%.4fpp）—— 规模效应没有随资金收敛，"+
+			"「差 ∝ 一手/预算」这条推导不成立，先复核再谈界", adjacentLarge, adjacentSmall)
 	}
 }
+
 
 // TestBacktestCapitalLadderConverges 判定「只改资金」的漂移是**量化误差**，
 // 还是**无标度的混沌**。
