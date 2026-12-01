@@ -47,23 +47,28 @@ func TestGateOrderGolden(t *testing.T) {
 // 并在 ADR 里写「为什么改」）；②版本号没升却改了顺序 —— 那是缺陷，不是升级。
 const gateOrderGoldenHash = "ab3784bab9170f1e56c14838882d22d6289a1eaf9fba889e3442534589bb8328"
 
-// TestGateOrderSwapIsDetected 证明「调换任意两道」会被摘要检出：
+// TestGateOrderAllPairSwapsDetected 证明「调换任意两道」都会被摘要检出：
 // 位置与顺序都进渲染，所以同集合不同顺序不可能得到同一个 hash。
-func TestGateOrderSwapIsDetected(t *testing.T) {
+// 覆盖全部 C(6,2)=15 组对（不是抽样七组）。
+func TestGateOrderAllPairSwapsDetected(t *testing.T) {
 	t.Parallel()
 
 	golden := GateOrderHash()
 	lines := strings.Split(RenderGateOrder(), "\n")
 	require.Len(t, lines, len(GateOrderSteps()))
 
-	swaps := [][2]int{{0, 1}, {0, 2}, {1, 2}, {3, 4}, {3, 5}, {4, 5}, {2, 3}}
-	for _, pair := range swaps {
-		mutated := append([]string(nil), lines...)
-		mutated[pair[0]], mutated[pair[1]] = mutated[pair[1]], mutated[pair[0]]
-		want := strings.ReplaceAll(strings.Join(mutated, "\n"), "@", "@")
-		assert.NotEqual(t, golden, sha256Hex(GateOrderVersion+"\n"+want),
-			"调换 %d↔%d 后摘要必须变（否则顺序不是契约）", pair[0], pair[1])
+	pairs := 0
+	for i := 0; i < len(lines); i++ {
+		for j := i + 1; j < len(lines); j++ {
+			mutated := append([]string(nil), lines...)
+			mutated[i], mutated[j] = mutated[j], mutated[i]
+			want := strings.Join(mutated, "\n")
+			assert.NotEqual(t, golden, sha256Hex(GateOrderVersion+"\n"+want),
+				"调换 %d↔%d 后摘要必须变（否则顺序不是契约）", i, j)
+			pairs++
+		}
 	}
+	assert.Equal(t, len(lines)*(len(lines)-1)/2, pairs, "必须覆盖全部两两组合")
 }
 
 // TestRequireGateOrderRejectsMismatch：旧版本/旧 hash 一律「不可比」，不是「重试一下」。

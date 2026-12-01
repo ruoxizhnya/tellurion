@@ -2666,17 +2666,48 @@ paths:
               $ref: '#/components/schemas/CreateOrderRequest'
       responses:
         '201':
-          description: Order created
+          description: |
+            Order created.
+
+            The response carries `risk_chain`: the V-42.P4 gate-chain verdict
+            (overall `verdict` + per-gate detail). A manual order has no
+            prediction / ADT / breaker feed today, so every gate is reported as
+            `not_evaluated` and `verdict` is `not_adjudicated` — an explicit
+            "this order was not adjudicated by any risk gate", never a pass.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OrderResult'
+                $ref: '#/components/schemas/CreateOrderResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           description: Missing or invalid access token
         '403':
           description: Authenticated but role is not trader/admin
+        '422':
+          description: |
+            Rejected by the order-level risk gate (`CheckOrder`: quantity /
+            halted / position weight) or by the gate chain. The body carries
+            `rule` for the former and `risk_chain` for the latter.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  status:
+                    type: string
+                  code:
+                    type: string
+                  rule:
+                    type: string
+                  risk_chain:
+                    $ref: '#/components/schemas/RiskChainReport'
+        '503':
+          description: |
+            Order gate chain unavailable (assembly error) or execution channel
+            unavailable. No order was submitted.
     get:
       tags: [Execution]
       summary: List orders
@@ -6499,6 +6530,108 @@ components:
         timestamp:
           type: string
           format: date-time
+
+    CreateOrderResponse:
+      description: |
+        `POST /api/execution/orders` 的 201 响应：订单结果 + 闸门链结论。
+
+        `risk_chain` 与逐门明细并列给出，不许只给明细——六道门全部未评估时，
+        单看六个字段读起来仍然像「过了」。服务端未接线闸门链时该字段缺席
+        （那时无法判断订单是否经风控裁决，客户端不得把缺席读成通过）。
+      allOf:
+        - $ref: '#/components/schemas/OrderResult'
+        - type: object
+          properties:
+            risk_chain:
+              $ref: '#/components/schemas/RiskChainReport'
+
+    RiskChainReport:
+      description: |
+        V-42.P4 闸门链在一次订单上的结论。
+
+        顺序身份（`gate_order_version` + `gate_order_hash`）与 `pkg/risk`
+        的唯一顺序源同源：同一次 run 用了哪一版顺序可回查；旧版本的记录在
+        重算时一律以「不可比」拒绝，不静默按新顺序重跑。
+      type: object
+      required:
+        - preset
+        - verdict
+        - summary
+        - gate_order_version
+        - gate_order_hash
+        - evaluated
+        - not_evaluated
+        - gates
+      properties:
+        preset:
+          type: string
+          enum: [strategy_run, manual_order]
+          description: |
+            订单来源，决定适用闸门集。`manual_order` 今天六道门都无输入腿
+            （P0：CORE-V2-W5-V42-MANUAL-ORDER-SOURCES）。
+        verdict:
+          type: string
+          enum: [adjudicated, rejected, not_adjudicated]
+          description: |
+            总体结论（唯一口径，不得由客户端从逐门状态自行推断）：
+
+            - `adjudicated`：至少一道门真的评估过且全部通过；
+            - `rejected`：被某道门拒绝；
+            - `not_adjudicated`：适用集里没有任何一道门真的判过 ——
+              本次订单未经任何风控闸门裁决（空不等于通过）。
+        summary:
+          type: string
+          description: 与 `verdict` 同源的一句话结论（可直接展示给操作者）。
+        gate_order_version:
+          type: string
+          description: 闸门顺序版本（如 `gate-order-v1`）。
+        gate_order_hash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: 对「类别/名称/位置」规范化渲染后取 sha256（hex）。
+        evaluated:
+          type: integer
+          minimum: 0
+          description: |
+            真的评估过的门数（`pass` + `reject`）。未知状态不计入此数：
+            服务端遇到词表外状态会拒绝产出响应（503），不会把未知算成已评估。
+        not_evaluated:
+          type: integer
+          minimum: 0
+          description: 未评估的门数（第三态）。
+        gates:
+          type: array
+          description: 逐门明细，顺序与 `gate_order_version` 一致（含未评估的门）。
+          items:
+            $ref: '#/components/schemas/GateAssessment'
+
+    GateAssessment:
+      description: 单道闸门在一次裁决里的结论（未评估是第三态，不是通过）。
+      type: object
+      required: [gate, class, position, status]
+      properties:
+        gate:
+          type: string
+          enum: [freshness, breaker, cooldown, turnover, bounds, liquidity]
+        class:
+          type: string
+          enum: [veto, clip]
+          description: |
+            否决类（命中即拒，不产出权重）：freshness → breaker → cooldown；
+            裁剪类（只能收紧、单调只减）：turnover → bounds → liquidity。
+        position:
+          type: integer
+          minimum: 0
+          description: 在整链里的 0 基全局位置。
+        status:
+          type: string
+          enum: [pass, reject, not_evaluated]
+          description: |
+            `not_evaluated` 表示本次裁决没有评估这道门（例如手工单没有该输入腿），
+            它既不算通过也不算拒绝；客户端不得把它渲染成 `pass`。
+        reason:
+          type: string
+          description: '`reject` 时为拒绝原因；`not_evaluated` 时为「为什么不适用」。'
 
     EmergencyFlattenResponse:
       type: object

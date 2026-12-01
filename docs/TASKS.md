@@ -51,6 +51,18 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **⑥ 边界**：触发源归属由各自的产出方决定（权益曲线归组合状态机，ADT 归 `pkg/backtest` 口径，时戳归行情面）；`pkg/risk` 只消费，不生产。
 - **重开条件**：① 任一门出现**真实生产者**（例如权益曲线观测开始喂进生产风控、或行情面提供带时戳的快照）；或 ② 出现第一个生产 `Blend` 生产者（与 `CORE-V2-W5-V42-ROUTER-PROD-WIRING` 的重开条件②同源）；或 ③ 实盘通道开启前的门禁评审要求手工单必须逐门可评。三条任一成立即重开。
 
+### CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE · 门序身份未落 run provenance（14 列冻结 + 零生产写入点）[P1] ⏸ 2026-12-01
+
+> 档 5（v2 门禁）· 来源：2026-12-01 独立复核 Q2「`RequireComparable` 与 `NewClipProvenance` 全仓零生产调用点，`RunProvenanceRecord` 那 14 列里也没有门序字段——『门序进 provenance、旧版本重算一律拒』现在还只是声明」· 关联：`docs/design/adr-046-amendment-gate-order.md` §3「落库现状」
+
+- **① 目标**：让「一次 run 用哪一版闸门顺序」成为 **run 级持久化事实**，并且旧版本记录在重算时真的被拒（`risk.ErrGateOrderIncomparable`），而不是只在 HTTP 响应/日志里可查。
+- **② 上下文（2026-12-01 实测）**：`persistence.RunProvenanceRecord` 14 列（`run_id`…`created_at`）无门序字段；`quant.run_provenance` 由 core 迁移维护，加列需迁移 + 写入/读回改造，且 `pkg/storage/*` 当前是跨会话共享改动面；`pkg/backtest.ClipProvenance` 已有 `GateOrderVersion/GateOrderHash` 与 `RequireComparable`，但**零生产写入点**（守卫用例 `TestClipProvenanceHasNoProductionWriter` 钉住这一事实）。
+- **③ 要求（重开后）**：① 迁移新增门序列（版本字符串 + 64 位 hex 摘要），写入期缺失即拒（与 `risk_rules_hash` 的 not_configured 口径对齐但不得混用空串表示「未接线」）；② 读回路径（`run.backtest_results` 或 provenance 读面）能给出该 run 的顺序身份；③ 重算入口在版本不一致时返回 `ErrGateOrderIncomparable` 并标注「不可比」，不得静默按新顺序重跑；④ 同批删掉「暂无写入点」守卫或改为「必须已接线」。
+- **④ 约束与非目标**：不改 `risk.GateOrderSteps()` 顺序语义（那是另一条已落地的契约）；不为过表而把门序塞进既有 hash 字段（会把两种身份混成一种，破坏可回查性）；不复制 risk 侧渲染规则。
+- **⑤ 验收（重开后）**：`go test ./pkg/backtest -run 'TestClipProvenance'` 与 `./pkg/storage` 的 provenance 用例覆盖「写入即留痕 + 旧版本读回拒重算」；把门序列从 INSERT/SELECT 摘掉 ⇒ 对应用例红。
+- **⑥ 边界**：表与迁移归 core；`pkg/risk` 只提供版本/摘要（唯一来源），不感知存储。
+- **重开条件**：① 出现第一个**生产** `ClipProvenance` 写入点（守卫用例会先红）；或 ② 任何需要按 run 比对「顺序是否可比」的审计/对拍需求落地；或 ③ `quant.run_provenance` 因其他原因开列（届时同批加入门序列，避免二次迁移）。
+
 ### CORE-E2E-STACK-PRECONDITIONS · e2e 两条环境红的判定、订正与「未验证」口径 [P2] ✅ 2026-12-01
 
 > 来源：2026-12-01 上级「要判定不要变绿」+ 同日收紧「别留一个看起来绿了但什么都没证明的用例」· 对象：`e2e/tests/integration_test.go`

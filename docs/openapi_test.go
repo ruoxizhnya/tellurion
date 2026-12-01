@@ -138,6 +138,107 @@ func TestOpenAPISpec_DatasetSnapshotFallbackStates(t *testing.T) {
 	}
 }
 
+// TestOpenAPISpec_OrderRiskChain 钉住 `POST /api/execution/orders` 的闸门链契约。
+//
+// 为什么必须在这里：实现里 `risk_chain`（总体结论 + 逐门三态 + 门序身份）已经存在，
+// openapi 若不同步，UI 只能照实现抄类型并记「文档未同步」——「实现有、文档无」必须红。
+func TestOpenAPISpec_OrderRiskChain(t *testing.T) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(OpenAPISpec, &doc); err != nil {
+		t.Fatalf("解析失败：%v", err)
+	}
+
+	path, ok := resolveLocalRef(doc, "#/paths/~1api~1execution~1orders").(map[string]any)
+	if !ok {
+		t.Fatal("缺少 /api/execution/orders 的契约条目")
+	}
+	post, ok := path["post"].(map[string]any)
+	if !ok {
+		t.Fatal("/api/execution/orders 缺少 post 操作")
+	}
+	responses, _ := post["responses"].(map[string]any)
+	created, ok := responses["201"].(map[string]any)
+	if !ok {
+		t.Fatal("缺少 201 响应")
+	}
+	content, _ := created["content"].(map[string]any)
+	jsonBody, _ := content["application/json"].(map[string]any)
+	schemaRef, _ := jsonBody["schema"].(map[string]any)
+	if schemaRef["$ref"] != "#/components/schemas/CreateOrderResponse" {
+		t.Fatalf("201 应引用 CreateOrderResponse（订单结果 + risk_chain），实际 %v", schemaRef["$ref"])
+	}
+
+	resp, ok := resolveLocalRef(doc, "#/components/schemas/CreateOrderResponse").(map[string]any)
+	if !ok {
+		t.Fatal("缺少 CreateOrderResponse schema")
+	}
+	allOf, _ := resp["allOf"].([]any)
+	if len(allOf) != 2 {
+		t.Fatalf("CreateOrderResponse 应为 allOf[OrderResult, {risk_chain}]，实际 %v", allOf)
+	}
+	extra, _ := allOf[1].(map[string]any)
+	props, _ := extra["properties"].(map[string]any)
+	chainProp, _ := props["risk_chain"].(map[string]any)
+	if chainProp["$ref"] != "#/components/schemas/RiskChainReport" {
+		t.Fatalf("risk_chain 应引用 RiskChainReport，实际 %v", chainProp["$ref"])
+	}
+
+	report, ok := resolveLocalRef(doc, "#/components/schemas/RiskChainReport").(map[string]any)
+	if !ok {
+		t.Fatal("缺少 RiskChainReport schema")
+	}
+	required := map[string]bool{}
+	requiredList, _ := report["required"].([]any)
+	for _, item := range requiredList {
+		required[item.(string)] = true
+	}
+	for _, field := range []string{
+		"preset", "verdict", "summary", "gate_order_version",
+		"gate_order_hash", "evaluated", "not_evaluated", "gates",
+	} {
+		if !required[field] {
+			t.Errorf("`%s` 必须是必填字段（否则缺失会被读成「没有问题」）", field)
+		}
+	}
+
+	reportProps, _ := report["properties"].(map[string]any)
+	verdict, _ := reportProps["verdict"].(map[string]any)
+	verdictEnum, _ := verdict["enum"].([]any)
+	for i, want := range []string{"adjudicated", "rejected", "not_adjudicated"} {
+		if i >= len(verdictEnum) || verdictEnum[i] != want {
+			t.Errorf("`verdict` 枚举第 %d 项应为 %q，实际 %v", i, want, verdictEnum)
+		}
+	}
+	if len(verdictEnum) != 3 {
+		t.Errorf("`verdict` 必须恰好三态，实际 %v", verdictEnum)
+	}
+
+	gates, _ := reportProps["gates"].(map[string]any)
+	items, _ := gates["items"].(map[string]any)
+	if items["$ref"] != "#/components/schemas/GateAssessment" {
+		t.Fatalf("gates.items 应引用 GateAssessment，实际 %v", items["$ref"])
+	}
+
+	assessment, ok := resolveLocalRef(doc, "#/components/schemas/GateAssessment").(map[string]any)
+	if !ok {
+		t.Fatal("缺少 GateAssessment schema")
+	}
+	assessmentProps, _ := assessment["properties"].(map[string]any)
+	status, _ := assessmentProps["status"].(map[string]any)
+	statusEnum, _ := status["enum"].([]any)
+	for i, want := range []string{"pass", "reject", "not_evaluated"} {
+		if i >= len(statusEnum) || statusEnum[i] != want {
+			t.Errorf("`status` 枚举第 %d 项应为 %q，实际 %v", i, want, statusEnum)
+		}
+	}
+	if len(statusEnum) != 3 {
+		t.Fatalf("`status` 必须恰好三态（含 not_evaluated），实际 %v", statusEnum)
+	}
+	if class, _ := assessmentProps["class"].(map[string]any); class == nil {
+		t.Error("GateAssessment 缺少 class（否决/裁剪两类语义必须在契约里可见）")
+	}
+}
+
 var httpMethods = map[string]bool{
 	"get": true, "put": true, "post": true, "delete": true,
 	"options": true, "head": true, "patch": true, "trace": true,

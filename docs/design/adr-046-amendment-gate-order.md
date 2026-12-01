@@ -39,6 +39,14 @@
 
 **旧版本处置：拒绝、不兼容。** `risk.RequireGateOrder(version, hash)` 与 `ClipProvenance.RequireComparable()` 在版本或摘要不一致时返回 `risk.ErrGateOrderIncomparable`（文案含「不可比」），禁止按新顺序重算出数。两份顺序不同的数字不可直接比较，静默重跑会把不可比洗成可比。
 
+**落库现状（2026-12-01 独立复核 Q2 判定后订正，不得再声称「已进 run provenance」）**：
+
+- `pkg/backtest.ClipProvenance` **有** `GateOrderVersion`/`GateOrderHash` 字段、构造器从 `risk` 派生、`Fingerprint()` 含 `|gate:<version>@<hash>`；但全仓**没有生产写入点**（`NewClipProvenance` / `RequireComparable` 只被测试调用）。
+- 落不进 `quant.run_provenance`：`persistence.RunProvenanceRecord` 是 14 列冻结形状（`run_id`…`created_at`），没有门序字段；加列需要 core 迁移 + 写入/读回路径改造，且该表是跨会话共享面。
+- 因此今天门序身份的真实载体只有：**HTTP 响应 `risk_chain.gate_order_version/hash`** 与**启动/裁决日志**。它们可回查「这次用了哪一版顺序」，但不是 run 级持久化证据。
+- 台账：`docs/TASKS.md` 的 `CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE`（⏸，重开条件写死）。
+- 守卫：`pkg/backtest/TestClipProvenanceHasNoProductionWriter` —— 一旦有人把这两个符号接进生产代码，用例立刻红，逼他同批完成「落库 + 改台账」，而不是只接线不改文档。
+
 ## 4. 单点归属
 
 | 入口 | 改造 |
@@ -95,7 +103,7 @@
 
 1. **`Firewall.Admit`**（`e2e/v2/firewall_test.go`）：失败顺序变为 新鲜度 → 熔断 → 冷静期 → 换手 → 边界 → 流动性。判据：同一请求同时触发熔断与越界时 `Gate == breaker`；`TestPostprocessOrder` 逐条覆盖。
 2. **`ClipToBudget`**（`pkg/risk/turnover_budget_test.go`）：换手现在先于边界/流动性。判据：预算不足且权重越界时，`Clip.Reasons[0]` 以 `turnover_budget→` 开头。
-3. **`ClipProvenance`**（`pkg/backtest/clip_provenance_test.go`）：多出两项身份，`Fingerprint` 变长。判据：构造器派生正确 + 旧版本/旧 hash 触发 `ErrGateOrderIncomparable`。
+3. **`ClipProvenance`**（`pkg/backtest/clip_provenance_test.go`）：类型层多出两项身份，`Fingerprint` 变长。判据：构造器派生正确 + 旧版本/旧 hash 触发 `ErrGateOrderIncomparable`。**注意：本类型尚无生产写入点**（见 §3「落库现状」），行为变化只体现在类型与其自身用例上。
 4. **`handlers_execution`**：`CheckOrder` 仍在链之前（订单级硬规则先拒），链结论随 201 响应以 `risk_chain` 返回。判据：`TestExecution_OrderChainReachedFromHTTP`（逐门第三态）、`TestExecution_CheckOrderStillPrecedesChain`（被 `CheckOrder` 拒的单不跑链、broker 0 次）。
 5. **`handlers_risk` / `pkg/backtest` 的 `CalculatePosition`**：行为不变（冻结 → 熔断）。判据：`breaker_takeover_test.go`、`cooldown_test.go` 保持绿。
 
@@ -115,6 +123,9 @@
 | 未评估不得冒充通过 | `TestOrderChainManualPreset`、`TestExecution_OrderChainReachedFromHTTP` | 任一门渲染成 `pass` 即红 |
 | 总体结论不得缺失、空不得渲染成正常 | `TestOrderChainVerdict`、`TestExecution_OrderChainReachedFromHTTP` | 把「全空」改成 `adjudicated` ⇒ 两处同红（`expected not_adjudicated, actual adjudicated`）；响应里去掉 `verdict` ⇒ 解出空串即红 |
 | 旧版本重算拒绝 | `TestClipProvenance/闸门顺序版本与当前不一致` | `ErrGateOrderIncomparable` |
+| 「已进 provenance」不得冒充接线 | `pkg/backtest/TestClipProvenanceHasNoProductionWriter` | 把 `NewClipProvenance`/`RequireComparable` 接进生产代码 ⇒ 红，并逼同批落库 + 改台账 |
+| 未评估不得被算成已评估 | `cmd/analysis/TestCountGateAssessments` | 空 status/词表外状态 ⇒ 报错且两计数都为 0（`evaluated=6` 与 `verdict=not_adjudicated` 并存的自相矛盾响应不可能出现） |
+| 换手未开账 ≠ 无约束 | `pkg/risk/TestTurnoverBudgetMustBeOpened` | 不预开账直接 `Firewall.Admit` ⇒ 必须以 `GateTurnover` 拒绝；把「未开账 ⇒ 拒绝」改成跳过 ⇒ 红 |
 | **「零风控」事实的自醒判据** | `e2e/v2/TestManualOrderChain_RealStack`（真实栈：201 + `verdict=not_adjudicated` + `evaluated=0`）；`TestManualOrderChainStillUnadjudicated_AssertionIsLive`（无栈也能验判据本身） | 去掉 verdict 断言、或把期望改成 `adjudicated` ⇒ 后者必红；栈上哪天接上真判的门 ⇒ 前者红并点名要改 P0 单与台账 |
 
 无栈时的姿态照 `e2e/tests`：打印「未验证」并 skip；`E2E_REQUIRE_STACK=1` 时改为失败（包括「201 但没有 `risk_chain`」＝部署镜像早于接线）。这条用例存在的意义不是证明现在对，而是等「零风控」被改好时逼人同步台账。
@@ -132,3 +143,4 @@
 
 - 2026-12-01 初版：两类闸门、单点、顺序版本化、适用集第三态、P0 前置单。
 - 2026-12-01 补：总体结论（`adjudicated/rejected/not_adjudicated`）必须与逐门明细并列 —— 六道空着不等于通过；P0 单措辞改为「唯一生产订单入口目前零风控」，重开条件以实盘/仿真通道开启前的硬门禁为首；新增 §6「`CheckOrder` 拦得住/拦不住」。
+- 2026-12-01 订正（独立复核 Q2/Q3-1/Q5）：① 撤掉「门序已进 run provenance」的断言 —— 14 列冻结 + 零生产写入点，改为类型/守卫层 + 台账 `CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE`；② 换手「未开账 ⇒ 拒绝」补 `TestTurnoverBudgetMustBeOpened`（不预开账直接走 `Admit`），e2e helper 不再遮住该依赖；③ 逐门计数改为穷举三态，空/未知状态报错而不是计入已评估。

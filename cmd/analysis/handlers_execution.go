@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"github.com/ruoxizhnya/tellurion-kit/httpserver"
 	"net/http"
 	"strings"
@@ -161,17 +162,38 @@ func (h *ExecutionHandler) evaluateOrderChain(req createOrderRequest) (*riskChai
 		GateOrderHash:    decision.GateOrderHash,
 		Gates:            decision.Gates,
 	}
-	for _, gate := range decision.Gates {
-		if gate.Status == risk.GateStatusNotEvaluated {
-			report.NotEvaluated++
-		} else {
-			report.Evaluated++
-		}
+	evaluated, notEvaluated, err := countGateAssessments(decision.Gates)
+	if err != nil {
+		return nil, "", err
 	}
+	report.Evaluated = evaluated
+	report.NotEvaluated = notEvaluated
 	if !decision.Allowed {
 		return report, decision.Reason, nil
 	}
 	return report, "", nil
+}
+
+// countGateAssessments 按**穷举三态**统计逐门结论。
+//
+// 为什么不能写成 `if not_evaluated {…} else {…}`：空字符串/未来新增的状态会掉进
+// else 被算成「已评估」，产出「evaluated=6 且 verdict=not_adjudicated」这种自相
+// 矛盾的响应 —— 恰恰是把「未评估」洗成「评估过」。未知状态一律报错（调用方 503），
+// 既不算已评估也不算未评估。
+func countGateAssessments(gates []risk.GateAssessment) (evaluated, notEvaluated int, err error) {
+	for _, gate := range gates {
+		switch gate.Status {
+		case risk.GateStatusPass, risk.GateStatusReject:
+			evaluated++
+		case risk.GateStatusNotEvaluated:
+			notEvaluated++
+		default:
+			return 0, 0, fmt.Errorf(
+				"闸门 %s 的状态 %q 不在三态词表内 —— 未知状态既不算已评估也不算未评估，拒绝产出可能被读成「已裁决」的响应",
+				gate.Gate, gate.Status)
+		}
+	}
+	return evaluated, notEvaluated, nil
 }
 // NewExecutionHandler constructs an ExecutionHandler. The trader is
 // the process's execution channel (生产 = broker HTTP); the same

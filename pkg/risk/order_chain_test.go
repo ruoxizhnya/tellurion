@@ -184,6 +184,58 @@ func TestFreshnessGate(t *testing.T) {
 	})
 }
 
+// TestTurnoverBudgetMustBeOpened 钉死「未开账 ≠ 无约束」。
+//
+// 独立复核 Q3-1：`e2e/v2` 的 helper 自己 `Budget().Reset(...)`，把「未开账」这条
+// 依赖盖住了 —— 把「未开账 ⇒ 拒绝」改成「跳过换手门」时全仓仍绿。本用例**不预开账**，
+// 直接走 `Firewall.Admit`，于是这条退化必然红。
+func TestTurnoverBudgetMustBeOpened(t *testing.T) {
+	t.Parallel()
+
+	fw, err := NewFirewall(FirewallConfig{
+		Bounds:                clipperBounds(),
+		Freshness:             FreshnessConfig{MaxAge: 48 * time.Hour},
+		Cooldown:              CooldownConfig{Scope: CooldownScopeSymbol, Window: 3},
+		Breaker:               BreakerConfig{MaxDrawdown: 0.2},
+		TurnoverDailyFraction: 0.5,
+	})
+	require.NoError(t, err, "装配期不要求已开账：开账是每个交易日由装配层驱动的")
+
+	decision, err := fw.Admit(FirewallRequest{
+		Symbol:       "600000.SH",
+		Strategy:     "test",
+		TargetWeight: 0.05,
+		Leverage:     1,
+		Price:        10,
+		Equity:       1e7,
+		ADT:          1e9,
+		Freshness: FreshnessObservation{
+			PredictionAsOf: day(2026, 12, 1).Add(9 * time.Hour),
+			MarketDataAsOf: day(2026, 12, 1).Add(9*time.Hour + 25*time.Minute),
+			DecisionTime:   day(2026, 12, 1).Add(9*time.Hour + 30*time.Minute),
+		},
+	})
+	require.NoError(t, err)
+	assert.False(t, decision.Allowed, "换手预算没开账就必须拒绝 —— 未开账不等于无约束")
+	assert.Equal(t, GateTurnover, decision.Gate)
+	assert.Contains(t, decision.Reason, "未初始化")
+	assertZeroClip(t, decision.Clip, "被拒的订单不得产出权重")
+
+	// 同一份请求，开账后必须放行（证明拒绝的理由是「未开账」而不是别的门）。
+	require.NoError(t, fw.Chain().Budget().Reset(day(2026, 12, 1), 1e7))
+	decision, err = fw.Admit(FirewallRequest{
+		Symbol: "600000.SH", Strategy: "test", TargetWeight: 0.05, Leverage: 1,
+		Price: 10, Equity: 1e7, ADT: 1e9,
+		Freshness: FreshnessObservation{
+			PredictionAsOf: day(2026, 12, 1).Add(9 * time.Hour),
+			MarketDataAsOf: day(2026, 12, 1).Add(9*time.Hour + 25*time.Minute),
+			DecisionTime:   day(2026, 12, 1).Add(9*time.Hour + 30*time.Minute),
+		},
+	})
+	require.NoError(t, err)
+	assert.True(t, decision.Allowed, decision.Reason)
+}
+
 // TestOrderChainVerdict 钉死总体结论：不许只给逐门明细让调用方自己推。
 //
 // 判据（上级裁决）：把总体标记去掉、或让「全空」渲染成正常（adjudicated），本用例必红。

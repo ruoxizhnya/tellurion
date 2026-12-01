@@ -20,6 +20,42 @@ import (
 	"tellurion/pkg/risk"
 )
 
+// TestCountGateAssessments 钉死「未评估不得被算成已评估」。
+//
+// 判据（独立复核 Q5）：空 status 若落进 else 分支会产出
+// `evaluated=6` 与 `verdict=not_adjudicated` 同时存在的自相矛盾响应。
+func TestCountGateAssessments(t *testing.T) {
+	t.Parallel()
+
+	t.Run("空 status ⇒ 报错，绝不计入已评估", func(t *testing.T) {
+		evaluated, notEvaluated, err := countGateAssessments([]risk.GateAssessment{
+			{Gate: risk.GateFreshness, Status: risk.GateStatusNotEvaluated},
+			{Gate: risk.GateBreaker, Status: ""},
+		})
+		require.Error(t, err)
+		assert.Zero(t, evaluated, "未知状态不得被算成「已评估」")
+		assert.Zero(t, notEvaluated, "未知状态也不得被算成「未评估」—— 它是第三态里的错误态")
+	})
+
+	t.Run("词表外状态 ⇒ 报错", func(t *testing.T) {
+		_, _, err := countGateAssessments([]risk.GateAssessment{
+			{Gate: risk.GateBounds, Status: risk.GateStatus("skipped")},
+		})
+		assert.Error(t, err)
+	})
+
+	t.Run("三态正常计数", func(t *testing.T) {
+		evaluated, notEvaluated, err := countGateAssessments([]risk.GateAssessment{
+			{Gate: risk.GateFreshness, Status: risk.GateStatusPass},
+			{Gate: risk.GateBreaker, Status: risk.GateStatusNotEvaluated},
+			{Gate: risk.GateBounds, Status: risk.GateStatusReject},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 2, evaluated)
+		assert.Equal(t, 1, notEvaluated)
+	})
+}
+
 // TestExecution_OrderChainReachedFromHTTP：合规订单经 HTTP 打到链上，响应逐门给出状态。
 func TestExecution_OrderChainReachedFromHTTP(t *testing.T) {
 	t.Parallel()
