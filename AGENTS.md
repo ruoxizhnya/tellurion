@@ -289,7 +289,13 @@ docker compose down
   - [ ] `gofmt -l .` 无输出
   - [ ] `go test ./... -count=1 -race` 通过（或受影响包的测试通过）
   - [ ] `sh tools/check.sh --clean` 通过（推前；只报不修，见「规范 2」）
+  - [ ] `git diff --cached --name-only` 逐行确认全部是本单文件（见下方暂存纪律）
   - [ ] commit message 符合格式
+- **共享工作树的暂存纪律（硬规则，无例外）**：多个会话共用同一工作树与索引时——
+  - ❌ 禁止 `git add -A`、`git add .`、`git add -u`；
+  - ✅ 只许**显式列路径**（`git add <path>…`）或 `git commit -o -- <paths>`（`--only` 只提交指定路径）；
+  - ✅ 提交前跑 `git diff --cached --name-only`，**逐个确认每个文件都属于本单**；出现不认识的路径就 `git restore --staged <path>` 摘出去再提交。
+  - **为什么**：共享索引里躺着别人未提交的半成品，`add -A` 会把它们卷进你的 commit。2026-12-01 一夜内发生四次（`aaf90f4` / `2fc4cc8` / `055e6d0` 已把并行会话的改动带进 main；第四次在推送前发现，按「备份 + 按父版本重建」重做后才推，未污染 main）。事后从 main 摘掉别人的半成品，代价远高于提交前多看一眼 `--name-only`。
 - **分支策略（ODR-067）**：单人自托管维护期**允许直接提交 `main`**。代价是提交前门禁必须自己当闸：
   受影响包的测试 + vet + gofmt 当场跑过、一个 commit 只做一件事、**不得把新红当成既有噪声**（红必须登记在案）。
   **对外贡献（他人开的 PR）与本仓之外的上游（如 `nautilus_trader`）仍走 PR 工作流**，不套用本授权。
