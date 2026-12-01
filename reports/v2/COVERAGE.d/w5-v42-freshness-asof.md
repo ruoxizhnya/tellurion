@@ -9,17 +9,18 @@
 
 - `E-V42-7` — 「输入新鲜度的 as-of 判据」。参考价端口补 as-of：`ReferenceQuote{Price,AsOf,Source}`
   + `ReferenceQuoteReader`；**`AsOf` 零值 = 该源无法证明新鲜**，`Validate` 四拒（价非法 /
-  来源未登记 / 缺 as-of / as-of 在未来）**无例外分支**。判据是**交易时钟**：只累计
-  `[asOf, decision]` 与「交易日 × 交易时段」的交集，午休/隔夜/周末/节假日不加龄；
-  阈值 `MaxTradingAge` **不给默认值**（零值即装配失败）。三个「不可判」哨兵
-  （`ErrCalendarUnavailable` / `ErrCalendarDayUnknown` / `ErrCalendarContradiction`）
-  全部拒绝，绝不折成「新鲜」。**同源纪律**在装配侧用「两源价格不同」的替身钉住
-  （`GetLatestPrice`=11 / `Quote.Close`=12 ⇒ 必须取 12）。
+  来源未登记 / 缺 as-of / as-of 在未来）**无例外分支**。判据是**两条上界同时满足**：
+  ① 交易龄（只累计 `[asOf, decision]` 与「交易日 × 交易时段」的交集，午休/隔夜/周末/节假日
+  不加龄）≤ `MaxTradingAge`；② 墙钟龄（`decision - asOf`，不看开不开市）≤ `MaxWallAge`
+  —— 第二条专拦「节前收盘价在节后开市」（那一档交易龄恰为 0）。**两个阈值都不给默认值**
+  （零值即装配失败）。三个「不可判」哨兵（`ErrCalendarUnavailable` / `ErrCalendarDayUnknown` /
+  `ErrCalendarContradiction`）全部拒绝，绝不折成「新鲜」。**同源纪律**在装配侧用「两源价格
+  不同」的替身钉住（`GetLatestPrice`=11 / `Quote.Close`=12 ⇒ 必须取 12）。
   判据：`go test ./pkg/risk -run 'TestTradingAge|TestSessionFreshness|TestReferenceQuote' -count=1`、
   `go test ./cmd/analysis/wiring -run TestReferenceQuote -count=1`、
   `go test ./pkg/risk ./cmd/analysis/wiring -count=1`。
-  破坏验证：缺时戳当新鲜 / 陈旧判新鲜 / 非交易时段算错（改回墙钟），三刀各自必红，
-  还原后逐字节一致并回绿 —— 见 `reports/v2/E-V42-7/mutation.log`。
+  破坏验证：缺时戳当新鲜 / 陈旧判新鲜 / 非交易时段算错（改回墙钟）/ **摘掉墙钟上界**，
+  四刀各自必红，还原后逐字节一致并回绿 —— 见 `reports/v2/E-V42-7/mutation.log`。
 
 ## 备注（不计入登记）
 

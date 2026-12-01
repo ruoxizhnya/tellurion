@@ -76,3 +76,28 @@ exit code : 1
 `TestReferenceQuotePriceAndAsOfComeFromSameQuote` 用「`GetLatestPrice` 给 11、`GetLatestQuote.Close`
 给 12」的替身钉住：as-of 必须取自**产出被采纳价格的那条 `Quote`**。把装配改成
 「`GetLatestPrice` 定价 + `GetLatestQuote` 配时戳」，该用例拿到的价就是 11 而非 12 ⇒ 红。
+
+## M4 · 摘掉墙钟上界（只判交易龄）
+
+- 改坏：`Check` 的 `if wall := decision.Sub(asOf); wall > c.MaxWallAge {` 改成
+  `if wall := …; false && wall > c.MaxWallAge {` —— 只剩交易龄一条上界。
+- 为什么这一刀必须红：「节前收盘价在节后开市那一刻」的**交易龄恰为 0**（休市期间交易时钟
+  不流动），只判交易龄会把它判成最新的输入 —— 那正是这道门要拦的东西。
+- 命令与结果：
+
+```
+$ go test ./pkg/risk -run TestSessionFreshnessWallClockCatchesHolidayPrice -count=1
+--- FAIL: TestSessionFreshnessWallClockCatchesHolidayPrice (0.00s)
+    freshness_session_test.go:125:
+        	Error:      	An error is expected but got nil.
+        	Messages:   	交易龄 0 不等于新鲜：节前收盘价在节后开市必须判陈旧
+exit code : 1
+```
+
+- SHA256（`pkg/risk/freshness_session.go`）：
+  - 改坏前：`F4D65D47C71DBA94303B3226D6AB4F8910073D644D2CED2A680AF062BC5DE474`
+  - 改坏后：`46C8F22E57DB02959C14464B03A769F251B862C6A2155EBC4D58AFDAE9A7CC68`
+  - 还原后：`F4D65D47C71DBA94303B3226D6AB4F8910073D644D2CED2A680AF062BC5DE474`
+- 还原后复绿：`go test ./pkg/risk ./cmd/analysis/wiring -count=1` → 两个包 `ok`，exit code : 0
+- 隔离 worktree：`git worktree add C:\Users\ruoxi\Workspace\wt-freshness-wall 81f84b5`，
+  验完 `git worktree remove --force`；共享工作树全程只保留终态。
