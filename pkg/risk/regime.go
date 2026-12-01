@@ -320,12 +320,10 @@ func failureReasons(counts map[string]int) []string {
 
 // detectTrend determines the trend direction by comparing fast and slow MAs.
 //
-// ⚠️ 既有缺陷（2026-12-01 取证，本单只登记不修）：`recentPrices` 是**反序**填充的
-// （`recentPrices[i] = ohlcv[len-1-i]`），于是 `calculateSlope` 拿到的是倒着的时间轴：
-// 上行行情的斜率恒为负、下行恒为正。而 bull 分支要求 `ratio > 1+tolerance && slope > 0`、
-// bear 分支要求 `ratio < 1-tolerance && slope < 0` —— 两个分支的方向条件与自己用的
-// 斜率符号正好相反，结果是单边行情**永远**落到 sideways。修它会让所有历史 regime
-// 分布与仓位倍数一起变，必须单独立单 + 校准，不夹在 V-06 的 OU 接入里做。
+// DD-10（2026-12-01 修复）：近期斜率过去是**反序**填充（`recentPrices[i] =
+// ohlcv[len-1-i]`），OLS 斜率因此整体取反 —— 上行行情交出负斜率，而 bull 分支
+// 要求 `slope > 0`，两个方向分支永远进不去，Trend 实际只有 `sideways` 一个取值。
+// 现在按时间正序取窗；判据见 `regime_trend_test.go`（单边上涨必 bull、单边下跌必 bear）。
 func (rd *RegimeDetector) detectTrend(ohlcv []domain.OHLCV) string {
 	if len(ohlcv) < rd.slowMAPeriod {
 		return "sideways"
@@ -335,9 +333,15 @@ func (rd *RegimeDetector) detectTrend(ohlcv []domain.OHLCV) string {
 	slowMA := rd.calculateMA(ohlcv, rd.slowMAPeriod)
 
 	// Calculate MA slope over recent period
-	recentPrices := make([]float64, 20)
-	for i := 0; i < 20 && i < len(ohlcv); i++ {
-		recentPrices[i] = ohlcv[len(ohlcv)-1-i].Close
+	// 最近 20 个收盘价，index 0 = 最早：斜率必须与时间同向，否则与 ratio 的
+	// 方向判据互相抵消（DD-10 的根因）。
+	window := 20
+	if len(ohlcv) < window {
+		window = len(ohlcv)
+	}
+	recentPrices := make([]float64, window)
+	for i := 0; i < window; i++ {
+		recentPrices[i] = ohlcv[len(ohlcv)-window+i].Close
 	}
 	slopeMA := rd.calculateSlope(recentPrices)
 

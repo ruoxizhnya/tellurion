@@ -106,9 +106,9 @@ func TestProcessConsumption(t *testing.T) {
 	// 第 2 层：端到端接线 —— 可用估计必须从 `AssessRegime` 流到判定结果上。
 	//
 	// 夹具是纯 OU 路径（θ=0.06 ⇒ 半衰期约 11.6 个交易日，252 个交易日窗口）。
-	// 这里**不**断言规则判定的趋势字符串：`detectTrend` 今天对任何单边行情都返回
-	// sideways（见下方注释），夹具无法稳定造出非 sideways 的规则判定。过滤语义由
-	// 第 1 层逐情形覆盖，这一层只验证「估计 → 结果」的接线段没有断。
+	// 纯均回路径的规则判定是 sideways ⇒ 过滤不触发，这一层只验证「估计 → 结果」
+	// 的接线段没有断；过滤的逐情形语义由第 1 层覆盖，方向可达性由
+	// `regime_trend_test.go`（DD-10）覆盖。
 	bars := ouPriceBars("600000.SH", 252, math.Log(100), 0.06, 0.012, 42, 0, 0)
 	assessment, err := rd.AssessRegime(context.Background(), bars)
 	require.NoError(t, err)
