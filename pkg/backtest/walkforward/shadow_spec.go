@@ -110,11 +110,6 @@ func (s ShadowSpec) Verify(c ShadowCaliber) error {
 	return nil
 }
 
-// Equal 判两份口径是否完全相同（含 Hash 自洽）。
-func (s ShadowSpec) Equal(other ShadowSpec) bool {
-	return s.Hash != "" && s.Hash == other.Hash
-}
-
 // caliberTimeWindow 把区间压成可比的字符串；两端都为零值时返回空串（视为未定义）。
 func caliberTimeWindow(start, end time.Time) string {
 	if start.IsZero() && end.IsZero() {

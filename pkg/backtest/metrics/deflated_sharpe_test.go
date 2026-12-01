@@ -121,6 +121,10 @@ func TestDeflatedSharpe(t *testing.T) {
 	assert.Greater(t, got.Value, 0.0)
 	assert.Less(t, got.Value, 1.0)
 
+	undefined, reason := got.UndefinedMetric()
+	assert.False(t, undefined, "可评估时 UndefinedMetric 必须为 false")
+	assert.Empty(t, reason)
+
 	// 真实数字（报告引用同一份输出，不是手写期望值）。
 	t.Logf("DSR 实测：n=%d N=%d SR=%.6f SR0=%.6f z=%.6f DSR=%.6f",
 		got.Observations, got.Trials, got.Sharpe, got.ExpectedMaxSharpe, got.ZScore, got.Value)

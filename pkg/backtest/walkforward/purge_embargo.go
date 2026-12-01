@@ -31,9 +31,6 @@ type PurgeEmbargoSpec struct {
 // Gap 返回训练与测试之间应当空出的交易日总数。
 func (s PurgeEmbargoSpec) Gap() int { return s.PurgeDays + s.EmbargoDays }
 
-// Configured 报告是否显式配置了隔离带。
-func (s PurgeEmbargoSpec) Configured() bool { return s.Gap() > 0 }
-
 // Validate 校验隔离带取值。
 //
 // 两条都要拒：负数没有语义；「配置了但两项都是 0」等于没配——那是把
