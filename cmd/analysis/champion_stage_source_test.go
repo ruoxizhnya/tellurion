@@ -83,3 +83,62 @@ func TestFactorStageSource(t *testing.T) {
 		require.Nil(t, newFactorStageSource(nil))
 	})
 }
+
+// TestProductionStageSource_DoesNotFabricateEvidence 钉住一条**已知边界**，而不是
+// 让它在用例里看起来像通路：
+//
+// 生产读面 `factorStageSource.Snapshot` 只把账本六态投影成阶段，证据包恒为零值
+// （它不猜影子对照 / OOS 结论 / V1 五要素的坐标）。于是真实 HTTP 路径
+// （`/transitions/{to}`）上，任何晋级都会被阶段闸门以 `missing_evidence` 拒绝，
+// 并逐项点名缺的是哪类证据 —— 这可预期、可观测，但不是「通过」。
+//
+// 之所以要单列：handler 用例走的是会造证据的假 source，绿起来的是判定带出，
+// 不是生产通路。这条断言的另一半作用是防回退 —— 如果哪天有人让 Snapshot 凭空
+// 造出证据（或把「账本里有 approved」当成「影子做完了」），这里会红。
+//
+// 证据源（都还没有读面）：strategy 登记面的 run_spec/seed/窗口、analytics 的影子
+// 对照报告、orchestration 的 OOS 结论正文、E-V44 的 V1 五要素验收报告。
+func TestProductionStageSource_DoesNotFabricateEvidence(t *testing.T) {
+	ctx := context.Background()
+	source := newFactorStageSource(newFactorLedger(
+		&fakeFactorRegistrationLoader{regs: []domain.FactorRegistration{
+			testFactorRegistration(cdom.FactorMomentum, domain.RegistrationApproved),
+		}}))
+
+	snapshot, err := source.Snapshot(ctx, string(cdom.FactorMomentum))
+	require.NoError(t, err)
+	require.Equal(t, champion.StageShadow, snapshot.Stage)
+
+	// 证据包必须是零值：读面只回答阶段，不回答证据。
+	require.Equal(t, champion.StageRequest{}, snapshot.Evidence,
+		"读面不得凭空造证据：账本只知道阶段，不知道影子/OOS/V1 的坐标")
+
+	decision := champion.NewStageGate().Evaluate(champion.StageRequest{
+		StrategyID: string(cdom.FactorMomentum),
+		From:       snapshot.Stage,
+		To:         champion.StageProduction,
+		Identity:   snapshot.Evidence.Identity,
+		Shadow:     snapshot.Evidence.Shadow,
+		OOS:        snapshot.Evidence.OOS,
+		V1:         snapshot.Evidence.V1,
+	})
+
+	require.False(t, decision.Allowed, "真实读面当前不可能放行：这是已知边界，不是缺陷的掩饰")
+	missing := decision.MissingEvidenceNames()
+	for _, kind := range []string{"strategy_identity", "shadow_comparison", "oos_conclusion"} {
+		require.Contains(t, missing, kind,
+			"缺证据必须逐项点名 %s，实际 %v", kind, missing)
+	}
+	require.True(t, containsMissingPrefix(missing, "v1_elements."),
+		"V1 五要素也必须逐项点名，实际 %v", missing)
+}
+
+// containsMissingPrefix 判断 missing 里是否有以 prefix 开头的一项。
+func containsMissingPrefix(missing []string, prefix string) bool {
+	for _, name := range missing {
+		if len(name) >= len(prefix) && name[:len(prefix)] == prefix {
+			return true
+		}
+	}
+	return false
+}

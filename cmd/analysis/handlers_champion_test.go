@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 // I-V43.P1 / I-V44.P6 读面判据。
 //
@@ -48,13 +48,20 @@ func (s *championFakeStore) Append(_ context.Context, event champion.FreezeEvent
 	return nil
 }
 
-// championFakeStages 是阶段来源替身。
-type championFakeStages struct {
+// championFabricatingStageSource 是一个**会凭空造证据**的假 source。
+//
+// 生产读面 `factorStageSource` 只投影阶段、证据包恒为空（它不猜影子/OOS/V1 的
+// 坐标），所以真实 HTTP 路径上的晋级**恒被拒**为 missing_evidence —— 这一点由
+// `TestProductionStageSource_DoesNotFabricateEvidence` 单独钉住。
+//
+// 本类型只用于验证 handler 的「投影与判定原样带出」，**不代表生产读面能放行**；
+// 看到这里的用例绿，不等于晋级通路是通的。
+type championFabricatingStageSource struct {
 	snapshot ChampionStageSnapshot
 	err      error
 }
 
-func (s *championFakeStages) Snapshot(context.Context, string) (ChampionStageSnapshot, error) {
+func (s *championFabricatingStageSource) Snapshot(context.Context, string) (ChampionStageSnapshot, error) {
 	if s.err != nil {
 		return ChampionStageSnapshot{}, s.err
 	}
@@ -165,9 +172,9 @@ func TestChampionHandlers(t *testing.T) {
 		}
 	})
 
-	t.Run("阶段与闸门判定原样带出", func(t *testing.T) {
+	t.Run("阶段与闸门判定原样带出（假 source 造证据；生产读面不放行）", func(t *testing.T) {
 		evidence, _ := championTestEvidence(identity)
-		stages := &championFakeStages{snapshot: ChampionStageSnapshot{Stage: champion.StageShadow, Evidence: evidence}}
+		stages := &championFabricatingStageSource{snapshot: ChampionStageSnapshot{Stage: champion.StageShadow, Evidence: evidence}}
 		router := newChampionTestRouter(openFreeze(t), stages)
 
 		status, body, raw := championDoGet(t, router, "/api/champion/strategies/"+identity.StrategyRef+"/stage")
@@ -180,12 +187,15 @@ func TestChampionHandlers(t *testing.T) {
 		if status != http.StatusOK || body["allowed"] != true {
 			t.Fatalf("证据齐全的 shadow→production 应放行，实际 %d %s", status, raw)
 		}
+		// 上面这条 allowed=true 完全来自假 source 造的证据。生产读面（factorStageSource）
+		// 不组装证据，真实 HTTP 路径上同类请求会 allowed=false 并点名缺的证据种类 ——
+		// 由 TestProductionStageSource_DoesNotFabricateEvidence 钉住。别把本条当通路证据。
 
 		// 缺 OOS：missing 必须原样带出，且仍 200（这是判定，不是错误）。
 		evidenceNoOOS := evidence
 		evidenceNoOOS.OOS = nil
 		router = newChampionTestRouter(openFreeze(t),
-			&championFakeStages{snapshot: ChampionStageSnapshot{Stage: champion.StageShadow, Evidence: evidenceNoOOS}})
+			&championFabricatingStageSource{snapshot: ChampionStageSnapshot{Stage: champion.StageShadow, Evidence: evidenceNoOOS}})
 		status, body, raw = championDoGet(t, router,
 			"/api/champion/strategies/"+identity.StrategyRef+"/transitions/production")
 		if status != http.StatusOK || body["allowed"] != false {
@@ -198,7 +208,7 @@ func TestChampionHandlers(t *testing.T) {
 
 		// 跳级：rejections 原样带出 skip_level。
 		router = newChampionTestRouter(openFreeze(t),
-			&championFakeStages{snapshot: ChampionStageSnapshot{Stage: champion.StageDraft, Evidence: evidence}})
+			&championFabricatingStageSource{snapshot: ChampionStageSnapshot{Stage: champion.StageDraft, Evidence: evidence}})
 		_, body, raw = championDoGet(t, router,
 			"/api/champion/strategies/"+identity.StrategyRef+"/transitions/production")
 		rejections, _ := body["rejections"].([]any)
@@ -283,7 +293,7 @@ func TestChampionHandlers(t *testing.T) {
 		path := "/api/champion/strategies/" + identity.StrategyRef + "/stage"
 
 		status, body, raw404 := championDoGet(t, newChampionTestRouter(openFreeze(t),
-			&championFakeStages{err: ErrChampionStageNotRegistered}), path)
+			&championFabricatingStageSource{err: ErrChampionStageNotRegistered}), path)
 		if status != http.StatusNotFound || body["code"] != championCodeStageNotFound {
 			t.Fatalf("未登记应 404 + %s，实际 %d %s", championCodeStageNotFound, status, raw404)
 		}
@@ -292,7 +302,7 @@ func TestChampionHandlers(t *testing.T) {
 		}
 
 		status, body, rawUnmapped := championDoGet(t, newChampionTestRouter(openFreeze(t),
-			&championFakeStages{err: ErrChampionStageUnmapped}), path)
+			&championFabricatingStageSource{err: ErrChampionStageUnmapped}), path)
 		if status != http.StatusServiceUnavailable || body["code"] != championCodeStageUnmapped {
 			t.Fatalf("不可投影应 503 + %s，实际 %d %s", championCodeStageUnmapped, status, rawUnmapped)
 		}
@@ -301,7 +311,7 @@ func TestChampionHandlers(t *testing.T) {
 		}
 
 		status, body, rawUnreadable := championDoGet(t, newChampionTestRouter(openFreeze(t),
-			&championFakeStages{err: errStageLedgerDown}), path)
+			&championFabricatingStageSource{err: errStageLedgerDown}), path)
 		if status != http.StatusServiceUnavailable || body["code"] != championCodeStageSourceUnavailable {
 			t.Fatalf("账本不可读应 503 + %s，实际 %d %s", championCodeStageSourceUnavailable, status, rawUnreadable)
 		}
@@ -314,7 +324,7 @@ func TestChampionHandlers(t *testing.T) {
 
 	t.Run("目标阶段非法：400", func(t *testing.T) {
 		evidence, _ := championTestEvidence(identity)
-		stages := &championFakeStages{snapshot: ChampionStageSnapshot{Stage: champion.StageShadow, Evidence: evidence}}
+		stages := &championFabricatingStageSource{snapshot: ChampionStageSnapshot{Stage: champion.StageShadow, Evidence: evidence}}
 		status, body, raw := championDoGet(t, newChampionTestRouter(openFreeze(t), stages),
 			"/api/champion/strategies/"+identity.StrategyRef+"/transitions/beta")
 		if status != http.StatusBadRequest || body["code"] != championCodeInvalidStage {

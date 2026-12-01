@@ -1205,6 +1205,12 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **⑤ 验收**：`go test ./internal/champion -run TestStageGate -v` 真跑，7 组子用例：逐级晋级放行、**跳级被拒**（证据齐全也拒）、**回退走中间态**（`production→draft` 必拒并点名 shadow）、**证据缺失被拒**（影子/OOS/回退记录/身份/`run_spec_hash` 逐项点名）、版本不符、对照未做完·样本内·指标未达标、同阶段与词表外阶段。
   **`I-V43.P1` 的「五要素逐项」补记（2026-12-01）**：设计该行写的是「五要素逐项 + OOS + 可复现」，此前 ⑤ 只覆盖 OOS/可复现，五要素在代码里没有落点。已补 `V1Elements`（文件湖 / 宽表 / 事件引擎 / 风控防火墙 / OOS+身份）与 `checkV1Elements`，进入 production 时逐项点名 `v1_elements.<name>`；设计点名的入口 `go test ./internal/champion -run TestV1Gate -v` 现由 5 组子用例承载：五要素齐备才放行、五项逐项缺失各点名、五项全缺恰好五条不折叠、**OOS 缺席走拒绝分支（`Allowed=false` + `missing_evidence`，不是默认通过）**、draft→shadow 不受 V1 门禁影响（研究阶段不承担上线风险）。
 - **⑥ 边界**：判定是纯函数（无 IO/无状态），证据坐标由调用方从账本/登记面读出后传入；`Allowed=false` 时 `Missing` 与 `Rejections` 同时给出，不早退。**破坏验证**：① 删掉晋级/回退跳级检查 ⇒ 「跳级被拒」「回退走中间态」红；② `missing()` 只记录不拒绝 ⇒ 「证据缺失被拒」红；两次均逐字节还原后绿（文件哈希不变）。
+- **已知边界：真实 HTTP 读面不放行任何晋级（2026-12-01）**：`factorStageSource.Snapshot`（`cmd/analysis/champion_stage_source.go`）只把账本六态投影成阶段，**证据包恒为零值** —— 它不猜影子/OOS/V1 的坐标。因此 `/api/champion/strategies/{id}/transitions/{to}` 在真实读面上必然 `allowed=false` + `missing_evidence`，并逐项点名。缺的四个证据源：
+  1. **strategy 登记面**：`identity` 七项里账本只有 name / version_hash / dataset_snapshot_hash，缺 `run_spec_hash`、`seed`、比较窗口；
+  2. **analytics**：影子对照报告正文（`shadow_comparison` 需要指标总条数与未达标条数，账本没有该坐标）；
+  3. **orchestration**：OOS 结论正文（账本只有 `oos_report_ref` 坐标，不含「已完成/通过/样本外」结论）；
+  4. **E-V44**：V1 五要素验收报告（目前不存在，五要素只能被拦、不能凭空生成）。
+  判据：`TestProductionStageSource_DoesNotFabricateEvidence` 钉「读面不造证据 + 闸门逐项点名拒绝」；`TestChampionHandlers` 的放行子用例已改名为「（假 source 造证据；生产读面不放行）」，假 source 类型也改名 `championFabricatingStageSource` 并写明不代表生产通路。**接上任一项证据源后，这条判据里的缺失清单会缩短，必须同步改；不许反过来让读面造证据把它喂绿。**
 - **给 strategy 仓（`STRATEGY-V2-W5-V43-STAGE-GATE`）**：core 已有 `internal/champion/stage_gate.go`，`I-V43.P1` 的 core 腿落地，重开条件①的 `stage_gate.go` 一半已满足；**另一半 `pkg/router/gate.go` 由 `pkg/router/enable.go` 满足**（2026-12-01，`c5295c0`）：`Gate` 判三条硬判据——OOS 增益成立、训练/评估不重叠、权重摘要可复算，任一不成立即 `ErrNotEnabled`（不是警告后继续），且「算出来」与「生效」分层（`Active` 只能由 `Activate` 用门禁凭证换出，凭证按权重摘要 + 评估段指纹双向绑定，拿 A 的凭证启 B 直接拒）。判据 `go test ./pkg/router -run TestEnablement -v`，证据见 `reports/v2/E-V42-4/blend-oos.md` §5 与同目录 `mutation.log` M4（改回「无增益仍启用」⇒ 红）。**重开条件①至此两半齐备。**
 - **对 strategy 侧两条缺口的判读（2026-12-01，读设计原文后的裁决）**：台账旧句「缺 V2 参数包 + V1 五要素，所以 E-V43-1/E-V43-2 不能声称通过」把两件不同性质的事捆在了一起：
   - **V1 五要素**：设计 `I-V43.P1` 明确要「五要素逐项」，落点在 core `stage_gate.go` —— **该做没做**，本次已补（见 ⑤ 补记与 `TestV1Gate`）。
