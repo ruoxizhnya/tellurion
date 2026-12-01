@@ -5641,7 +5641,7 @@ components:
 
     BacktestRequest:
       type: object
-      required: [strategy, start_date, end_date]
+      required: [strategy, start_date, end_date, initial_capital]
       properties:
         mode:
           type: string
@@ -5670,10 +5670,16 @@ components:
           example: "2024-06-01"
         initial_capital:
           type: number
-          default: 1000000
+          exclusiveMinimum: 0
+          description: >-
+            必填（AD-3）。未填与显式 0 都拒（400），不再默认 1e6 ——「未填」与
+            「0」在值类型上同形，静默补本金会让调用方拿到一份不是自己意图、却看
+            起来正常的回执。本字段**没有**默认值，客户端不得省略。
         risk_free_rate:
           type: number
-          default: 0.03
+          description: >-
+            三态（AD-4）：省略 ⇒ 用配置层；配置层也没给 ⇒ 0.03；显式 0 = 0%。
+            负值 / ≥1 / NaN 一律 400。省略不等于 0.03（那是最后一层回退）。
         kernel:
           type: string
           description: >-
@@ -5736,7 +5742,7 @@ components:
 
     CreateJobRequest:
       type: object
-      required: [strategy_id, universe, start_date, end_date]
+      required: [strategy_id, universe, start_date, end_date, initial_capital]
       properties:
         mode:
           type: string
@@ -5962,7 +5968,7 @@ components:
 
     WalkForwardRequest:
       type: object
-      required: [strategy, stock_pool, start_date, end_date, purge_embargo]
+      required: [strategy, stock_pool, start_date, end_date, purge_embargo, initial_capital]
       properties:
         strategy:
           type: string
@@ -5976,10 +5982,15 @@ components:
           type: string
         initial_capital:
           type: number
-          default: 1000000
+          exclusiveMinimum: 0
+          description: >-
+            必填（AD-3）。未填与显式 0 都拒（400），不再默认 1e6。本字段**没有**
+            默认值，客户端不得省略。
         risk_free_rate:
           type: number
-          default: 0.03
+          description: >-
+            三态（AD-4）：省略 ⇒ 用配置层；配置层也没给 ⇒ 0.03；显式 0 = 0%。
+            省略不等于 0.03（那是最后一层回退）。
         strategy_params:
           type: object
           additionalProperties: {}

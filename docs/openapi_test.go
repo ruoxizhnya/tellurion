@@ -16,6 +16,7 @@ package docs
 // 文本扫描既会漏（缩进/引号变体）又会误报（注释里写了 `$ref`）。
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -242,6 +243,86 @@ func TestOpenAPISpec_OrderRiskChain(t *testing.T) {
 var httpMethods = map[string]bool{
 	"get": true, "put": true, "post": true, "delete": true,
 	"options": true, "head": true, "patch": true, "trace": true,
+}
+
+// TestOpenAPISpec_BacktestCapitalIsRequired 钉住 AD-3：initial_capital 必填、无默认。
+//
+// 为什么文档比代码更危险：按 openapi 生成的客户端会照 `default: 1000000` 认为可以
+// 不传，而服务端 AD-3 之后「未填与 0 都拒」。文档必须跟实现同向 fail-closed。
+//
+// 判据：required 里少了 initial_capital、或任何一处又冒出 `default`，本用例红。
+func TestOpenAPISpec_BacktestCapitalIsRequired(t *testing.T) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(OpenAPISpec, &doc); err != nil {
+		t.Fatalf("解析失败：%v", err)
+	}
+	components, _ := doc["components"].(map[string]any)
+	schemas, _ := components["schemas"].(map[string]any)
+
+	// 三个请求体都走 RunBacktest，AD-3 一视同仁。
+	for _, name := range []string{"BacktestRequest", "CreateJobRequest", "WalkForwardRequest"} {
+		schema, ok := schemas[name].(map[string]any)
+		if !ok {
+			t.Fatalf("缺少请求体 schema %s", name)
+		}
+		required := map[string]bool{}
+		requiredList, _ := schema["required"].([]any)
+		for _, item := range requiredList {
+			required[item.(string)] = true
+		}
+		if !required["initial_capital"] {
+			t.Errorf("%s.required 必须含 initial_capital（AD-3：未填与 0 都拒，不是可选）", name)
+		}
+
+		props, _ := schema["properties"].(map[string]any)
+		capital, ok := props["initial_capital"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s 缺少 initial_capital 属性", name)
+		}
+		if _, hasDefault := capital["default"]; hasDefault {
+			t.Errorf("%s.initial_capital 不得声明 default —— 服务端不会补 1e6，"+
+				"按文档生成的客户端会以为可以不传", name)
+		}
+		if min, _ := capital["exclusiveMinimum"].(float64); min != 0 {
+			t.Errorf("%s.initial_capital 必须有 exclusiveMinimum: 0（0 也是拒绝值）", name)
+		}
+		if rfr, ok := props["risk_free_rate"].(map[string]any); ok {
+			if _, hasDefault := rfr["default"]; hasDefault {
+				t.Errorf("%s.risk_free_rate 不得声明 default —— AD-4 是三态"+
+					"（省略→配置层→0.03），省略不等于 0.03", name)
+			}
+		}
+	}
+
+	// 全文档兜底：任何位置都不许再出现「带 default 的 initial_capital」。
+	var offenders []string
+	walkMaps(doc, "doc", func(path string, node map[string]any) {
+		capital, ok := node["initial_capital"].(map[string]any)
+		if !ok {
+			return
+		}
+		if _, hasDefault := capital["default"]; hasDefault {
+			offenders = append(offenders, path+".initial_capital")
+		}
+	})
+	if len(offenders) > 0 {
+		t.Errorf("这些位置仍在给 initial_capital 声明默认值（AD-3 之后服务端不会补本金）：%v", offenders)
+	}
+}
+
+// walkMaps 深度遍历 YAML 映射树，对每个映射回调一次。
+func walkMaps(node any, path string, visit func(path string, node map[string]any)) {
+	switch typed := node.(type) {
+	case map[string]any:
+		visit(path, typed)
+		for key, child := range typed {
+			walkMaps(child, path+"."+key, visit)
+		}
+	case []any:
+		for i, child := range typed {
+			walkMaps(child, fmt.Sprintf("%s[%d]", path, i), visit)
+		}
+	}
 }
 
 func TestOpenAPISpec_ParsesAsYAML(t *testing.T) {
