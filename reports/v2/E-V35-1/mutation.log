@@ -339,3 +339,51 @@ exit 1
   所以「不接库」不影响这三条腿的结论；`quant.run_provenance` 真库写入未在本轮验证。
 - 未改 `quant.run_provenance` 的 14 列冻结面：身份只以 `run_spec_hash` 的一个分量形式存在，
   读回规范串需要按同一份 `Identity()` 复算（这是路线①的已知代价，不是遗漏）。
+- ~~`quant.run_provenance` 真库写入未在本轮验证~~ —— 已由下面的**第 5 轮**补上（保留原句是为了
+  让「什么时候只有内存证据」这件事也留在账上）。
+
+## V-35.P6：真库往返（第 5 轮）
+
+第 4 轮的三刀只到「日循环前算对了」。这一轮验的是**落库后读回来一致**：
+`recordRunProvenance` → `quant.run_provenance` → 换一个独立连接池 `GetRunProvenance`。
+
+环境：本机真库 `postgres://postgres:***@127.0.0.1:55432/tellurion`（`tellurion-realauth-pg-1`，
+postgres:16-alpine）。用例 `TestRunProvenance_CooldownIdentityRoundTrip`（`pkg/backtest/provenance_db_test.go`）：
+写一行带判据身份的 provenance，读回后要求
+
+1. `RunSpecHash` == **带判据帧**的复算值（落库无损）；
+2. `RunSpecHash` != **不带判据帧**的复算值（参数确实进了身份）；
+3. `params_hash` / `kernel` / `engine_version` / `fill_timing` / `dataset_snapshot_hash` / `seed` 逐列一致；
+4. 同一 `run_id` 换判据（300 → 400bps）写入必须 `ErrRunProvenanceConflict`，且冲突后原行不变。
+
+改坏：`pkg/backtest/provenance.go` 的 `RiskCooldownIdentity: cooldownIdentity,` → `RiskCooldownIdentity: "",`
+（身份照算，但**不带帧写库**）。
+改坏前 sha256 `FA48F90C82BFA2F53B3F29E1CAADDBB3FCA6FA8BB207544A54D904DE76555AEF`，
+改坏后 `B4A5ED17B9EB04A87F5EAC61AF0F99319A9482A0AF224A73A91F268EA5F630B0`。
+
+```
+$ (TEST_DATABASE_DSN 已设置) go test ./pkg/backtest -run TestRunProvenance_CooldownIdentityRoundTrip -count=1
+--- FAIL: TestRunProvenance_CooldownIdentityRoundTrip (0.04s)
+    provenance_db_test.go:122:
+        Error:      	Should not be: "3f8c8aaa16d387522877190d6c48533b6373a01a8d82fe153e46f650ca85f1fa"
+        Messages:   	库里的这一行必须带判据帧 —— 否则判据参数没有进身份
+    provenance_db_test.go:141:
+        （同一条改坏让「同 id 换判据必须冲突」也失去区分度：两个身份撞成同一个 hash）
+FAIL
+FAIL	tellurion/pkg/backtest	0.115s
+exit 1
+```
+
+还原后 sha256 同上（逐字节一致），带 DSN 复绿 exit 0。
+
+### 运行纪律（这一轮同时补齐）
+
+- 用例缺 `TEST_DATABASE_DSN` **默认红**（输出「本套件未验证任何数据库语义」）；只有显式
+  `SKIP_DB_TESTS=1` 才跳过，且 stderr 上有「没跑 ≠ 通过」横幅 —— 已实测两条路径。
+- 默认构建的测试用 `NewPostgresStoreConnected`（不跑 `migrate()`），否则一次 `go test`
+  会真的改共享开发库（DATA-09，`TestMigratingStoreConstructorHasNoDefaultBuildTestCallers`
+  当场红过 —— 这条守卫在本轮拦下了第一版写法）。表不存在时明确 Fatalf「schema 没迁移」。
+- 提交前判据：**带 DSN 的 `go test ./...` 全绿**（`pkg/backtest` 17.5s / `pkg/storage` 4.7s /
+  `pkg/risk` / `pkg/bootstrap` / `internal/repoguard` 均 ok，exit 0）。不带 DSN 时全仓红是
+  **有意**的（两条库语义用例 Fatalf），不是回归。
+
