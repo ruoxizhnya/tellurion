@@ -11,6 +11,7 @@ package risk
 // 数据缺口伪装成利好，比不给值危险得多。
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 
@@ -174,6 +175,7 @@ func liquidityFeature(in FailureFeatureInput) FailureFeatureValue {
 		window = DefaultFailureLiquidityWindow
 	}
 	turnovers := make([]float64, 0, 8)
+	undeterminedSymbols := 0
 	bySymbol := make(map[string][]domain.OHLCV, 8)
 	order := make([]string, 0, 8)
 	for _, bar := range in.OHLCV {
@@ -203,6 +205,7 @@ func liquidityFeature(in FailureFeatureInput) FailureFeatureValue {
 			sum += *bar.Turnover
 		}
 		if undetermined {
+			undeterminedSymbols++
 			continue
 		}
 		mean := sum / float64(len(bars))
@@ -210,8 +213,14 @@ func liquidityFeature(in FailureFeatureInput) FailureFeatureValue {
 			turnovers = append(turnovers, mean)
 		}
 	}
+	if undeterminedSymbols > 0 {
+		// 两类「拿不到值」必须能分开：**未披露 = 不可判**，而均值 0 是确为零。
+		// 混成一句「没有可用成交额」，事后就无法判断是不是数据缺失导致的降级。
+		feature.Reason = fmt.Sprintf("%d 只票的成交额未披露（不可判），不产出流动性结论", undeterminedSymbols)
+		return feature
+	}
 	if len(turnovers) == 0 {
-		feature.Reason = "没有可用成交额（成交额缺失不可判、均值为 0 或不足 5 根 bar）"
+		feature.Reason = "没有可用成交额（均值为 0 或不足 5 根 bar）"
 		return feature
 	}
 	feature.Status = FailureFeatureStatusOK

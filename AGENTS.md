@@ -34,7 +34,7 @@
 
 **依赖的契约版本**（跨仓依赖只认 tag，ADR-D31；**禁 `replace`**；`go.work*` 入库即红）：
 
-- `tellurion-contracts` —— `v0.10.0`（2026-11-11 `CT-06-ALIAS-EXIT`：删除 `v0.7~v0.9` 的过渡别名，跨仓已全部迁移）
+- `tellurion-contracts` —— `v0.20.0`（2026-12-01 `DATA-OHLCV-NULLABLE-FIELDS`：`market.OHLCV.Turnover *float64`、`TradeDays *int`，nil = 未披露、0 = 确为 0。消费侧纪律：**不许把 nil 当 0**——聚合遇缺即 nil、表达式给 NaN、特征面标不可判，各点注释写明；`v0.13.0…v0.19.0` 仍未升，读侧先行收口）
 - `tellurion-kit` —— `v0.5.0`（2026-11-12 安全升级；其 `go.mod` 要求 `go >= 1.26.11`，本仓 `go` 指令随之对齐）
 
 ### 本仓的三条硬规则

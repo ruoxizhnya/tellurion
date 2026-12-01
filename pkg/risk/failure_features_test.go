@@ -134,7 +134,9 @@ func TestFailureFeatures(t *testing.T) {
 	if und.Status != FailureFeatureStatusUnavailable {
 		t.Fatalf("缺成交额必须判不可用（不许折 0 / 不许 close×volume 顶上）：%+v", und)
 	}
-	if !strings.Contains(und.Reason, "不可判") {
-		t.Fatalf("不可用的理由必须写明「缺成交额 = 不可判」：%+v", und)
+	// 理由必须是「未披露 = 不可判」，不能与「均值为 0」混成同一句话 ——
+	// 混了以后现场分不清是数据缺失还是真的零成交额。
+	if !strings.Contains(und.Reason, "未披露") || !strings.Contains(und.Reason, "不可判") {
+		t.Fatalf("不可用的理由必须点名「成交额未披露（不可判）」：%+v", und)
 	}
 }

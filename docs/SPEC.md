@@ -333,8 +333,8 @@ type OHLCV struct {
     Low       float64
     Close     float64
     Volume    float64
-    Turnover  float64   // in CNY
-    TradeDays int
+    Turnover  *float64  // 成交额（CNY）；nil = 源端未披露（≠ 0）
+    TradeDays *int      // 上市后第几个交易日；nil = 未计算（≠ 0）
     Frequency market.Frequency // "1m"/"15m"/"1d"；零值 "" = 未声明（遗留取数路径不填）
     VisibleAt time.Time         // 可见时间点（PIT）：1m/15m=周期结束；1d=当日 15:00 收盘 CST
     LimitUp   bool              // 涨停（日线路径有值；聚合 bar 恒 false，不推导）
@@ -642,8 +642,8 @@ top-N 截断按 `(weight desc, symbol asc)` 裁决、缩放求和按 symbol 升�
 | Low | float64 | low | 最低价（聚合 bar = 期间最低） |
 | Close | float64 | close | 收盘价（聚合 bar = 末笔收） |
 | Volume | float64 | volume | 成交量（股；聚合 bar = 期间合计）。日线由 tushare `vol`（手）在同步边界 ×100 落库，见 `pkg/data` 的 `sharesPerLot` 与 migration 052 |
-| Turnover | float64 | turnover | 成交额（CNY；聚合 bar = 期间合计）。日线由 tushare `amount`（**千元**）在同步边界 ×1000 落库，见 `pkg/data` 的 `cnyPerAmountUnit` 与 migration 054。分钟表 amount 可空，NULL 时记 0——字段级缺失唯一折零处（见「已知边界」） |
-| TradeDays | int | trade_days | 成交日数（日线路径有值；聚合 bar 恒 0，不发明语义） |
+| Turnover | *float64 | turnover | 成交额（CNY；聚合 bar = 期间合计）。日线由 tushare `amount`（**千元**）在同步边界 ×1000 落库，见 `pkg/data` 的 `cnyPerAmountUnit` 与 migration 054。**可缺失**（contracts `v0.20.0`）：`nil` = 源端未披露、`0` = 确为 0；读面 NULL → nil（**禁 `COALESCE`**），分钟表 amount 可空也按 nil 出（不再是「折 0」）。聚合时任一子 bar 缺 ⇒ 结果为 nil（不做 partial sum） |
+| TradeDays | *int | trade_days | 上市后第几个交易日（日线路径有值；聚合 bar 恒 nil，不发明语义）。**可缺失**：`nil` = 未计算（≠ 0；0 会被读成「上市首日」） |
 | Frequency | market.Frequency | frequency | 记录自带频率："1m"/"15m"/"1d"；零值 "" = 未声明（遗留取数路径不填，规范层路径必须填） |
 | VisibleAt | time.Time | visible_at | 可见时间点（PIT）：1m/15m = 周期结束时刻；1d = 当日 15:00 收盘（Asia/Shanghai）。零值 = 未声明 |
 | LimitUp | bool | limit_up | 涨停标记（日线路径有值；聚合 bar 恒 false，不推导） |
@@ -663,7 +663,7 @@ DATA-04 的病根正是把两者当同一件事 —— SPEC 写着「股」、`p
 | `ohlcv_daily_qfq.volume` (double) | 股 | tushare `vol` = **手**（实测：×100 后 392.6 万行全为整数股）⇒ 同步边界 `×sharesPerLot`；存量见 migration 052 |
 | `ohlcv_daily_qfq.turnover` (double) | CNY | tushare `amount` = **千元**（实测：全表 `turnover/(volume_股 × close)` 中位 0.0010127、max 0.003535，即元的千分之一）⇒ 同步边界 `×cnyPerAmountUnit`；存量见 migration 054。**不取整**（与 volume 相反）：真库实测 ×1000 后 199,240 行偏离整数元 >1e-3（5,015 行正好 0.5 元），那是元以下的真实精度；仅 61,699 行是 <1e-6 的浮点噪声。下游也没有整数纪律（NT 导出不带 turnover） |
 | `ohlcv_minute.volume` (bigint) | 股（整数股） | 唯一计划中的源是 mootdx，**今天没接线**（`cmd/data/registry_init.go` 以 nil transport 注册 ⇒ `Enabled()=false`），故源侧单位**未实测**、其 wire schema 的 `Unit` 如实留空。接线顺序固定：实测 → 同步边界换算 → 补声明，缺一步就红（`cmd/data/ohlc_units_guard_test.go`）。表内 0 行（2026-10-15 实测） |
-| `ohlcv_minute.amount` (double) | CNY | 同上；NULL → `Turnover` 记 0 的折零口径见「已知边界」 |
+| `ohlcv_minute.amount` (double) | CNY | 同上的换算规定；null 时 `Turnover` 为 **nil**（不可判，2026-12-01 `DATA-OHLCV-NULLABLE-FIELDS` 起不再折 0） |
 | `realtime_quote.volume` (bigint) | 股 | 同上（mootdx 五档快照，表内 0 行，源侧单位未实测） |
 | `realtime_quote.amount` (double) | CNY | 同上 |
 | `global_ohlcv.volume` (double) | 股 | 源 = yahoo_finance / alpha_vantage；两者 wire schema 都没声明 volume 单位，表内 0 行 ⇒ 未实测。本行同样是**规定**：境外线灌数前必须先实测源侧口径再落库（D7/D9 的前置） |
@@ -871,9 +871,9 @@ schema 里投影同名字段是**可选**的——D2 时代 `ann_date` 只在规
 外的「盘中即可见」→ 集成测试红；④ 保留锚点的 wire 投影写成非 date/datetime
 （如 string）→ `reserved_ann_date_projected_as_string_fails` 红（D2-R1 新增）。
 
-**已知边界（D2 如实登记）**：① `mootdx` 分钟表 `amount` 为 NULL 时
-`Turnover` 记 0 —— 字段级折零由 D2 在契约文档收编（D1 已点名），本单不改
-ETL 行为；② 产业链 fetcher（`pkg/data/supply_chain.go`）不走 Registry，
+**已知边界（D2 如实登记）**：①（**已关闭**，2026-12-01 `DATA-OHLCV-NULLABLE-FIELDS`）
+`mootdx` 分钟表 `amount` 为 NULL 时 `Turnover` 现在是 **nil（不可判）**，不再记 0 ——
+折零会把「源端没披露」写成「确为零成交额」；② 产业链 fetcher（`pkg/data/supply_chain.go`）不走 Registry，
 其时间语义在此成文登记为已知边界。**注**：D5（2026-10-16）落地的样板源是
 **`daily_basic` 市场活跃度**（`tushare_daily_basic` adapter），**不是**产业链
 adapter——后者仍不在册，建它属后续「一源一单」；③（**D2-R1 已关闭**，2026-10-16）
@@ -1149,8 +1149,8 @@ FactorComputer.ComputeFactorByName(ctx, name, date)
 
 ### 已知边界（D1 如实登记）
 
-- 分钟表 `amount` 可空，NULL → Turnover 记 0：字段级缺失唯一折零处，
-  D2 接 connector 契约时收编（bar 级「无 bar = 缺失」不受影响）。
+- （**已关闭**，2026-12-01 `DATA-OHLCV-NULLABLE-FIELDS`）分钟表 `amount` 可空时
+  `Turnover` 记 **nil**（契约已改三态），不再折 0；bar 级「无 bar = 缺失」不受影响。
 - 分钟 / 实时 / 境外线三张表的 volume·amount 单位**只有规定、没有实测**（表内 0 行，
   且源都没接线）：DATA-05 2026-10-15 核对到日线 fallback 链整条不可达 ——
   mootdx 以 nil transport 注册（`Enabled()=false`）、eastmoney 的 `Fetch` 对
@@ -1514,8 +1514,8 @@ type IntradayAware interface {
    大票池 × 长区间的内存峰值由调用方的切片/分次策略管理（预热内部已按
    365 天分片，但快照本体是全量）。多年分钟视野的场景需要更细的窗口化，
    属后续治理项。
-4. **`amount` NULL 折零**（D1 已登记）：分钟表 turnover 缺失记 0，不影响
-   本单特征（只用价格）。
+4. **`amount` NULL**（**已关闭**，2026-12-01 `DATA-OHLCV-NULLABLE-FIELDS`）：
+   分钟表 turnover 缺失现在是 nil（不可判），不再记 0；本单特征只用价格，不受影响。
 
 ---
 
