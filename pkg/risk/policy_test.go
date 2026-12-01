@@ -1,4 +1,4 @@
-﻿package risk
+package risk
 
 import (
 	"encoding/json"
