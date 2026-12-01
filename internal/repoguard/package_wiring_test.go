@@ -101,14 +101,20 @@ var unwiredPackages = map[string]string{
 	// 不再有导入者。包本体留在 core（通用基础设施），agent 经 module 依赖使用。
 	"tellurion/pkg/sandbox/runner":      "copilot build 沙箱 runner；消费者（cmd/ai 的 adapter）已随 AI 拆仓迁入 agent 仓",
 	"tellurion/pkg/sandbox/staticcheck": "LLM 生成代码的 staticcheck 校验；消费者已随 AI 拆仓迁入 agent 仓",
+	// 2026-12-01（CORE-V2-W5-V30-P5P6）：pkg/sandbox **根包**是 I-V30.P5/P6 的沙箱 PIT
+	// 越权拒绝与审计落库（Frame / AuditSink / PITAuditLogDDL，Migration 075）。
+	// 查过判据：它确实零导入者（pkg/sandbox/wasm 里没有任何 PIT / audit 引用），
+	// 所以这是「能力先落、宿主未接」的**真实缺口**，不是判据过时，也不是已接线的误报。
+	// 接线条件：WASM 宿主的 on-bar 取数改走 sandbox.Frame（as-of 截断 + 四条越权拦截），
+	// 拒绝路径写 sandbox.pit_audit_log；接上后本条目会由本护栏报成陈旧并删除。
+	"tellurion/pkg/sandbox": "I-V30.P5/P6 沙箱 PIT 视图与越权审计落库；宿主侧（pkg/sandbox/wasm 的 on-bar 取数与审计写入）尚未接线",
 	// 2026-11-30（CORE-V2-P2A-A）：pkg/strategy/monitor 已从本表移除 —— 它重新
 	// 有了生产导入者（pkg/backtest 的 run 收尾监控），不再是死代码。这正是本
 	// 护栏「白名单条目一旦有人用就变陈旧、必须删掉」的那条规则在起作用。
-	// 2026-11-30（CORE-V2-P1D-A）：internal/champion 是 P1d 的**身份机制**，
-	// 按 ODR-076 D2 先于实际冻结落地。它当前唯一调用者是包内守卫用例；
-	// 生产消费者是 P1d-b（填冻结值 + 读面），前置 = P1b 通过 + strategy 两单。
-	// 保留理由与重开条件在此登记，不代表它「可以一直没有消费者」。
-	"tellurion/internal/champion": "V1 champion 身份口径（编码 / 校验 / hash）；ODR-076 D2 的 a 段机制，生产消费者待 P1d-b（等 P1b + strategy 两单）",
+	// 2026-12-01：internal/champion 已从本表移除 —— P1d-b 之后它有了生产导入者
+	// （cmd/analysis 的 handlers_champion.go / champion_stage_source.go / main.go），
+	// 按本护栏的规矩（白名单只列「当前无人用」的包）删掉条目。这正是
+	// 「条目一旦有人用就变陈旧、必须删掉」那条规则在起作用，不要往回加。
 	// pkg/mining 已于 V2.0 W3（I-V13.P3）接线：消费者 = cmd/analysis 的因子
 	// 登记/签核只读入口（GET /api/factor/registrations）与因子分析计算闸门
 	// （发现/解析走账本，草稿参与计算硬失败）。按本护栏的规矩（白名单只列
