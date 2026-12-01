@@ -1,0 +1,61 @@
+# E-V31-2 · 订单侧治理黑名单闸门（I-V31.P4）破坏验证
+
+- 条目：I-V31.P4 `pkg/risk/checkorder.go` 的 `blacklistReason` + `pkg/risk/blacklist.go`
+- 判据命令：`go test ./pkg/risk -run TestBlacklistGate -v`
+- 验证环境：**独立 worktree** `%TEMP%\wt-v31`（`git worktree add` 于基线 `e74771a`，
+  注入本次改动后在副本内变异），共享工作树只留终态。
+- 验证日：2026-12-01
+
+## 这条钉什么
+
+「治理黑名单命中即拒绝买入、卖出放行，且名单按公告时间生效、不可解析即 fail-closed」
+在行为层的可验证面：
+
+1. 命中名单的买单被拒，拒绝可归因到 `blacklist` 规则；卖出/减仓放行（否则无法退出）；
+2. 公告时间之前不拦截（「入库即生效」会被这条抓住）；
+3. 名单读取失败 / 内容哈希不符 / `list_id` 不符 / 内容畸形（缺公告时间）⇒ 全部拒绝；
+4. 快照没有 `governance_blacklist` 族时闸门不启用；有该族但未注入读取器 ⇒ 构造期拒绝开跑。
+
+## 两处变异（各自注入、跑完即还原）
+
+1. **取掉公告时间守卫**（`blacklist.go` 的 `BlockingAt`）：
+   `if at.Before(e.AnnounceTime) {` → `if false {`
+   ⇒ 公告前的时间点也被拦截，`公告时间之前不生效（禁止入库即生效）` 子用例红。
+2. **关掉内容寻址比对**（`checkorder.go` 的 `blacklistReason`）：
+   `if derived != policy.ListVersionHash {` → `if false {`
+   ⇒ 读取器返回被篡改的名单仍放行，`内容哈希不符 fail-closed` 子用例红。
+
+## 四要素留痕
+
+```
+pkg/risk/blacklist.go    baseline sha256: 4713E7F29E6347065F88514BDC6CEC5B68B32928D7212BF1EFE2EE1136C6124D
+pkg/risk/checkorder.go   baseline sha256: DEF83C8E4ECBCB4A7CF1F56F2A0B4B8679AA56D58975C39516F5EBEEAE8733E7
+
+===== M1 / drop announce-time guard : exit 1 =====
+--- FAIL: TestBlacklistGate (0.00s)
+    --- FAIL: TestBlacklistGate/公告时间之前不生效（禁止入库即生效） (0.00s)
+        blacklist_gate_test.go:134: 公告前不得拦截（否则就是入库即生效 / 前视）
+FAIL
+FAIL	tellurion/pkg/risk	0.063s
+
+===== M1 restore =====
+blacklist.go sha256: 4713E7F29E6347065F88514BDC6CEC5B68B32928D7212BF1EFE2EE1136C6124D
+逐字节一致（与 baseline 相同）
+
+===== M2 / disable content-hash comparison : exit 1 =====
+--- FAIL: TestBlacklistGate (0.00s)
+    --- FAIL: TestBlacklistGate/内容哈希不符_fail-closed (0.00s)
+        blacklist_gate_test.go:200: 哈希不符必须拒绝
+FAIL
+FAIL	tellurion/pkg/risk	0.059s
+
+===== M2 restore =====
+checkorder.go sha256: DEF83C8E4ECBCB4A7CF1F56F2A0B4B8679AA56D58975C39516F5EBEEAE8733E7
+逐字节一致（与 baseline 相同）
+
+===== 复绿 =====
+go test ./pkg/risk -run TestBlacklistGate -v
+PASS
+ok  	tellurion/pkg/risk
+exit 0
+```

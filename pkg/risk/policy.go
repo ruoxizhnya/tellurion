@@ -35,6 +35,9 @@ type Policy struct {
 	RiskRulesHash string
 	// Scope 是被采用规则的适用范围（"global" 或 "strategy"）；builtin_default 时为空串。
 	Scope contractsrisk.Scope
+	// Blacklist 是 `governance_blacklist` 可选族（V-31.P4 / ADR-046 D1）。
+	// nil = 本部署未启用黑名单；非 nil 时任何解析/读取失败都必须 fail-closed。
+	Blacklist *BlacklistPolicy
 }
 
 // DefaultRiskManagerConfig 是未接入 risk 服务时的出厂值（原 config 默认值）。
@@ -128,6 +131,7 @@ func PolicyFromSnapshot(data []byte) (Policy, error) {
 		stopLoss   stopLossParams
 		takeProfit takeProfitParams
 		regime     regimeParams
+		blacklist  *BlacklistPolicy
 		seen       = map[contractsrisk.RuleType]bool{}
 	)
 	for _, r := range snap.Rules {
@@ -149,6 +153,9 @@ func PolicyFromSnapshot(data []byte) (Policy, error) {
 			err = decodeParams(r, &takeProfit)
 		case contractsrisk.RuleTypeRegime:
 			err = decodeParams(r, &regime)
+		case contractsrisk.RuleTypeGovernanceBlacklist:
+			// 可选族（ADR-046 D1）：出现即严格解析；失败不回落成「未启用」。
+			blacklist, err = parseBlacklistPolicy(r)
 		default:
 			// Snapshot.Verify 已拒未知类型；这里只是防御式穷尽。
 			err = fmt.Errorf("unknown rule type %q", r.Type)
@@ -190,6 +197,7 @@ func PolicyFromSnapshot(data []byte) (Policy, error) {
 		Source:        "risk_snapshot",
 		RiskRulesHash: snap.RiskRulesHash,
 		Scope:         scope,
+		Blacklist:     blacklist,
 	}
 	if err := p.Validate(); err != nil {
 		return Policy{}, err
@@ -228,6 +236,11 @@ func (p Policy) Validate() error {
 	for _, chk := range checks {
 		if !chk.ok {
 			return fmt.Errorf("risk policy (%s, hash=%s): %s", p.Source, p.RiskRulesHash, chk.msg)
+		}
+	}
+	if p.Blacklist != nil {
+		if err := p.Blacklist.Validate(); err != nil {
+			return err
 		}
 	}
 	return nil

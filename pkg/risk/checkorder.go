@@ -7,8 +7,9 @@ package risk
 // 本文件只实现裁决集，不改 `OrderIntent` 形状、不引入实盘通道：
 //
 //	① 数量合法     —— 复用 lot.go 的 ValidateOrderQuantity（交易所申报规则，不是可调参数）
-//	② 单票权重上限 —— Policy.Config.MaxPositionWeight（限额真相源见 policy.go）
+//	② 治理黑名单   —— 仅在快照带 governance_blacklist 时生效；命中即拒绝买入/加仓（V-31.P4）
 //	③ 停牌/不可交易 —— 仅在装配层注入了 TradabilityReader 时生效（无源不断言，不新增数据面）
+//	④ 单票权重上限 —— Policy.Config.MaxPositionWeight（限额真相源见 policy.go）
 //
 // ─── fail-closed 的落点 ────────────────────────────────────────────
 // `Verdict{}` 零值即拒绝（interfaces.go:42-51 冻结语义）。本实现的形状是：
@@ -122,20 +123,40 @@ type StandardRiskEngine struct {
 	policy      Policy
 	portfolio   PortfolioReader
 	tradability TradabilityReader
+	blacklist   BlacklistReader
+}
+
+// Option 是裁决引擎的可选装配项（新增可选事实源时不改既有构造签名）。
+type Option func(*StandardRiskEngine)
+
+// WithBlacklistReader 注入治理黑名单读取器（按 list_version_hash 内容寻址）。
+//
+// 只在快照带 `governance_blacklist` 时被用到；但一旦 policy 带该族而读取器缺失，
+// 构造期直接失败（ADR-046 D4：名单缺失 ⇒ fail-closed，不是「当没有名单」）。
+func WithBlacklistReader(r BlacklistReader) Option {
+	return func(e *StandardRiskEngine) { e.blacklist = r }
 }
 
 // NewStandardRiskEngine 构造裁决引擎。
 //
 // portfolio 必填：没有它就算不出单票权重，而「算不出权重」不能翻译成「权重合规」。
 // tradability 可空：它是可选事实源（见 TradabilityReader 注释）。
-func NewStandardRiskEngine(policy Policy, portfolio PortfolioReader, tradability TradabilityReader) (*StandardRiskEngine, error) {
+func NewStandardRiskEngine(policy Policy, portfolio PortfolioReader, tradability TradabilityReader, opts ...Option) (*StandardRiskEngine, error) {
 	if err := policy.Validate(); err != nil {
 		return nil, err
 	}
 	if portfolio == nil {
 		return nil, fmt.Errorf("risk: CheckOrder 需要持仓读取依赖（装配期注入）—— 没有它无法裁决单票权重上限")
 	}
-	return &StandardRiskEngine{policy: policy, portfolio: portfolio, tradability: tradability}, nil
+	engine := &StandardRiskEngine{policy: policy, portfolio: portfolio, tradability: tradability}
+	for _, opt := range opts {
+		opt(engine)
+	}
+	if policy.Blacklist != nil && engine.blacklist == nil {
+		return nil, fmt.Errorf("risk: 快照带 governance_blacklist（list %s）但未注入 BlacklistReader —— 名单不可解析即拒绝开跑（ADR-046 D4）",
+			policy.Blacklist.ListID)
+	}
+	return engine, nil
 }
 
 // Policy 返回本引擎使用的限额（装配日志点名 Source 用）。
@@ -166,6 +187,14 @@ func (r *StandardRiskEngine) CheckOrder(ctx context.Context, intent OrderIntent)
 		return verdict, nil
 	}
 
+	// ② 治理黑名单（仅买单；卖出/减仓放行，避免名单让持仓无法退出）。
+	if !isSell && r.policy.Blacklist != nil {
+		if reason := r.blacklistReason(ctx, intent); reason != "" {
+			verdict.Reason = reason
+			return verdict, nil
+		}
+	}
+
 	// ③ 停牌 / 不可交易（仅在注入了事实源时裁决；查询失败 ⇒ 拒绝）。
 	if r.tradability != nil {
 		ok, reason, err := r.tradability.IsTradable(ctx, intent.Symbol, intent.Ts)
@@ -182,7 +211,7 @@ func (r *StandardRiskEngine) CheckOrder(ctx context.Context, intent OrderIntent)
 		}
 	}
 
-	// ② 单票权重上限（买单才有增量；卖出/平仓只会降低权重）。
+	// ④ 单票权重上限（买单才有增量；卖出/平仓只会降低权重）。
 	if !isSell {
 		notional, reason := r.orderNotional(ctx, intent)
 		if reason != "" {
@@ -210,6 +239,41 @@ func (r *StandardRiskEngine) CheckOrder(ctx context.Context, intent OrderIntent)
 
 	verdict.Allowed = true
 	return verdict, nil
+}
+
+// blacklistReason 解析名单并给出拒绝原因；空串表示放行。
+//
+// 全部失败腿都返回带 `blacklist:` 前缀的原因（最终落成 `*RejectionError.Rule`），
+// 不允许把「查不到 / 对不上」翻译成「没名单所以放行」。
+func (r *StandardRiskEngine) blacklistReason(ctx context.Context, intent OrderIntent) string {
+	if r.blacklist == nil {
+		return "blacklist: governance_blacklist rule is active but no list reader is configured — fail-closed"
+	}
+	policy := r.policy.Blacklist
+	list, err := r.blacklist.ResolveBlacklist(ctx, policy.ListVersionHash)
+	if err != nil {
+		return fmt.Sprintf("blacklist: resolve list %s (%s) failed: %v",
+			policy.ListID, policy.ListVersionHash, err)
+	}
+	if list.ListID != policy.ListID {
+		return fmt.Sprintf("blacklist: resolved list id %q != snapshot list_id %q — fail-closed",
+			list.ListID, policy.ListID)
+	}
+	derived, err := list.Hash()
+	if err != nil {
+		return fmt.Sprintf("blacklist: list %s content is invalid: %v", policy.ListID, err)
+	}
+	if derived != policy.ListVersionHash {
+		return fmt.Sprintf("blacklist: list %s content hash mismatch (snapshot %s, derived %s) — fail-closed",
+			policy.ListID, policy.ListVersionHash, derived)
+	}
+	entry, blocked := list.BlockingEntry(intent.Symbol, intent.Ts)
+	if !blocked {
+		return ""
+	}
+	return fmt.Sprintf("blacklist: %s blocked by governance list %s: %s (source %s, announced %s, effective %s)",
+		intent.Symbol, policy.ListID, entry.Reason, entry.Source,
+		entry.AnnounceTime.Format(time.RFC3339), entry.EffectiveFrom.Format(time.RFC3339))
 }
 
 // orderNotional 返回本次下单的名义金额；第二个返回值非空表示「折算不出来」
