@@ -1,0 +1,158 @@
+# E-V40-1（core 腿 · 锁定校验结论）破坏验证留痕
+
+- 日期：2026-12-01
+- 执行位置：独立 git worktree `C:\Users\ruoxi\AppData\Local\Temp\tw-v40-impl`（detached HEAD `5c18542`）。
+  共享工作树存在其他会话的未提交改动，破坏与还原均不在共享树内进行；验证后 worktree 移除前
+  已确认 `git status --short` 为空（无残留）。
+- 本条范围（`CORE-V2-V40-LOCKED-PARAMS-RECORD` 按 (b) 收口）：一次 run 的锁定参数**校验结论**
+  必须可读，且两条车道各说各的 —— 同步/技能车道 `verified`，异步回测车道 `unverifiable`，
+  存量行 `unrecorded`。三处读面：`GET /api/backtest/{id}`、异步 202 回执、任务面读。
+
+## 一、基线（未改坏）
+
+```
+$ go test ./cmd/analysis -run "TestLockedParams" -count=1
+ok  	tellurion/cmd/analysis	0.086s
+exit=0
+```
+
+```
+$ go test ./internal/orchestrationworker -count=1
+ok  	tellurion/internal/orchestrationworker	0.105s
+exit=0
+```
+
+## 二、三处破坏点（逐条施加、逐条还原）
+
+### M1 · 摘掉异步回执的标注（把字段从 wire 上移除）
+
+`cmd/analysis/handlers_backtest.go`，`asyncSubmitAccepted` 的 JSON tag：
+
+```diff
+-	LockedParamsVerification string `json:"locked_params_verification"`
++	LockedParamsVerification string `json:"-"`
+```
+
+```
+BASELINE sha256 = F780980750ED6690257AE9AD4CDBEE6DF5738552EFF8732626A39D9F18254365
+MUTATED  sha256 = 915BFDC8CAEA622C54DFA60A499F6BC79CBDFBA1CBE6AB53C49E77B3808D2773
+
+$ go test ./cmd/analysis -run "TestLockedParams" -count=1
+--- FAIL: TestLockedParamsVerification_AsyncAcceptIsUnverifiable (0.00s)
+    locked_params_verification_test.go:79:
+        	expected: string("unverifiable")
+        	actual  : <nil>(<nil>)
+        	Messages: 异步车道（执行在 worker 进程）必须在回执里就标 unverifiable，不能等跑完才说
+FAIL
+FAIL	tellurion/cmd/analysis	0.090s
+exit=1
+```
+
+### M2 · 让两路都报 `verified`（写入口径与任务面一起改）
+
+`cmd/analysis/orchestration_jobs.go`（任务面两处）与 `internal/orchestrationworker/executor.go`
+（成功行与失败行两处）里的 `persistence.LockedParamsUnverifiable` 全改成
+`persistence.LockedParamsVerified`：
+
+```diff
+-		"locked_params_verification": persistence.LockedParamsUnverifiable,
++		"locked_params_verification": persistence.LockedParamsVerified,
+```
+
+```
+BASELINE sha256(orchestration_jobs.go) = 1B220D440A2C48CA6E72489ECC814FD17570763663838D425432705E881904FC
+BASELINE sha256(executor.go)           = 61C31559D75116EA5B3E2335A791FB4164ECAE3014498F4A3894FF65F7B24600
+MUTATED  sha256(orchestration_jobs.go) = 77E0EFA0F9D13B721B59BD7F2C14E9FFEF4058872F2BF020516C33B4F3E078DE
+MUTATED  sha256(executor.go)           = 0686861E24FF345E639308918F68A2A7AC957284785906B2B790E0DB2337F9B1
+
+$ go test ./cmd/analysis -run "TestLockedParams" -count=1
+--- FAIL: TestLockedParamsVerification_TaskFaceIsUnverifiable (0.00s)
+        	--- Expected
+        	+++ Actual
+        	@@ -1 +1 @@
+        	-unverifiable
+        	+verified
+FAIL
+FAIL	tellurion/cmd/analysis	0.106s
+exit=1
+
+$ go test ./internal/orchestrationworker -run "TestExecutor_WritesFailedRowOnBusinessFailure|TestResultStoreSink_WritesCompletedAndInvalid" -count=1
+--- FAIL: TestExecutor_WritesFailedRowOnBusinessFailure (0.00s)
+    worker_test.go:331: failed row verified as "verified", want "unverifiable"
+--- FAIL: TestResultStoreSink_WritesCompletedAndInvalid (0.00s)
+    worker_test.go:398: completed row verified as "verified", want "unverifiable"
+FAIL
+FAIL	tellurion/internal/orchestrationworker	0.062s
+exit=1
+```
+
+### M3 · 让存量行回落成 `verified`（替没标注的行编造结论）
+
+`pkg/backtest/job/job.go`，`mapToJobRecord` 的空值回落分支：
+
+```diff
+-		j.LockedParamsVerification = persistence.LockedParamsUnrecorded
++		j.LockedParamsVerification = persistence.LockedParamsVerified
+```
+
+```
+BASELINE sha256 = FE23B897FB01CD6D6B45DC15D2DAB7C092903CD0ACCBDAD2A694233A87503465
+MUTATED  sha256 = D217BEE9E7C62CB6AAB93231D99C1DE5275545295814834DAD61E2721A92256C
+
+$ go test ./cmd/analysis -run "TestLockedParamsVerification_LegacyRowIsUnrecorded" -count=1
+        	--- Expected
+        	+++ Actual
+        	@@ -1 +1 @@
+        	-unrecorded
+        	+verified
+        	Messages: 没有标注的存量行只能读成 unrecorded；回落成 verified 等于替它编造结论
+FAIL
+FAIL	tellurion/cmd/analysis	0.120s
+exit=1
+```
+
+## 三、逐字节还原后（必须回绿）
+
+```
+$ git checkout -- cmd/analysis/handlers_backtest.go
+$ git checkout -- cmd/analysis/orchestration_jobs.go internal/orchestrationworker/executor.go
+$ git checkout -- pkg/backtest/job/job.go
+
+RESTORED sha256(handlers_backtest.go)  = F780980750ED6690257AE9AD4CDBEE6DF5738552EFF8732626A39D9F18254365
+RESTORED sha256(orchestration_jobs.go) = 1B220D440A2C48CA6E72489ECC814FD17570763663838D425432705E881904FC
+RESTORED sha256(executor.go)           = 61C31559D75116EA5B3E2335A791FB4164ECAE3014498F4A3894FF65F7B24600
+RESTORED sha256(job.go)                = FE23B897FB01CD6D6B45DC15D2DAB7C092903CD0ACCBDAD2A694233A87503465
+```
+
+四处 SHA256 与各自 BASELINE 完全相同（逐字节一致）：
+
+```
+$ go test ./cmd/analysis -run "TestLockedParams" -count=1
+ok  	tellurion/cmd/analysis	0.087s
+exit=0
+
+$ go test ./internal/orchestrationworker -count=1
+ok  	tellurion/internal/orchestrationworker	0.105s
+exit=0
+```
+
+## 四、判据清单（与本日志一一对应）
+
+- `TestLockedParamsVerification_AsyncAcceptIsUnverifiable` — 异步 202 回执必须带
+  `locked_params_verification = unverifiable`（M1 红）。
+- `TestLockedParamsVerification_TaskFaceIsUnverifiable` — 任务面（pending/running）读必须
+  `unverifiable`（M2 红）。
+- `TestExecutor_WritesFailedRowOnBusinessFailure` / `TestResultStoreSink_WritesCompletedAndInvalid`
+  — worker 写成功行与失败行都必须 `unverifiable`（M2 红）。
+- `TestLockedParamsVerification_LegacyRowIsUnrecorded` — 存量行只能 `unrecorded`（M3 红）。
+- `TestLockedParamsVerification_SyncLaneIsVerified` — 同步/技能车道必须 `verified`（对照腿，
+  若把写入口径改成 `unverifiable` 或空值同样会红）。
+- `TestSaveBacktestResultRequiresLockVerification` / `TestBacktestResultLockVerificationDDL`
+  — 写入期强制表态 + Migration 076 的三值 CHECK 与 `DEFAULT 'unrecorded'`。
+
+## 五、边界（不在本条）
+
+- 锁定值**原字节**仍由 `tellurion-orchestration` 的 `run.skill_jobs` / `run.run_evidence` 承载；
+  core 只记校验结论，不复制锁定值。
+- 「锁定块进 run 身份面」是 (a) 重开条件，登记在 ADR-043 §7 的重开口径下：冻结面出现合法重开
+  窗口时一次性落（core/contracts/orchestration 三仓同批），在此之前不动那 14 列。
