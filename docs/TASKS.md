@@ -884,6 +884,69 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **⑥ 边界**：`pkg/risk`。下游影响面（仓位规模 / 回测结论 / 监控面 / 归因切片 / 下游键值域）见 `tellurion-docs:docs/design/v2-0-design-defect-register.md` 的 DD-10 节。
 - **重校准提示**：`Trend` 从常量变为三值，历史报告与修复后报告不可直接对比；按 regime 分组的下游需按新分布复核。
 
+### CORE-REGIME-TREND-BRANCH-SAFETY · DD-10 后新可达分支的安全判据 ✅ 2026-12-01
+
+> 档 5（v2 门禁）· 来源：DD-10 修复后的下游核查 · 依赖：`CORE-REGIME-TREND-SLOPE-SIGN`
+
+- **① 目标**：证明 `bull`/`bear` 分支首次可达后**不会做错事**（不是「看起来合理」）。
+- **② 上下文（实测）**：此前 Trend 恒为 `sideways`，所有乘数/止损/权重分支只在单一取值下跑过。
+- **③ 要求**：逐 trend×volatility 断言不变量：权重 ∈ [Min,Max] 且有限、多头止损 < 现价、止盈 > 现价、数量非负；单笔与批量两路径各一遍；并把两处 `t.Logf` 软断言改成真判据。
+- **④ 约束**：不改判据去迎合实现；夹具与预期不符时修夹具（Test 22 的 0.5/日步长在 2% 容差下够不到 bull）。
+- **⑤ 验收**：`go test ./pkg/risk -count=1` 绿；`TestReachableTrendBranchesProduceValidSizing` / `TestTrendMultiplierIsLiveWhereObservable` PASS。
+- **⑥ 边界**：`pkg/risk`。
+
+### CORE-RISK-REGIME-REQUIRED · 缺 regime 改为 fail-closed ✅ 2026-12-01
+
+> 档 5（v2 门禁）· 来源：DD-10 下游核查 · 依赖：无
+
+- **① 目标**：`regime` 缺失时不许静默补默认档、也不许崩溃。
+- **② 上下文（实测）**：单笔路径把 nil regime 静默补成 `{sideways, medium}`；批量路径无守卫，nil 直接解引用崩溃（`POST /api/risk/calculate_position` 省略 regime 即可触发）；HTTP 侧原本会变成 500。
+- **③ 要求**：两条路径统一 `InvalidInput` 拒绝；请求体 `regime` 加 required 绑定（缺字段 400）；补三条判据。
+- **④ 约束**：不为兼容旧客户端保留「缺 regime 按 sideways」的行为。
+- **⑤ 验收**：`go test ./pkg/risk ./cmd/analysis -count=1` 绿。
+- **⑥ 边界**：`pkg/risk`、`cmd/analysis/handlers_risk.go`。
+
+### CORE-RISK-TREND-MULTIPLIER-CAP-ORDER · 趋势乘数被单票上限吞掉，需校准裁决 ⏸
+
+> 档 5（v2 门禁）· 来源：DD-10 下游核查 · 依赖：风控参数校准
+
+- **① 目标**：让 bull 1.1 / bear 0.7 在默认参数下真正改变仓位，或者明确取消这两个乘数。
+- **② 上下文（实测）**：`calculateBaseWeightFromRegime` 以 `TargetVolatility`（默认 0.15）为基数，乘完波动/趋势系数后再按 `MaxPositionWeight`（0.10）截断。于是 medium（0.15×1.1=0.165、×0.7=0.105）、low（0.18×1.1、×0.7=0.126）两档都撞上限 ⇒ **bull 与 bear 的基数完全相同**；只有 high（0.075×系数）落在上限之下，乘数才可观测。现状已被 `TestTrendMultiplierIsLiveWhereObservable` 钉住。
+- **③ 要求**：先决定口径（降低 `TargetVolatility`、把趋势乘数移到截断之后、还是只保留 bear 侧减仓），再改；任何选择都会改变历史回测的仓位分布。
+- **④ 约束**：不得为「让乘数有效果」而直接放宽单票上限（上限是风险约束，不是校准旋钮）。
+- **⑤ 验收**（重开后）：`TestTrendMultiplierIsLiveWhereObservable` 相应改写，并附三档波动下 bull/bear/sideways 的基数对照。
+- **重开条件**：风控参数校准单立项（或 ADR 明确乘数与上限的先后口径）。
+- **附（同文件域，只登记）**：`pkg/risk/volatility.go` 的 `weight > maxPositionWeight*2` 截断恒被后面的 `> maxPositionWeight` 覆盖，是死代码（删除行为不变），不单独立单。
+
+### CORE-RISK-STOPLOSS-REGIME-SOURCE-SPLIT · 持仓复核与新开仓的 regime 来源分裂 ⏸
+
+> 档 5（v2 门禁）· 来源：DD-10 下游核查 · 依赖：风控口径裁决
+
+- **① 目标**：止损的 ATR 倍数来源统一（市场 regime 还是持仓浮盈亏）。
+- **② 上下文（实测）**：新开仓的止损价 `CalculateStopLossPrice` 用**市场 regime** 的倍数（bull 2.0 / sideways 2.5 / bear 3.5）；而持仓复核 `CheckStopLoss` 不用市场 regime，改用 `inferTrend`（按持仓浮盈亏 > 5% 推方向）自造一个 regime，源码注释写明 `For now, we use a default regime`。DD-10 之前市场 regime 恒为 sideways，这条分裂不会显形；现在 bear 分支可达，两套口径会在同一持仓上给出不同的止损宽度。
+- **③ 要求**：选定唯一来源（建议以市场 regime 为准，浮盈亏只做触发判断），再统一。
+- **④ 约束**：不在没有口径裁决的情况下改止损宽度（直接影响回撤与止损触发率）。
+- **⑤ 验收**（重开后）：同一 regime 下新开仓与持仓复核的倍数一致，并补一条对照判据。
+- **重开条件**：风控口径裁决（或 ADR 明确 regime 的唯一定义源）。
+
+### X-ANALYTICS-REGIME-ROUTE-MISSING-KEY · regime 标签缺键会 panic（归属 tellurion-analytics）⏸
+
+> 档 5（v2 门禁）· 来源：DD-10 下游核查 · 归属：**tellurion-analytics**（本仓未改该仓一行）
+
+- **① 现象（读码取证）**：`internal/analysis/regime_study.go` 的 OOS 路由按 `Definition.Labels` 选参数包（`selected[...]` → `in.PackReturns[...]` → `pack[t]`）。DD-10 之前 regime 恒为单值 `sideways`，切片定义的标签集几乎必然覆盖；现在出现 bull/bear，若某个 OOS 标签不在切片定义的 `Labels` 里（或定义未登记该标签），选中值为空串、`PackReturns[""]` 为 nil，随后 `nil[t]` **越界 panic**，而不是回落到基线参数包或报错。
+- **③ 要求**：缺键必须显式失败或回落基线（并记账），不得 panic；补「标签不在定义内」的用例。
+- **④ 约束**：本仓不修改 analytics 代码；修复与用例归 analytics 仓。
+- **重开条件**：analytics 仓立单修复。
+
+### X-AGENT-REGIME-SAMPLE-STALE · regime 工具样例口径过期（归属 tellurion-agent）⏸
+
+> 档 5（v2 门禁）· 来源：DD-10 下游核查 · 归属：**tellurion-agent**（本仓未改该仓一行）
+
+- **① 现象（读码取证）**：`market_regime_tool_test.go` 的样例登记了 `=> trend=sideways` 的旧口径，工具描述/示例仍隐含「regime 只会是 sideways」。mock 夹具不会因此变红，但文档与样例会把旧口径继续教给 agent。
+- **② 要求**：样例与工具描述按三值更新，并补一条 bull/bear 的样例。
+- **③ 约束**：归属 agent 仓。
+- **重开条件**：agent 仓立单更新样例。
+
 ## 维护本文件
 
 - 新增 task 必须按 [AGENTS.md §8.5](../AGENTS.md) 写全六字段；**六字段里必须显式引用冻结契约的路径与节号**（本代 wave-0 的冻结文本在 `docs/design/qt-decoupling/p0-round2-review.md` §8、`p0-remediation-design.md`、`adr-029-amendment-host-api-v2.md`）。
