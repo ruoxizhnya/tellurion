@@ -21,7 +21,11 @@ var _ feature.Source = (*RegistrationBook)(nil)
 func (b *RegistrationBook) FactorStates() []feature.FactorState {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	return b.factorStatesLocked()
+}
 
+// factorStatesLocked 是 FactorStates 的实现（调用方须持有读锁）。
+func (b *RegistrationBook) factorStatesLocked() []feature.FactorState {
 	chosen := make(map[string]feature.FactorState, len(b.byNameHash))
 	for _, reg := range b.ordered {
 		name := string(reg.Definition.Name)
