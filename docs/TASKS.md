@@ -69,6 +69,21 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **⑥ 边界**：审计落地归 `pkg/sandbox`；引擎构造面归 `pkg/backtest`；池与装配归 `cmd/analysis`（迁移落定后再接）。
 - **核查记录（2026-12-01）**：`git grep "wasm.NewSandbox("` 生产调用仅 `pkg/backtest/wasm_signal_provider.go:140`；`git grep "sandbox.NewFrame("` 生产调用仅 `pkg/sandbox/wasm/pit_wiring.go:59`（宿主内部，每 bar 建帧）；无其它入口。当前默认 sink 为 `UnavailableAuditSink`，越权会拒绝并让帧失败（`Frame.Close` 报审计失败），但**不写库**。
 
+### CORE-V2-W5-V42-ROUTER-PROD-WIRING · `pkg/router` 的生产接线（后处理顺序 + 启用凭证）[P1] ⏸ 2026-12-01
+
+> 档 5（v2 门禁）· 来源：2026-12-01 上级裁决「先查清生产侧有没有定义好的接线位置：有就按设计的两个唯一来源接；没有就登记事实与重开条件，不造假入口」· 前置：`pkg/router` 能力已落（`49d303c` 融合腿、`c5295c0` 后处理定序与启用门禁）
+
+- **① 目标**：把 `pkg/router` 接进生产调用路径——后处理顺序只由 `PostProcessSteps()` 驱动（不在调用方再排一遍归一/上限/取整/再归一）；启用只经 `Activate(report, en)` 用门禁凭证换出 `Active`（不直接置 `Active`）；接线后由护栏报陈旧并摘掉 `unwiredPackages` 条目。
+- **② 上下文（2026-12-01 实测，事实）**：`pkg/router` 全仓（含其余 11 仓）**零导入者**，唯一登记是 [`internal/repoguard/package_wiring_test.go`](internal/repoguard/package_wiring_test.go#L132-L137) 的 `unwiredPackages` 条目。core 的生产路径是**单策略**：`pkg/risk/manager.go` 的 `CalculatePosition` / `CalculatePositionsBatch` 只处理单信号权重（`base × strength` 再夹 min/max），`pkg/backtest/run_context.go:230` 每次 run 只解析一个 `strategyName`，batch 是多策略独立 run 矩阵、不合并组合权重；全仓无 `Blend` / `OOSReport` / `Enablement` / `Active` 的生产生产者或消费者。设计侧：`I-V42.P4` 的「`pkg/risk/manager.go` 单点」是**目标态**（`v2-0-design-defect-register.md:79` 明写「会让人以为链路已在」），`I-V42.P6` 四条件里「V2 参数包存在」不成立；跨策略「目标权重」语义另有裁决「另一套设计，建议单独立项，不要混在 v2 里」（`docs/design/qt-decoupling/p0-remediation-design.md:168`）。摘条目的直接后果：条目在时 `go test ./internal/repoguard -run TestEveryPackageHasAConsumer` 绿；**没有真实导入者就摘 ⇒ 护栏按设计变红**（白名单只列「当前无人用」的包）。
+- **③ 要求（重开后）**：① `I-V42.P4` 的四闸门顺序先在 `pkg/risk` 单点落地并**版本化**（顺序是契约的一部分，改顺序或钉死版本号必须被判据检出）；② 出现**第一个生产 `Blend` 生产者**（`V-42.P1` 模型/推理运行时，或 `I-V42.P2` 校准输出）；届时 `PostProcessSteps()` 是唯一顺序源、`Activate` 是唯一启用路径，并在同一单里摘掉护栏条目。
+- **④ 约束与非目标**：**不为凑接线新造入口**——在 `pkg/risk` 加「Blend 后处理」方法、在 champion 晋升处直接调 `Activate`，都属于把「启用不可判」洗成可启用，明确否掉；不改 `pkg/router` 既有语义；不碰 contracts 与本任务无关的包。
+- **⑤ 验收（重开后）**：生产代码出现 `tellurion/pkg/router` 的真实导入点；顺序判据与凭证判据「改坏就红」；`unwiredPackages` 条目删除且 `TestEveryPackageHasAConsumer` 仍绿。
+- **⑥ 边界**：融合/启用语义归 `pkg/router`；后处理链归 `pkg/risk`；模型与推理生产端归 `V-42.P1`（agent/analytics）；本仓不得自造生产端。
+- **重开条件（两条必须同时满足）**：
+  1. `I-V42.P4` 的四闸门顺序在 `pkg/risk` 单点落地并版本化（含判据 `TestPostprocessOrder`，顺序变更可被检出）；
+  2. 出现第一个生产 `Blend` 生产者（`V-42.P1` 或 `I-V42.P2` 的产物进入生产路径）。
+- **核查记录（2026-12-01）**：`git grep "tellurion/pkg/router"` 只命中白名单与报告；`pkg/risk` 无归一/上限/取整/再归一链（全仓 `math.Round(<weight>/grid)` 只命中 `pkg/router/postprocess.go:153`）；champion 阶段闸门消费的是策略登记面投来的 `OOSConclusion`（`internal/champion/stage_gate.go:113-125`、`cmd/analysis/handlers_champion.go:235-239`），不是 `router` 的 OOS 报告与启用凭证。
+
 ### CORE-V2-V17-ARRIVAL-LEDGER-WRITE · 实盘订单 → 权威账本的写点 [P1] ✅ 2026-12-01（`0a2b03a`）
 
 > 来源：2026-12-01 上级裁决「实盘订单 → 账本的写点按你的判断挂起。真钱通道还没开，现在建写点就是建一条没人走的路径」· 前置：`CORE-V2-V17-ARRIVAL-CAPTURE`（捕获已落）、`I-V17.P1`（账本模型）
@@ -1142,6 +1157,15 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **⑤ 验收**：`go test ./internal/champion -run TestStageGate -v` 真跑，7 组子用例：逐级晋级放行、**跳级被拒**（证据齐全也拒）、**回退走中间态**（`production→draft` 必拒并点名 shadow）、**证据缺失被拒**（影子/OOS/回退记录/身份/`run_spec_hash` 逐项点名）、版本不符、对照未做完·样本内·指标未达标、同阶段与词表外阶段。
 - **⑥ 边界**：判定是纯函数（无 IO/无状态），证据坐标由调用方从账本/登记面读出后传入；`Allowed=false` 时 `Missing` 与 `Rejections` 同时给出，不早退。**破坏验证**：① 删掉晋级/回退跳级检查 ⇒ 「跳级被拒」「回退走中间态」红；② `missing()` 只记录不拒绝 ⇒ 「证据缺失被拒」红；两次均逐字节还原后绿（文件哈希不变）。
 - **给 strategy 仓（`STRATEGY-V2-W5-V43-STAGE-GATE`）**：core 已有 `internal/champion/stage_gate.go`，`I-V43.P1` 的 core 腿落地，重开条件①的 `stage_gate.go` 一半已满足；**另一半 `pkg/router/gate.go` 由 `pkg/router/enable.go` 满足**（2026-12-01，`c5295c0`）：`Gate` 判三条硬判据——OOS 增益成立、训练/评估不重叠、权重摘要可复算，任一不成立即 `ErrNotEnabled`（不是警告后继续），且「算出来」与「生效」分层（`Active` 只能由 `Activate` 用门禁凭证换出，凭证按权重摘要 + 评估段指纹双向绑定，拿 A 的凭证启 B 直接拒）。判据 `go test ./pkg/router -run TestEnablement -v`，证据见 `reports/v2/E-V42-4/blend-oos.md` §5 与同目录 `mutation.log` M4（改回「无增益仍启用」⇒ 红）。**重开条件①至此两半齐备，但②V2 参数包、③V1 五要素验收仍未成立 —— 不要据此把 V-43 整单解挂**；`E-V43-1/E-V43-2` 在 strategy 侧仍不得声称通过。
+
+### CORE-V2-OOS-GAP-ZERO-DIRECT-CALL · 直调 `WalkForwardRequest` 时 gap=0 仍能跑出「无隔离带」报告 [P3] ⏸
+
+> 档 4（v0.17.0 迁移独立复核 F1–F5 的相邻项）· 来源：contracts v0.17.0 AD-5 复核 · 归属：core
+
+- **① 现象（读码取证）**：`pkg/backtest/walkforward/oos_lock.go:60-66` 的 `LockTestWindows` 对隔离带是「**全零 ⇒ 跳过校验**」（零值当未配置，只要填了任一项才严格校验，负数是配置错误）。两条 HTTP 入口（`cmd/analysis/handlers_batch.go:99-107` 与 walk-forward handler）已在请求层强制「RunWF 时必须显式 gap 且合计 ≥1」，所以**从 HTTP 面不可达**；但进程内直调 `WalkForwardRequest`（脚本、内部包、将来新增的调用点）仍可传 gap=0，跑出一份没有隔离带的 walk-forward 报告，且报告本身与「有隔离带」同形 —— 与 V-27 的「gap=0 的分段回测不能作为样本外证据」正面冲突。
+- **② 要求**：把「gap=0 是否合法」收敛到**一处**判定（建议下沉到 `LockTestWindows` 的失败语义：`RunWalkForward` 侧零值即拒绝并点名 `purge_days`/`embargo_days`），HTTP 层不再各自兜一遍；同时保留「零值 = 未配置」在**配置层**的表达，只在「进入样本外证据链」时拒绝。
+- **③ 约束**：本单**只登记不改**（v0.17.0 迁移单已收口，避免与在途的 `walkforward.ShadowCaliber.TurnoverCap` 改造撞同一包）；改动必须与「两条 HTTP 入口的既有 400 判据」同一 commit 交付，不得只改引擎一侧。
+- **重开条件**：① 新增任何一个进程内 `WalkForwardRequest` 调用点；或 ② `walkforward.ShadowCaliber.TurnoverCap` 三态改造合入 main 后，本包重新开工；或 ③ 有人在 issue/复核里要求「直调路径也必须 fail-closed」。三条任一成立即重开。
 
 ## 维护本文件
 
