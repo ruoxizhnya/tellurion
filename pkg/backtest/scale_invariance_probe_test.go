@@ -81,25 +81,37 @@ package backtest
 //     不随实测漂；仓位粒度被交易所规则接管时，回测数字再好看也不代表可执行。
 //     不可用档**不设收益差上界**，报告里写「该资金规模下策略不可用」及 r 多大，
 //     不允许靠抬高界把它改写成「可用」。
-//   - **一致性**只在可用档上要求：差(pp) ≤ **24 × r**。系数来自机制比例
-//     （两档实测 11.6 / 11.0 ⇒ 同一机制），2.2 倍余量覆盖价格分布与换手变化。
+//   - **一致性**只在可用档上要求：差(pp) ≤ **24 × r + 固定费用项**。系数来自
+//     机制比例（两档实测 11.6 / 11.0 ⇒ 同一机制），2.2 倍余量覆盖价格分布与
+//     换手变化。固定费用项 = 最低佣金 × 预期成交笔数 / 资金，见下方「固定项」。
 //
 // 实测曲线（同一套合成数据，2026-12-01；r 取基线与水平缩放两种价格里的较差者）：
 //
-//	资金      统一缩放差   每票差    尺度不变差   相邻档基线差   r       界 24×r   可用性
-//	1e4        9.30pp      3.15pp    7.88pp      6.20pp       34.37   —         不可用
-//	1e5       14.96pp      1.03pp    1.32pp      1.54pp        3.437  —         不可用
-//	1e6        3.28pp      6.73pp    0.096pp     0.64pp        0.344  —         不可用
-//	1e7        0.31pp      2.96pp    0.005pp     —             0.034  0.825pp   可用
+//	资金      统一缩放差  每票差   尺度不变差  相邻档基线差  r      量化项 24r  固定费用项 合计界   可用性
+//	1e4       9.30pp     3.15pp   7.88pp      —            34.37   824.84pp   1040.00pp 1864.84pp 不可用
+//	1e5      14.96pp     1.03pp   1.32pp     6.20pp        3.437   82.48pp    104.00pp  186.48pp 不可用
+//	1e6       3.28pp     6.73pp   0.096pp    1.54pp        0.344    8.25pp     10.40pp   18.65pp 不可用
+//	1e7       0.31pp     2.96pp   0.005pp    0.64pp        0.034    0.825pp     1.04pp    1.865pp 可用
+//	1e8       0.115pp    1.30pp   0.000pp    0.04pp        0.0034   0.082pp     0.104pp   0.186pp 可用
 //
-// 读法：统一缩放差随资金 3.28 → 0.31（≈10 倍资金≈10 倍改善，与 r 同步）；
-// 尺度不变差 0.096 → 0.005（真不变量依旧成立）。1e6 在本夹具里判不可用，理由
-// 是机制量而不是收益差：价格水平 ×9.04 后单票预算只装得下 2.9 手，仓位粒度
-// 已由交易所规则接管。1e4/1e5 同理（0.0 / 0.3 手）。
+// 读法：量化项随资金 824.8 → 0.082（≈1 万倍资金≈1 万倍收缩，与 r 同步）；
+// 尺度不变差 7.88 → 0.000（真不变量在可用档上依旧成立）。1e6 及以下在本夹具里
+// 判不可用，理由是机制量而不是收益差：价格水平 ×9.04 后单票预算只装得下 2.9 手，
+// 仓位粒度已由交易所规则接管。
 //
-// 已知局限：1e8 实测统一缩放差 0.115pp，超过 24×r=0.082pp —— 高资金端存在
-// 0.1pp 量级的「地板」（最低佣金这类绝对金额费用），正比律在那里失效。按口径
-// 先报现象、不自行调界（见 TASKS.md CORE-TEST-THRESHOLD-FROM-MEASUREMENT）。
+// **固定项**（2026-12-01 第三条处置）：最低佣金是**绝对金额**（元/笔），不随
+// 资金缩放，所以 24×r 这条正比律在大资金端天生失效 —— 1e8 的实测差 0.115pp
+// 就落在这个 0.1pp 地板上。处置不是把 1e8 划出适用域、也不是调系数，而是把
+// 这一项解析地加进界：`fixed = 最低佣金 × 预期成交笔数 / 资金`。
+//   - 最低佣金 = `fees.DefaultMinCommission`（5 元/笔，tellurion-contracts）。
+//   - 笔数 = 票池规模 20 × 结算腿 2 × 交易日 520 = 20,800 笔，对应「每交易日把
+//     组合整体换一遍」的**换手上界假设**（刻意取大：界不允许比现实更紧）。
+//   - 该笔数**不是实测值**，也不许用实测值反推：那正是「上界按实测值定」这个
+//     已登记缺陷的复发（CORE-TEST-THRESHOLD-FROM-MEASUREMENT）。
+//   - 正比费用（佣金率 / 印花税 / 过户费 / 滑点）按成交金额比例收，与资金同阶，
+//     属 24×r 那一侧，不进固定项。
+//   - 若某档的固定项本身大到「无论怎么执行都不可能达标」，结论仍是不可用，但
+//     理由写成「固定成本占主导」—— 那是真信息，比「超出适用域」有用。
 // ═══════════════════════════════════════════════════════════════════════════
 
 import (
@@ -142,14 +154,23 @@ const (
 	//   - 可用性只看机制量 r，不看收益差：r = 一手金额中位数 / 单票预算，
 	//     r ≤ 0.05 即可用（单票预算至少能装 20 手）。r 是机制量、不随实测漂；
 	//     仓位粒度被交易所规则接管时，回测数字再好看也不代表可执行。
-	//   - 一致性只在**可用档**上要求：差(pp) ≤ lotDriftCoefficient × r。
+	//   - 一致性只在**可用档**上要求：
+	//     差(pp) ≤ lotDriftCoefficient × r + 固定费用项。
 	//     不可用档**不设收益差上界**，只在表里写明不可用及原因（r 多大）。
 	//   - lotDriftCoefficient：差(pp) ≈ 11×r（两档实测 11.6 / 11.0），取 24
 	//     留 ≈2.2 倍余量。余量覆盖的风险是「同一机制在不同价格分布 / 换手下
 	//     的抖动」，不是「运气」。
+	//   - 固定费用项：最低佣金这类**绝对金额**费用不随资金缩放，正比律在它
+	//     占主导时天生失效（大资金端的地板）。故界 = 量化项 + 固定费用项，
+	//     两项分开显示，见 fixedCostBoundPP。
 	//   - maxInvariantDriftPP：「价格与资金同比例」这条归因腿的近零阈值，
 	//     不是档位界（它不随档位变，因为经济上它就是应当无差）。
 	lotDriftCoefficient = 24.0
+	// 换手假设（**上界**，不是实测值）：每交易日把整个组合换一遍 = 每票每天
+	// 卖出 1 笔 + 买入 1 笔。笔数 = 票池规模 × 结算腿数 × 交易日数。
+	// 刻意取大：界不允许比现实更紧；也不许用回测实测笔数反推（那会让界随
+	// 被测实现漂）。
+	probeSettlementLegs = 2
 	// maxUsableLotBudgetRatio：r ≤ 0.05 ⇔ 单票预算至少能装 20 手。
 	// 这是**可用性**判据，与收益差无关；太严/太松都由评审口径决定，
 	// 实现方不得为了让某个档「可用」而调松。
@@ -502,6 +523,34 @@ func tierUsable(r float64) bool {
 	return r <= maxUsableLotBudgetRatio
 }
 
+// fixedCostBoundPP 是一致性界里的**固定费用项**（单位 pp）：
+//
+//	fixed = 最低佣金 × 预期成交笔数 / 资金
+//
+// 为什么必须单列：最低佣金是**绝对金额**（元/笔），不随资金缩放。24×r 描述的
+// 「仓位粒度」效应与资金成正比，而这一项与资金成反比 —— 资金越大，正比项
+// 趋零、固定项相对上升，于是高资金端出现一个 0.1pp 量级的**地板**。把地板
+// 解析地加进界，比把大资金档划出适用域更诚实：正比律失效不等于那一段没有
+// 意义，资金恰恰会往那一段去。
+//
+// 参数来源（全是**假设 / 上界**，没有一个是回测实测值）：
+//   - 最低佣金 = fees.DefaultMinCommission（5 元/笔，来自 tellurion-contracts）。
+//   - 预期成交笔数 = probeSymbols × probeSettlementLegs × probeDays
+//     = 20 × 2 × 520 = 20,800 笔，对应「每交易日把组合整体换一遍」的换手上界。
+//     换手是**外部输入的假设**：这一项只回答「按这个换手，固定费用最多吃掉多少
+//     收益差」，不回答「本策略实际成交了几笔」。
+//   - 不许用实测笔数反推：那正是「上界按实测值定」那个已登记缺陷的复发。
+//
+// 正比费用（佣金率、印花税、过户费、滑点）不进这一项：它们按成交金额比例收，
+// 与资金同阶，属 24×r 那一侧的机制。
+func fixedCostBoundPP(capital float64) float64 {
+	if capital <= 0 {
+		return 0
+	}
+	orders := float64(probeSymbols) * probeSettlementLegs * float64(probeDays)
+	return fees.DefaultMinCommission * orders / capital * 100
+}
+
 // TestBacktestSensitivityToCapitalTiers 是本文件的主体。
 //
 // 断言的是**按资金档位给出的敏感度界**（界由机制比例 24×r 推出），不是
@@ -518,15 +567,14 @@ func TestBacktestSensitivityToCapitalTiers(t *testing.T) {
 	// 档位必须同时覆盖可用性的两侧（r ≤ 0.05 与 r > 0.05）：只测可用档，会把
 	// 「小资金不可用」这件事从记录里抹掉；只测不可用档，则根本没测到性质。
 	//
-	// **1e8 暂不在列**：实测它的统一缩放差 0.115pp > 24×r=0.082pp —— 高资金端
-	// 出现一个 0.1pp 量级的「地板」（最低佣金这类绝对金额费用），24×r 的正比律
-	// 在那里失效。按评审口径，这种情况先报现象、不自己调界（见 TASKS.md
-	// CORE-TEST-THRESHOLD-FROM-MEASUREMENT 的「已知局限」）。
-	tiers := []float64{1e4, 1e5, 1e6, 1e7}
+	// 1e8 在列：它的统一缩放差落在「最低佣金」那个 0.1pp 地板上，靠 24×r 单独
+	// 撑不住。处置是把固定费用项解析地加进界（不是把这一档划出适用域、也不是
+	// 调系数），这样大资金端仍然被**判**，而不是被**跳过**。
+	tiers := []float64{1e4, 1e5, 1e6, 1e7, 1e8}
 
 	t.Logf("资金档位曲线（%d 票 × %d 交易日；价格只被正数常数缩放，收益率序列逐点相同）",
 		probeSymbols, probeDays)
-	t.Logf("  资金       基线收益    统一缩放差   每票差     尺度不变差   r(一手/预算)  统一缩放界   结构判定")
+	t.Logf("  资金       基线收益    统一缩放差   每票差     尺度不变差   r(一手/预算)  量化项 24r   固定费用项   合计界     结构判定")
 
 	var (
 		prevBase      float64
@@ -551,7 +599,11 @@ func TestBacktestSensitivityToCapitalTiers(t *testing.T) {
 		// 可用性取两种价格水平（基线与被测的水平缩放）里的**较差者**：讲的是
 		// 「该档能不能表达 20 手」，不是某一次跑数的好坏。
 		rTier := math.Max(rBase, rUniform)
-		boundUniform := lotDriftCoefficient * rUniform
+		// 界 = 量化项（随资金收敛）+ 固定费用项（不随资金缩放）。两项性质不同，
+		// 因此分开算、分开显示。
+		quantTerm := lotDriftCoefficient * rUniform
+		fixedTerm := fixedCostBoundPP(capital)
+		boundUniform := quantTerm + fixedTerm
 
 		clamp := analyzeBudgetClamp(symbols, baseBars, budget)
 		uniClamp := analyzeBudgetClamp(symbols, uniformBars, budget)
@@ -561,8 +613,9 @@ func TestBacktestSensitivityToCapitalTiers(t *testing.T) {
 		if !usable {
 			note = fmt.Sprintf("不可用（r=%.3f > %.2f）", rTier, maxUsableLotBudgetRatio)
 		}
-		t.Logf("  %-9.0f %9.4f%%  %9.3fpp  %9.3fpp  %9.3fpp  %10.4f  %10.3fpp  %s",
-			capital, base.res.TotalReturn*100, dUniform, dPerSym, dInvariant, rTier, boundUniform, note)
+		t.Logf("  %-9.0f %9.4f%%  %9.3fpp  %9.3fpp  %9.3fpp  %10.4f  %10.3fpp  %10.3fpp  %9.3fpp  %s",
+			capital, base.res.TotalReturn*100, dUniform, dPerSym, dInvariant, rTier,
+			quantTerm, fixedTerm, boundUniform, note)
 		t.Logf("            拒单 基线=%3d 统一=%3d 每票=%3d；预算 %.0f；分类 基线(归零=%d 抬一手=%d) 统一(归零=%d 抬一手=%d 最大超买 ×%.2f)",
 			base.insufficientCash, uniform.insufficientCash, perSym.insufficientCash, budget,
 			clamp.dropped, clamp.lifted, uniClamp.dropped, uniClamp.lifted, uniClamp.maxOverBet)
@@ -597,12 +650,19 @@ func TestBacktestSensitivityToCapitalTiers(t *testing.T) {
 		}
 		usableCount++
 
-		// 断言 1（一致性，仅可用档）：统一缩放的差 ≤ 24 × r。
-		// 超界即结论「该档的实现一致性不成立」，**不是**调这个界。
+		// 断言 1（一致性，仅可用档）：统一缩放的差 ≤ 量化项 24×r + 固定费用项。
+		// 超界即结论「该档的实现一致性不成立」，**不是**调这个界。按哪一项占主导
+		// 区分理由：固定项占主导 ⇒ 是机制性的固定成本地板，不是隐藏通道。
 		if dUniform > boundUniform {
-			t.Errorf("%.0f 档：统一缩放的差 %.3fpp 超过机制界 %.3fpp（24×r，r=%.4f）—— "+
-				"该档的实现一致性不成立，先分解通道，不要调这个界",
-				capital, dUniform, boundUniform, rUniform)
+			dominant := "量化项"
+			if fixedTerm > quantTerm {
+				dominant = "固定费用项（最低佣金这类绝对金额费用，不随资金缩放）"
+			}
+			t.Errorf("%.0f 档：统一缩放的差 %.3fpp 超过合计界 %.3fpp（量化项 24×r=%.3f（r=%.4f）+ "+
+				"固定费用项 %.3f；占主导的是%s）—— 该档的实现一致性不成立。"+
+				"若要用「固定成本占主导」解释，须先把实测差分解到笔数×单笔最低佣金这一侧，"+
+				"不能只把界抬高",
+				capital, dUniform, boundUniform, quantTerm, rUniform, fixedTerm, dominant)
 		}
 
 		// 断言 2（方向，原意保留）：每票各自缩放同时拉开跨票相对水平，其差不得
@@ -642,7 +702,6 @@ func TestBacktestSensitivityToCapitalTiers(t *testing.T) {
 			"「差 ∝ 一手/预算」这条推导不成立，先复核再谈界", adjacentLarge, adjacentSmall)
 	}
 }
-
 
 // TestBacktestCapitalLadderConverges 判定「只改资金」的漂移是**量化误差**，
 // 还是**无标度的混沌**。
