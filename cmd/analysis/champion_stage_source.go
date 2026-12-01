@@ -24,6 +24,11 @@ package main
 //
 // 「读不到」永远不折算成 draft：未登记、已退役、读库失败三件事都与「草稿」
 // 不同，把它们折成 draft 会让治理面把「不知道」当成「最保守的已知」。
+//
+// B3 起同一个 `Snapshot` 还负责**合并四类证据**（见 `champion_evidence.go`）：
+// `strategy_identity` 归因子登记面、`shadow_comparison` / `oos_conclusion` 归
+// 证据包（orchestration）、`v1_elements` 归 E-V44 验收。合并结果是逐类三态；
+// 读不到的类别不会被补成零值，闸门也就不会把「不知道」读成「没有」。
 
 import (
 	"context"
@@ -32,9 +37,11 @@ import (
 	"strings"
 
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
+	"github.com/ruoxizhnya/tellurion-contracts/evidence"
 
 	"tellurion/internal/champion"
 	"tellurion/pkg/domain"
+	"tellurion/pkg/mining"
 )
 
 // ErrChampionStageNotRegistered 表示账本里没有该策略的登记（⇒ 404）。
@@ -46,21 +53,26 @@ var ErrChampionStageUnmapped = errors.New("champion: 登记存在但没有可投
 // factorStageSource 是 `ChampionStageSource` 的账本实现。
 type factorStageSource struct {
 	ledger *factorLedger
+	// packs 是证据包读面（orchestration）。nil = 未接线：账本拥有的两类如实
+	// 报「读不到」，绝不当成「没有」。
+	packs championEvidencePackReader
 }
 
 // newFactorStageSource 构造账本投影；账本未接线时返回 nil（路由仍注册，请求 503）。
-func newFactorStageSource(ledger *factorLedger) *factorStageSource {
+func newFactorStageSource(ledger *factorLedger, packs championEvidencePackReader) *factorStageSource {
 	if ledger == nil {
 		return nil
 	}
-	return &factorStageSource{ledger: ledger}
+	return &factorStageSource{ledger: ledger, packs: packs}
 }
 
-// Snapshot 读账本并投影出当前阶段。
+// Snapshot 读账本并投影出当前阶段，同时合并四类晋级证据。
 //
-// 证据包刻意留空：闸门要的影子对照 / OOS 结论坐标由治理链路另行提供，
-// 这里不猜、也不把「账本里有 approved」当成「影子对照做完了」。
-func (s *factorStageSource) Snapshot(ctx context.Context, strategyID string) (ChampionStageSnapshot, error) {
+// 证据的合并规则写在 `champion_evidence.go`：能诚实映射的填真值，映射不了的
+// 保持缺席（`absent`）或读不到（`unavailable`）并写清原因。这里**不猜**任何
+// 坐标：`Evidence` 除零值外不填，是因为今天四类里没有一类能诚实地落进闸门的
+// 结构化字段（见文件头第 3 条），不是因为「账本里有 approved 就算影子做完了」。
+func (s *factorStageSource) Snapshot(ctx context.Context, strategyID, runID string) (ChampionStageSnapshot, error) {
 	book, err := s.ledger.snapshot(ctx)
 	if err != nil {
 		return ChampionStageSnapshot{}, fmt.Errorf("阶段账本不可读: %w", err)
@@ -74,7 +86,40 @@ func (s *factorStageSource) Snapshot(ctx context.Context, strategyID string) (Ch
 	if err != nil {
 		return ChampionStageSnapshot{}, fmt.Errorf("%w: %s（账本状态 %s）", err, name, entry.Status)
 	}
-	return ChampionStageSnapshot{Stage: stage}, nil
+	return ChampionStageSnapshot{
+		Stage:           stage,
+		EvidenceClasses: s.evidenceClasses(ctx, entry, runID),
+	}, nil
+}
+
+// evidenceClasses 合并四类证据（顺序固定：identity / shadow / oos / v1）。
+func (s *factorStageSource) evidenceClasses(ctx context.Context, entry mining.CatalogEntry, runID string) []championEvidenceClass {
+	items, cause := s.readEvidencePack(ctx, runID)
+	return []championEvidenceClass{
+		identityClassOf(entry),
+		ledgerClassOf(evidence.ClassShadowComparison, items, cause),
+		ledgerClassOf(evidence.ClassOOSConclusion, items, cause),
+		v1ElementsClassOf(),
+	}
+}
+
+// readEvidencePack 读证据包；缺坐标与未接线都在这里就地折成 `unavailable`。
+//
+// 「没有 run 坐标」是读不到而不是没有：账本按 run 存证据，没有坐标就没有
+// 读的对象；把它报成 absent 等于替账本断言「这个策略没有影子对照」。
+func (s *factorStageSource) readEvidencePack(ctx context.Context, runID string) ([]evidence.PackItem, error) {
+	if s.packs == nil {
+		return nil, fmt.Errorf("%w: 证据包读面未接线（ORCHESTRATION_URL 未配置），账本拥有的两类无法读取",
+			ErrChampionEvidenceUnavailable)
+	}
+	trimmed := strings.TrimSpace(runID)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%w: 未提供候选 run 坐标（?run_id=）；"+
+			"账本按 run 存证据，core 没有「策略→候选 run」的持久登记（run_provenance 列清单冻结于 QT-63）",
+			ErrChampionEvidenceUnavailable)
+	}
+	pack, err := s.packs.Pack(ctx, trimmed)
+	return pack.Items, err
 }
 
 // championStageFromRegistration 把账本六态投影成闸门三级。

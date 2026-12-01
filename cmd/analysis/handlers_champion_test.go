@@ -23,6 +23,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/rs/zerolog"
+	"github.com/ruoxizhnya/tellurion-contracts/evidence"
 
 	"tellurion/internal/champion"
 )
@@ -50,18 +51,19 @@ func (s *championFakeStore) Append(_ context.Context, event champion.FreezeEvent
 
 // championFabricatingStageSource 是一个**会凭空造证据**的假 source。
 //
-// 生产读面 `factorStageSource` 只投影阶段、证据包恒为空（它不猜影子/OOS/V1 的
-// 坐标），所以真实 HTTP 路径上的晋级**恒被拒**为 missing_evidence —— 这一点由
-// `TestProductionStageSource_DoesNotFabricateEvidence` 单独钉住。
+// 生产读面 `factorStageSource` 只给四类证据的**状态**（多数是 absent /
+// unavailable），不组装结论字段，所以真实 HTTP 路径上的晋级**恒被拒**为
+// missing_evidence —— 这一点由 `TestProductionStageSource_DoesNotFabricateEvidence`
+// 单独钉住。
 //
 // 本类型只用于验证 handler 的「投影与判定原样带出」，**不代表生产读面能放行**；
-// 看到这里的用例绿，不等于晋级通路是通的。
+// 下面那条 `allowed=true` 的用例走的就是它 —— 绿的是判定带出，不是通路。
 type championFabricatingStageSource struct {
 	snapshot ChampionStageSnapshot
 	err      error
 }
 
-func (s *championFabricatingStageSource) Snapshot(context.Context, string) (ChampionStageSnapshot, error) {
+func (s *championFabricatingStageSource) Snapshot(context.Context, string, string) (ChampionStageSnapshot, error) {
 	if s.err != nil {
 		return ChampionStageSnapshot{}, s.err
 	}
@@ -218,6 +220,90 @@ func TestChampionHandlers(t *testing.T) {
 		first, _ := rejections[0].(map[string]any)
 		if first["code"] != champion.RejectSkipLevel {
 			t.Fatalf("拒绝码应为 skip_level，实际 %v", first["code"])
+		}
+	})
+
+	t.Run("证据读不到：503 evidence_unavailable，逐类点名且不给判定", func(t *testing.T) {
+		classes := []championEvidenceClass{
+			{Class: evidence.ClassStrategyIdentity, Status: evidence.StatusAbsent, Reason: "登记面缺 run_spec_hash 等四项"},
+			{Class: evidence.ClassShadowComparison, Status: evidence.StatusUnavailable, Reason: "证据包读不到：读取超时"},
+			{Class: evidence.ClassOOSConclusion, Status: evidence.StatusAbsent, Reason: "账本中该 run 没有样本外结论"},
+			{Class: evidence.ClassV1Elements, Status: evidence.StatusAbsent, Reason: "E-V44 只覆盖两腿"},
+		}
+		router := newChampionTestRouter(openFreeze(t), &championFabricatingStageSource{
+			snapshot: ChampionStageSnapshot{Stage: champion.StageShadow, EvidenceClasses: classes},
+		})
+		status, body, raw := championDoGet(t, router,
+			"/api/champion/strategies/"+identity.StrategyRef+"/transitions/production?run_id=run-1")
+		if status != http.StatusServiceUnavailable || body["code"] != championCodeEvidenceUnavailable {
+			t.Fatalf("读不到证据必须 503 + %s，实际 %d %s", championCodeEvidenceUnavailable, status, raw)
+		}
+		if _, ok := body["allowed"]; ok {
+			t.Fatalf("503 不得带判定字段（读不到不是判定）：%s", raw)
+		}
+		detail, _ := body["error"].(string)
+		if !strings.Contains(detail, "shadow_comparison") {
+			t.Fatalf("503 必须点名读不到的类别：%s", raw)
+		}
+		if strings.Contains(detail, "oos_conclusion") || strings.Contains(detail, "v1_elements") {
+			t.Fatalf("absent 不得被渲染成读不到：%s", raw)
+		}
+		items, _ := body["evidence"].([]any)
+		if len(items) != 4 {
+			t.Fatalf("503 也要逐类带出证据状态（4 条），实际 %d：%s", len(items), raw)
+		}
+	})
+
+	t.Run("四类缺席：缺失清单逐类逐条，不合并成一句", func(t *testing.T) {
+		classes := []championEvidenceClass{
+			{Class: evidence.ClassStrategyIdentity, Status: evidence.StatusAbsent, Reason: "登记面缺 run_spec_hash 等四项"},
+			{Class: evidence.ClassShadowComparison, Status: evidence.StatusAbsent, Reason: "账本中该 run 没有影子对照"},
+			{Class: evidence.ClassOOSConclusion, Status: evidence.StatusAbsent, Reason: "账本中该 run 没有样本外结论"},
+			{Class: evidence.ClassV1Elements, Status: evidence.StatusAbsent, Reason: "E-V44 只覆盖两腿"},
+		}
+		router := newChampionTestRouter(openFreeze(t), &championFabricatingStageSource{
+			snapshot: ChampionStageSnapshot{Stage: champion.StageShadow, EvidenceClasses: classes},
+		})
+		status, body, raw := championDoGet(t, router,
+			"/api/champion/strategies/"+identity.StrategyRef+"/transitions/production")
+		if status != http.StatusOK || body["allowed"] != false {
+			t.Fatalf("缺席是判定（200 + allowed=false），实际 %d %s", status, raw)
+		}
+
+		want := []string{
+			"strategy_identity",
+			"shadow_comparison",
+			"oos_conclusion",
+			"reproducibility.run_spec_hash",
+			"reproducibility.dataset_snapshot_hash",
+			"reproducibility.data_version",
+			"v1_elements.file_lake",
+			"v1_elements.wide_table",
+			"v1_elements.event_engine",
+			"v1_elements.risk_firewall",
+			"v1_elements.oos_and_identity",
+		}
+		missing, _ := body["missing"].([]any)
+		if len(missing) != len(want) {
+			t.Fatalf("缺失清单必须逐类逐条（%d 条），实际 %d：%s", len(want), len(missing), raw)
+		}
+		for i, name := range want {
+			if missing[i] != name {
+				t.Fatalf("missing[%d] 应为 %s，实际 %v（完整 %s）", i, name, missing[i], raw)
+			}
+		}
+		// 缺席类别被补成零值结构时，missing 会退化成 shadow_comparison.report_ref 之类。
+		for _, item := range missing {
+			name, _ := item.(string)
+			if strings.Contains(name, ".") &&
+				!strings.HasPrefix(name, "reproducibility.") && !strings.HasPrefix(name, "v1_elements.") {
+				t.Fatalf("缺席类别不得补成结构（出现了 %s）：%s", name, raw)
+			}
+		}
+
+		rejections, _ := body["rejections"].([]any)
+		if len(rejections) != len(want) {
+			t.Fatalf("拒绝理由必须逐条给（%d 条），实际 %d：%s", len(want), len(rejections), raw)
 		}
 	})
 

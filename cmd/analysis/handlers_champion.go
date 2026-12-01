@@ -12,10 +12,13 @@ package main
 //   - 哈希链断 → 503 + `freeze_chain_broken`；
 //   - 日志不可读 → 503 + `freeze_store_unavailable`；
 //   - 日志不自洽（无审计解冻 / 解冻先于冻结）→ 503 + `freeze_state_undecidable`；
-//   - 阶段来源未接线 → 503 + `stage_source_unavailable`。
+//   - 阶段来源未接线 → 503 + `stage_source_unavailable`；
+//   - 晋级证据读不到（证据包 503 / 超时 / 未给 run 坐标）→ 503 + `evidence_unavailable`，
+//     并把读不到的类别逐条带出（`evidence` 数组）。
 //
 // 「未冻结」是 200 + `frozen:false` + explain，「读不到状态」是 503 + code ——
 // 两者在响应形状上必须不同，否则调用方会把「不知道」当成「安全」。
+// 证据的三态同理：`absent` 进闸门的 `missing`（200 的判定），`unavailable` 只能 503。
 //
 // 阶段本身归 strategy 登记面：core 不发明第二份阶段状态，因此这里只依赖一个
 // 窄接口 `ChampionStageSource`；未接线时如实 503，不返回空阶段。
@@ -44,6 +47,7 @@ const (
 	championCodeStageSourceUnavailable = "stage_source_unavailable"
 	championCodeStageNotFound          = "stage_not_found"
 	championCodeStageUnmapped          = "stage_unavailable"
+	championCodeEvidenceUnavailable    = "evidence_unavailable"
 	championCodeInvalidStage           = "invalid_stage"
 	championCodeInvalidRequest         = "invalid_request"
 )
@@ -56,12 +60,23 @@ type ChampionStageSnapshot struct {
 	// Stage 是登记面记录的当前阶段。
 	Stage champion.Stage
 	// Evidence 是该策略的晋级证据包（StrategyID / From 由读面覆盖）。
+	//
+	// 只有**能诚实映射**的类别才会出现在这里；缺席 / 读不到的类别保持在
+	// `EvidenceClasses` 里带原因，不被补成零值结构（补零值会把「没有」
+	// 读成「有但没填完」）。
 	Evidence champion.StageRequest
+	// EvidenceClasses 是四类证据的逐类结论（present / absent / unavailable）。
+	//
+	// 任一类 `unavailable` ⇒ 读面整体 503 并点名读不到什么；`absent` 才进
+	// 闸门的 `missing` 清单。
+	EvidenceClasses []championEvidenceClass
 }
 
 // ChampionStageSource 是阶段读面的窄接口（实现在 strategy 登记面侧）。
 type ChampionStageSource interface {
-	Snapshot(ctx context.Context, strategyID string) (ChampionStageSnapshot, error)
+	// Snapshot 读阶段与证据。`runID` 是候选 run 坐标（可为空：空即如实报
+	// 「读不到」，不替账本断言「没有」）。
+	Snapshot(ctx context.Context, strategyID, runID string) (ChampionStageSnapshot, error)
 }
 
 // ChampionHandler 提供 /api/champion/* 的只读端点。
@@ -200,7 +215,7 @@ func (h *ChampionHandler) strategyStage(c *gin.Context) {
 		h.failStageLookup(c, errors.New("阶段来源未接线（阶段归 strategy 登记面，core 不发明第二份状态）"))
 		return
 	}
-	snapshot, err := h.stages.Snapshot(c.Request.Context(), strategyID)
+	snapshot, err := h.stages.Snapshot(c.Request.Context(), strategyID, championRunParam(c))
 	if err != nil {
 		h.failStageLookup(c, err)
 		return
@@ -226,9 +241,29 @@ func (h *ChampionHandler) strategyTransition(c *gin.Context) {
 		h.failStageLookup(c, errors.New("阶段来源未接线（阶段归 strategy 登记面，core 不发明第二份状态）"))
 		return
 	}
-	snapshot, err := h.stages.Snapshot(c.Request.Context(), strategyID)
+	snapshot, err := h.stages.Snapshot(c.Request.Context(), strategyID, championRunParam(c))
 	if err != nil {
 		h.failStageLookup(c, err)
+		return
+	}
+
+	// 读不到证据 ⇒ 503，且逐类说明读不到什么。
+	//
+	// 为什么不允许在这里继续判定：`unavailable` 是「这次读不到」，不是「账本
+	// 说没有」。折算成 absent 会让闸门以「缺证据」拒绝——把一次平台故障写成
+	// 对方没做，治理面据此补做或拒晋级，两种处置都建立在假事实上。
+	if unavailable := unavailableEvidenceClasses(snapshot.EvidenceClasses); len(unavailable) > 0 {
+		h.logger.Warn().
+			Str("strategy_id", strategyID).
+			Strs("classes", unavailable).
+			Msg("证据读不到：不给出晋级判定")
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"strategy_id": strategyID,
+			"code":        championCodeEvidenceUnavailable,
+			"error": "证据读不到：" + strings.Join(unavailable, "、") +
+				"（读不到 ≠ 没有证据：不据此判定，更不放行）",
+			"evidence": championEvidenceView(snapshot.EvidenceClasses),
+		})
 		return
 	}
 
@@ -259,7 +294,22 @@ func (h *ChampionHandler) strategyTransition(c *gin.Context) {
 		"allowed":     decision.Allowed,
 		"missing":     missing,
 		"rejections":  rejections,
+		"evidence":    championEvidenceView(snapshot.EvidenceClasses),
 	})
+}
+
+// championRunParam 取候选 run 坐标（可选）。空值不报 400：它有自己的语义
+// （「未给出坐标 ⇒ 读不到」），由 Snapshot 写成 unavailable 并说明。
+func championRunParam(c *gin.Context) string {
+	return strings.TrimSpace(c.Query("run_id"))
+}
+
+// championEvidenceView 把逐类结论归一成稳定形状（空切片而不是 null）。
+func championEvidenceView(classes []championEvidenceClass) []championEvidenceClass {
+	if classes == nil {
+		return []championEvidenceClass{}
+	}
+	return classes
 }
 
 // championStrategyParam 取并校验策略身份参数。

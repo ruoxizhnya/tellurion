@@ -1564,6 +1564,11 @@ paths:
         `allowed: false` 是正常判定（200），不是错误；目标阶段不在阶段表内才是
         400 `invalid_stage`。跳级（如 draft→production）与回退跳级（如
         production→draft）都会被拒并点名被跳过的中间阶段。
+
+        `missing` / `rejections` 逐类逐条点名（`strategy_identity` /
+        `shadow_comparison` / `oos_conclusion` / `v1_elements.<项>`），不合并成
+        一句「证据不足」。`evidence` 是四类证据的逐类三态：`absent` 进 `missing`，
+        任一类 `unavailable` 则整体 503 `evidence_unavailable`（读不到 ≠ 没有证据）。
       operationId: getChampionStrategyTransition
       parameters:
         - name: strategy
@@ -1577,6 +1582,15 @@ paths:
           schema:
             type: string
             enum: [draft, shadow, production]
+        - name: run_id
+          in: query
+          required: false
+          description: |
+            候选 run 坐标（证据账本按 run 存证据）。core 没有「策略→候选 run」的
+            持久登记，所以坐标由调用方给出；**缺坐标是「读不到」而不是「没有证据」**，
+            账本拥有的两类会报 `unavailable` 并整体 503。
+          schema:
+            type: string
       responses:
         '200':
           description: Gate decision
@@ -1584,7 +1598,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [strategy_id, from, to, direction, allowed, missing, rejections]
+                required: [strategy_id, from, to, direction, allowed, missing, rejections, evidence]
                 properties:
                   strategy_id:
                     type: string
@@ -1610,14 +1624,20 @@ paths:
                           type: string
                         detail:
                           type: string
+                  evidence:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ChampionEvidenceClass'
         '400':
           description: 目标阶段不在阶段表内（`invalid_stage`）
         '404':
           description: 策略未登记（`stage_not_found`）
         '503':
           description: |
-            阶段不可判定：`stage_source_unavailable`（账本不可读/未接线）或
-            `stage_unavailable`（登记存在但状态投不出阶段）。
+            阶段或证据不可判定：`stage_source_unavailable`（账本不可读/未接线）、
+            `stage_unavailable`（登记存在但状态投不出阶段）、
+            `evidence_unavailable`（证据包 503/超时/未接 run 坐标 —— 逐类带出
+            `evidence`，且**不返回** `allowed`：读不到不是判定）。
 
   /api/factor/registrations:
     get:
@@ -4850,6 +4870,29 @@ components:
   # Schemas
   # ============================================================
   schemas:
+    ChampionEvidenceClass:
+      type: object
+      description: |
+        四类晋级证据之一在 core 读取面上的结论（B3）。`status=present` 的含义是
+        「已能喂给闸门」；`absent` / `unavailable` 各自带 `reason`，且不得带
+        `ref`/`hash`（状态与字段互斥，与 tellurion-contracts/evidence 同口径）。
+      required: [class, status]
+      properties:
+        class:
+          type: string
+          enum: [strategy_identity, shadow_comparison, oos_conclusion, v1_elements]
+        status:
+          type: string
+          enum: [present, absent, unavailable]
+        ref:
+          type: string
+          description: 仅 present 时出现，必须是可寻址坐标（scheme://...）。
+        hash:
+          type: string
+          description: 仅 present 时出现，报告内容指纹。
+        reason:
+          type: string
+          description: absent / unavailable 必填；读不到什么、或为什么算没有。
     ScreenResult:
       type: object
       description: One row of POST /api/screen (tellurion/pkg/domain.ScreenResult).
