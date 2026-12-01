@@ -520,12 +520,60 @@ schema / 内核四态 / 版本哈希纪律的文档真相在
 
 ## 10. v2.0 目标增量（目标，非现状）
 
-> 本节只记**本仓在 v2.0 中会多做什么**，是目标而非现状；现行行为以上文与三份契约为准。v2.0 的唯一目标真相在 `tellurion-docs:docs/design/v2-0-target-architecture.md`，本仓不复制其正文；施工只认本仓 `docs/TASKS.md` 的工单，所需 ADR 未 `Accepted` 前不得当成已批准，未触发不建设。（2026-11-30 增补）
+> 本节只记**本仓在 v2.0 中会多做什么**，是目标而非现状；现行行为以上文与三份契约为准。v2.0 的唯一目标真相在 `tellurion-docs:docs/design/v2-0-target-architecture.md`，本仓不复制其正文；施工只认本仓 `docs/TASKS.md` 的工单，所需 ADR 未 `Accepted` 前不得当成已批准，未触发不建设。（2026-11-30 首增；2026-12-01 下推补齐「位置 / 契约边界 / 依赖方向 / 验收指向」四要素）
 
+- **位置（v2 目标）**：执行面与权威内核——事件精验、权威指标、同步风控裁决、Mock 报送都在本仓进程内；控制面（研究、粗筛、资产选择、验证、challenger 评估）只能选择已审资产与参数包，**不能取得本仓的生产写权**。v2.0 里本仓承担 37 组 `V-`、136 个 `I-` 点（其中 19 个点是多仓共同落点，本仓只承担其中一段）。
 - **本仓增量**：补齐经反例证明的可复现性缺口；保留事件精验、权威指标与最终 `risk.RiskEngine.CheckOrder`。仅在启动 V2 时增加确定性选包执行、保持 / 防抖与 fail-safe 回 V1。
 - **门禁关联**：P1a（provenance / 重放 / 未来数据反例 / 拒绝零报送）→ P1d（冻结 V1）→ P2b（challenger 对照）。
 - **目标态裁决（2026-11-30，ODR-075）**：执行面同步裁决**已裁定接线**（C-1），`dataset_snapshot_hash` **已裁定纳入数据版本**（C-2）——施工单见 `docs/TASKS.md` 的 `CORE-V2-P1A-CHECKORDER-ZERO-BROKER` 与 `CORE-V2-P1A-REPLAY-BITWISE`。本节按目标书写，**不表示现状已具备**（现状：`pkg/risk/interfaces.go:95` 仍是 panic stub 且零调用者；`pkg/backtest/provenance.go:288` 的 `DataVersion` 仍为空串）。
+- **对外契约边界**：本仓对外的形状只有三处——`docs/SPEC.md`（跨进程语义）、`docs/openapi.yaml`（HTTP 形状）、`pkg/storage/postgres.go` 内联 DDL（`quant` / `audit` schema）。v2 目标**不新增第四处**：需要跨仓共享的新形状先由 `tellurion-contracts` 版本化发版、本仓只升 pin 消费；本仓不镜像 `run` 与 `ai` schema 的表。
+- **依赖方向**：上游 `contracts` + `kit` + 原生 PostgreSQL；下游（被依赖）data / orchestration / analytics / agent / ui / risk 均经 HTTP 调本仓粗粒度端点，broker 是同进程 port。v2 不改变这个方向——不新建「core DTO 包」，也不让 analytics 接管指标。
+- **验收判据指向**：37 组 `V-` / 136 个 `I-` 点 / 98 条 `E-`，逐条见 §10.1。他仓落点或只做配套腿的不在本列（例：`E-V17-3` 在 broker、`E-V32-2` 在 data、`E-V40-3` 的宿主腿在 orch）。
 - **不变边界**：继续持有事件引擎、撮合、结算与热路径；指标权威不迁 `analytics`；不恢复 `factor_cache` 写者；不拆逐 bar / 逐笔热路径。
+
+### 10.1 本仓承担的 `V-` 与验收判据指向（指针，2026-12-01 下推）
+
+> 只列 **ID 与落点**，不复述判据正文：判据原文 / 失败条件 / 命令以 `tellurion-docs:docs/design/v2-0-implementation-design.md` §3 为准，落地状态以 `tellurion-docs:docs/design/v2-0-landing-rate.md` 为准。`E-` 取自该点 `验收` 列与 §3 矩阵 `绑定 I-` 列的并集。
+
+| V | 本仓 `I-` 点 | 验收 `E-` |
+|---|---|---|
+| V-01 | I-V01.P1 ~ P5 | E-V01-1、E-V01-2、E-V01-3 |
+| V-02 | I-V02.P1 ~ P5 | E-V02-1、E-V02-2、E-V02-3 |
+| V-03 | I-V03.P1、P2、P4、P5 | E-V03-1、E-V03-2、E-V03-3 |
+| V-04 | I-V04.P3 | E-V04-2 |
+| V-06 | I-V06.P3、P4、P5 | E-V06-1、E-V06-3 |
+| V-07 | I-V07.P5 | E-V07-3 |
+| V-08 | I-V08.P1、P3、P4 | E-V08-1、E-V08-3 |
+| V-09 | I-V09.P1 ~ P6 | E-V09-1、E-V09-2、E-V09-3 |
+| V-10 | I-V10.P1、P2、P3、P5 | E-V10-1、E-V10-3 |
+| V-11 | I-V11.P1 ~ P6 | E-V11-1、E-V11-2、E-V11-3、E-V11-4 |
+| V-12 | I-V12.P1 ~ P6 | E-V12-1 ~ E-V12-5 |
+| V-13 | I-V13.P1、P2、P3、P5、P6 | E-V13-1 ~ E-V13-4 |
+| V-17 | I-V17.P1、P2、P3、P5、P6、P7 | E-V17-1、E-V17-2、E-V17-4 |
+| V-18 | I-V18.P2、P3、P5 | E-V18-1、E-V18-3 |
+| V-19 | I-V19.P2 ~ P6 | E-V19-1、E-V19-3、E-V19-4 |
+| V-20 | I-V20.P1 ~ P5 | E-V20-1、E-V20-2、E-V20-3 |
+| V-22 | I-V22.P1 ~ P6 | E-V22-1 ~ E-V22-5 |
+| V-23 | I-V23.P2、P3、P4、P5、P6 | E-V23-1、E-V23-2、E-V23-3 |
+| V-25 | I-V25.P2 | E-V25-1 |
+| V-26 | I-V26.P6 | E-V26-3 |
+| V-27 | I-V27.P1、P2、P3 | E-V27-1、E-V27-2 |
+| V-28 | I-V28.P4 | E-V28-1 |
+| V-29 | I-V29.P2 ~ P6 | E-V29-1、E-V29-2、E-V29-3 |
+| V-30 | I-V30.P4、P5、P6 | E-V30-1、E-V30-3 |
+| V-31 | I-V31.P4、P5 | E-V31-2、E-V31-3 |
+| V-32 | I-V32.P4、P5 | E-V32-2、E-V32-3 |
+| V-33 | I-V33.P1、P3、P4、P5 | E-V33-1、E-V33-2、E-V33-3 |
+| V-34 | I-V34.P1 ~ P4 | E-V34-1、E-V34-2 |
+| V-35 | I-V35.P1 ~ P5 | E-V35-1、E-V35-2、E-V35-3 |
+| V-36 | I-V36.P1、P3、P4、P5、P6 | E-V36-1 ~ E-V36-4 |
+| V-37 | I-V37.P4 | E-V37-3 |
+| V-38 | I-V38.P1、P4、P5 | E-V38-1、E-V38-3 |
+| V-39 | I-V39.P4 | E-V39-3、E-V39-5 |
+| V-40 | I-V40.P2 | E-V40-1 |
+| V-42 | I-V42.P1 ~ P7 | E-V42-1 ~ E-V42-6 |
+| V-43 | I-V43.P1、P5、P6 | E-V43-1、E-V43-3 |
+| V-44 | I-V44.P3 ~ P7 | E-V44-1 ~ E-V44-6 |
 
 ---
 
