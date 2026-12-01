@@ -199,10 +199,14 @@ $DC start data-service broker analysis-service ai-service
 
 ```bash
 export JWT_SECRET=$(openssl rand -base64 48 | tr '+/' '-_' | tr -d '=')
-# 8 个服务身份各签一个；本栈真正要用的是两个 sub
-JWT_SECRET=$JWT_SECRET go run ./tools/issue_service_token.go -sub service:core  -ttl 720h
-JWT_SECRET=$JWT_SECRET go run ./tools/issue_service_token.go -sub service:agent -ttl 720h
+# 8 个服务身份各签一个；本栈真正要用的是两个 sub。
+# -capabilities 必填（kit v0.6.0 起）：不给能力的令牌在服务间校验时 401、
+# 在 core 分析面能力闸上 403。能力按消费者实际端点给，别给满白名单。
+JWT_SECRET=$JWT_SECRET go run ./tools/issue_service_token.go -sub service:core  -ttl 720h -capabilities data:read
+JWT_SECRET=$JWT_SECRET go run ./tools/issue_service_token.go -sub service:agent -ttl 720h -capabilities run:execute,run:read
 ```
+
+重签步骤与「哪些调用会恢复」见 `deploy/README.md` §服务令牌重签。
 
 | 变量（compose 侧） | 注入到 | 身份 | 用途 |
 |---|---|---|---|

@@ -105,7 +105,9 @@ docker exec tellurion-next-pg-1 psql -U postgres -d tellurion -tAc \
 | 3 | 无 secret + 显式声明（`AUTH_INSECURE=true` 或 `AUTH_INSECURE_EXPOSURE=loopback-published`） | 放开写面（WARN 披露） | **本栈默认**，UI 测试直接用 |
 | 4 | 无 secret、无声明、非回环绑定 | 拒起 | — |
 
-签 service token：`JWT_SECRET=... go run ./tools/issue_service_token.go -sub service:analysis -ttl 720h`。
+签 service token：`JWT_SECRET=... go run ./tools/issue_service_token.go -sub service:analysis -ttl 720h -capabilities run:execute,run:read`。
+`-capabilities` 自 kit `v0.6.0` 起必填：不带声明的令牌在服务间校验侧 401、在 core 分析面能力闸上 403
+（重签步骤见 `deploy/README.md` §服务令牌重签）。
 
 ### 4.4 测试专用开关（起栈命令行给）
 

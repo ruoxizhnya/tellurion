@@ -96,10 +96,57 @@ token 真值；Secret 由运维在集群里创建（`kubectl create secret gener
 |---|---|---|
 | `JWT_SECRET` | **每 90 天** | 在 `tellurion-jwt` 写入新值后**同一窗口整体滚动**四个服务（analysis / data / risk / analytics）。只滚一半会让新旧 token 互不认，跨服务调用集体 401。 |
 | user access token | 15 分钟（自动） | 无运维动作；refresh token 7 天。 |
-| 三个服务 token | **每 30 天** | 用 tellurion-kit 的 `IssueServiceToken(subject, "service", ttl)` 重新签发，更新 `service-tokens` 的三个 key，滚动**消费方**（analysis / analytics）。签发入口归 G2 的 kit，不在 core 复制实现。 |
+| 三个服务 token | **每 30 天** | 用本仓 `tools/issue_service_token.go`（消费 kit `IssueServiceTokenWithCapabilities`）重新签发，更新 `service-tokens` 的三个 key，滚动**消费方**（analysis / analytics）。签发入口归 G2 的 kit，不在 core 复制实现；**必须带 `-capabilities`**（见下节）。 |
 
 轮换窗口选择在无回测排程的时段：`JWT_SECRET` 轮换会拒绝所有在途旧 token，
 正在跑的 run 不受影响（它们已在进程内），但新的提交会 401 直到所有副本滚完。
+
+### 服务令牌重签（kit `v0.6.0` capability 收紧之后）
+
+`v0.6.0` 起服务令牌**必须声明 `capabilities`**：`ParseServiceToken` 对「没有声明 /
+空声明 / 越权声明」一律拒收（`ErrMissingCapabilities` / `ErrUnknownCapability`），
+而 core 分析面的能力闸对 `role=service` 的调用方要求「路由所需能力在声明里」。
+两种失败长得不一样，排查时按状态码区分：
+
+| 位置 | 旧令牌（无 capabilities）的表现 |
+|---|---|
+| 用 `ParseServiceToken` 校验的对端（data / risk / analytics 的服务间校验路径） | **401** |
+| core 分析面（`cmd/analysis` 能力闸，`Parse` 宽松但能力闸 fail-closed） | **403** `insufficient_capability` |
+
+重签步骤（每个 `sub` 一次，能力按消费者实际用到的端点给，宁缺勿滥）：
+
+```bash
+# 1) 取共享 secret（与目标服务同一把：sign/verify 必须同源）
+export JWT_SECRET=<同 JWT_SECRET>
+
+# 2) 按消费者签；-capabilities 必填，白名单见 kit auth.KnownCapabilities()
+#    ai-service → core 起回测 / walk-forward
+JWT_SECRET=$JWT_SECRET go run ./tools/issue_service_token.go \
+  -sub service:agent -ttl 720h -capabilities run:execute,run:read
+#    analysis → data 读面（/datasets/*）
+JWT_SECRET=$JWT_SECRET go run ./tools/issue_service_token.go \
+  -sub service:core -ttl 720h -capabilities data:read
+#    analytics / analysis → risk 与 core 的只读面：能力以对端 route 表为准，
+#    先按 run:read / data:read 签，被拒时按对端提示的 required 补齐后重签
+#    （不要为了省事一次性给满白名单）
+
+# 3) 写入 Secret 并滚动**消费方**（签发方无需重启）：
+#    kubectl -n tellurion create secret generic service-tokens \
+#      --from-literal=<secret-key>=<token> --dry-run=client -o yaml | kubectl apply -f -
+#    再 kubectl rollout restart deploy/<consumer>
+```
+
+重签之后恢复的调用（core 侧口径）：
+
+- 带 `run:execute`：`POST /api/backtest`、`POST /api/walkforward`（ai-service 起跑）；
+- 带 `run:read`：`GET /api/backtest/:id/provenance`、`GET /api/runs/:id/{portfolio-snapshot,factor-exposures}`、
+  `POST /api/v1/ohlcv/bulk`、`POST /api/expression/validate`、`POST /api/risk/{calculate_position,check_stoploss,detect_regime}`；
+- 出站到 data / risk / analytics：恢复条件是对端校验路径改用 `ParseServiceToken` 后
+  令牌能过（即带了对端 route 表要求的能力），core 侧不定义对端的能力口径。
+
+**升级顺序**：先重签并滚动**调用方**（旧校验侧对多出来的 `capabilities` claim 无感，
+仍按签名/角色放行），再把校验侧升到 `v0.6.0`。反过来做，会在一段时间里
+「校验侧已收紧、调用方还是旧令牌」，表现为服务间 401。
 
 ## 缺一项不是降级，是阻断
 

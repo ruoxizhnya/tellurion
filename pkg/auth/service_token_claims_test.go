@@ -61,3 +61,40 @@ func TestServiceTokenCapabilitiesSurviveCoreParse(t *testing.T) {
 	assert.Equal(t, []string{string(kitauth.CapRunRead), string(kitauth.CapRunExecute)}, claims.Capabilities,
 		"capabilities claim 在 core Parse 后必须原样保留（丢了就等于越权闸失效）")
 }
+
+// TestLegacyServiceTokenIsRejectedByParseServiceToken 钉住 kit v0.6.0 的**升级后果**：
+// 不带 `capabilities` 的老服务令牌，在服务间校验路径（`ParseServiceToken`）上被拒；
+// 按 `tools/issue_service_token.go` 的新参数重签之后，同一主体恢复可用。
+//
+// 为什么这条必须在本仓：pin 一升，服务间调用会直接 401，而症状（「昨天还能调，今天
+// 全线 401」）与「secret 轮换漏了某一个服务」一模一样。把「老令牌必拒 / 新令牌必通」
+// 固化成用例，升级时先在这里红，而不是在运行栈上排查。
+//
+// 注意范围：本仓入站中间件走 `Parse`（宽松），所以老令牌在 core 入站**不会**立刻
+// 401 —— 真正拒绝它的是用 `ParseServiceToken` 校验的对端（data / risk / analytics）。
+// 本条只钉住 kit 的行为，不改变 core 入站策略。
+func TestLegacyServiceTokenIsRejectedByParseServiceToken(t *testing.T) {
+	const secret = "qt77-legacy-token-upgrade-secret-not-used-in-deployments"
+	kitSvc := kitauth.NewTokenService(kitauth.Config{
+		JWTSecret: []byte(secret),
+		Issuer:    "tellurion",
+	})
+
+	legacy, err := kitSvc.IssueServiceToken("service:analysis", kitauth.ServiceRole, 30*24*time.Hour)
+	require.NoError(t, err)
+
+	_, legacyErr := kitSvc.ParseServiceToken(legacy)
+	require.Error(t, legacyErr, "不带 capabilities 的老服务令牌必须被 ParseServiceToken 拒收")
+	assert.ErrorIs(t, legacyErr, kitauth.ErrMissingCapabilities,
+		"拒绝原因必须是「缺能力声明」，而不是签名/过期这类无关错误")
+
+	fresh, err := kitSvc.IssueServiceTokenWithCapabilities(
+		"service:analysis", kitauth.ServiceRole, 30*24*time.Hour,
+		[]kitauth.Capability{kitauth.CapRunExecute},
+	)
+	require.NoError(t, err)
+
+	claims, err := kitSvc.ParseServiceToken(fresh)
+	require.NoError(t, err, "重签（带 capability）之后同一主体必须重新通过服务间校验")
+	assert.Equal(t, []kitauth.Capability{kitauth.CapRunExecute}, claims.Capabilities)
+}

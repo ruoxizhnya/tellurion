@@ -3113,14 +3113,24 @@ endpoint 写进 `docs/openapi.yaml`（`400/401/403/429/502/503`）。
 **签发（唯一入口）**：
 
 ```bash
-JWT_SECRET=... go run ./tools/issue_service_token.go -sub service:analysis -ttl 720h
+JWT_SECRET=... go run ./tools/issue_service_token.go \
+  -sub service:analysis -ttl 720h -capabilities run:execute,run:read
 ```
 
-该工具消费 kit `auth.TokenService.IssueServiceToken`，不自造 JWT；secret 只从
+该工具消费 kit `auth.TokenService.IssueServiceTokenWithCapabilities`，不自造 JWT；secret 只从
 env 读（`-secret-env` 可改名），stdout 只输出 token，`-sub` 不是
-`service:<repo>` 直接拒绝。签出来的 claim 形状由本仓
+`service:<repo>` 直接拒绝。
+
+**`-capabilities` 自 kit `v0.6.0` 起必填**（`I-V02.P1`）：不带声明的令牌在
+服务间校验路径（`ParseServiceToken`）上 401，在 core 分析面的能力闸上 403
+`insufficient_capability`。能力取自 kit 的闭集（`auth.KnownCapabilities()`：
+`data:read` / `data:write` / `run:read` / `run:execute` / `audit:write`），按消费者
+真正用到的端点给，不给满白名单。重签步骤与「哪些调用会恢复」见
+`deploy/README.md` §服务令牌重签。
+
+签出来的 claim 形状由本仓
 `pkg/auth/service_token_claims_test.go` 钉住（`sub` / `role=service` /
-`kind=access` / `iss=tellurion`）。
+`kind=access` / `iss=tellurion` / `capabilities` 原样解析）。
 
 **最低权限清单**（只签这个消费者真正需要的端点；`service` 角色**不得**出现在
 `Trader` / `Admin` 列表）：

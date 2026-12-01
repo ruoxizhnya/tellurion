@@ -12,7 +12,7 @@ require (
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/rs/zerolog v1.33.0
 	github.com/ruoxizhnya/tellurion-contracts v0.12.0
-	github.com/ruoxizhnya/tellurion-kit v0.5.1-0.20261130211533-7c8356783b20
+	github.com/ruoxizhnya/tellurion-kit v0.6.0
 	github.com/spf13/viper v1.18.2
 	github.com/stretchr/testify v1.11.1
 	github.com/tetratelabs/wazero v1.12.0
