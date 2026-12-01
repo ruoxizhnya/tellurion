@@ -600,3 +600,107 @@ func (rm *RiskManager) AdmitIntent(action ActionKind) error {
 		return fmt.Errorf("risk: 未知动作类别 %q（只接受 open/add/reduce/flatten）—— 认不出的动作不得默认放行", action)
 	}
 }
+
+// ── V-38.P4（E-V38-3 core 腿）：regime 切换的滞后确认 ─────────────────
+//
+// 问题：regime 判定是逐期的，单期噪声就能把趋势翻面。若判定直接驱动仓位，
+// 一次抖动就是一次调仓（真实成本立刻发生），而「这次抖动是不是真的换档」
+// 要等后面几期才知道。所以切换必须**连续 N 期确认**后生效。
+//
+// 两条纪律（判据见 `TestRegimeConfirmation`）：
+//   - 生效值 `Effective()` 只会变成「连续 N 期一致的那个候选」；确认期内它不动。
+//   - 确认期内的每一期都进 `Shadow()` **只做记录**：它既不改写生效值，也不被
+//     决策路径读取（决策只读 `Effective()`）。这不是注释声明——测试逐期比对
+//     「生效值未变 + 影子有记录」两件事同时成立。
+
+// ErrRegimeConfirmationRequired 是确认期数缺省的拒绝（没有确认期 = 单期即切）。
+var ErrRegimeConfirmationRequired = errors.New(
+	"risk: regime 确认期数必须 >= 1（没有确认期就等于单期即切，V-38.P4）")
+
+// ErrRegimeInitialRequired 是初始状态缺省的拒绝（没有初始状态就没有可比的基准）。
+var ErrRegimeInitialRequired = errors.New("risk: regime 滞后确认需要显式初始状态（不补 sideways 默认值）")
+
+// RegimeShadowRecord 是确认期内的一期记录。
+//
+// `Effective` 是**该期结束时**的生效值（与记录前一致）：影子记录里存一份生效值，
+// 是为了事后能证明「那一期确实没生效」，而不是靠时间顺序推断。
+type RegimeShadowRecord struct {
+	Period    int    `json:"period"`
+	Observed  string `json:"observed"`
+	Candidate string `json:"candidate"`
+	Streak    int    `json:"streak"`
+	Required  int    `json:"required"`
+	Effective string `json:"effective"`
+}
+
+// RegimeConfirmation 是 regime 的滞后确认状态机（并发安全）。
+type RegimeConfirmation struct {
+	mu        sync.Mutex
+	required  int
+	effective string
+	candidate string
+	streak    int
+	shadow    []RegimeShadowRecord
+}
+
+// NewRegimeConfirmation 构造滞后确认；required < 1 或初始状态为空一律拒绝（不补默认）。
+func NewRegimeConfirmation(required int, initial string) (*RegimeConfirmation, error) {
+	if required < 1 {
+		return nil, ErrRegimeConfirmationRequired
+	}
+	if initial == "" {
+		return nil, ErrRegimeInitialRequired
+	}
+	return &RegimeConfirmation{required: required, effective: initial}, nil
+}
+
+// Observe 观察一期判定，返回**生效**状态与本期是否发生切换。
+//
+// 语义：与生效值相同 ⇒ 候选清零；与候选相同 ⇒ 连续计数 +1；否则换候选、计数归 1。
+// 计数达到 required 才改写生效值。确认期内的每期都进影子记录（只记录，不生效）。
+func (c *RegimeConfirmation) Observe(period int, observed string) (effective string, switched bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if observed == c.effective {
+		c.candidate = ""
+		c.streak = 0
+		return c.effective, false
+	}
+	if observed == c.candidate {
+		c.streak++
+	} else {
+		c.candidate = observed
+		c.streak = 1
+	}
+	if c.streak >= c.required {
+		c.effective = c.candidate
+		c.candidate = ""
+		c.streak = 0
+		return c.effective, true
+	}
+	c.shadow = append(c.shadow, RegimeShadowRecord{
+		Period:    period,
+		Observed:  observed,
+		Candidate: c.candidate,
+		Streak:    c.streak,
+		Required:  c.required,
+		Effective: c.effective,
+	})
+	return c.effective, false
+}
+
+// Effective 是决策路径读取的唯一值（确认期内不随观测变化）。
+func (c *RegimeConfirmation) Effective() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.effective
+}
+
+// Shadow 返回确认期影子记录副本（只用于复核，不进决策）。
+func (c *RegimeConfirmation) Shadow() []RegimeShadowRecord {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]RegimeShadowRecord, len(c.shadow))
+	copy(out, c.shadow)
+	return out
+}
