@@ -74,8 +74,12 @@ func TestRunSingleWindow_PropagatesStrategyParamsToBothSegments(t *testing.T) {
 	assert.Equal(t, wantTest, runner.reqs[1])
 
 	// 报告里的两段结果就是这两次（同参数）内联回测的直接换算。
-	assert.Equal(t, wf.toBacktestResult(&contracts.BacktestResponse{TotalReturn: 1, SharpeRatio: 1.5}), res.TrainResult)
-	assert.Equal(t, wf.toBacktestResult(&contracts.BacktestResponse{TotalReturn: 2, SharpeRatio: 1.5}), res.TestResult)
+	wantTrainBR, err := wf.toBacktestResult(&contracts.BacktestResponse{TotalReturn: 1, SharpeRatio: 1.5})
+	require.NoError(t, err)
+	wantTestBR, err := wf.toBacktestResult(&contracts.BacktestResponse{TotalReturn: 2, SharpeRatio: 1.5})
+	require.NoError(t, err)
+	assert.Equal(t, wantTrainBR, res.TrainResult)
+	assert.Equal(t, wantTestBR, res.TestResult)
 }
 
 func TestRunWalkForward_RejectsNestedStrategyParamsBeforeTouchingStore(t *testing.T) {

@@ -226,7 +226,8 @@ func TestWalkForwardEngine_toBacktestResult(t *testing.T) {
 		StartedAt:       "2024-01-01T09:00:00Z",
 	}
 
-	result := wf.toBacktestResult(resp)
+	result, err := wf.toBacktestResult(resp)
+	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.InDelta(t, 0.25, result.TotalReturn, 0.001)
 	assert.InDelta(t, 0.15, result.AnnualReturn, 0.001)
@@ -241,7 +242,8 @@ func TestWalkForwardEngine_toBacktestResult(t *testing.T) {
 
 func TestWalkForwardEngine_toBacktestResult_Nil(t *testing.T) {
 	wf := &WalkForwardEngine{}
-	result := wf.toBacktestResult(nil)
+	result, err := wf.toBacktestResult(nil)
+	require.NoError(t, err)
 	assert.Nil(t, result)
 }
 
@@ -267,6 +269,38 @@ func TestWalkForwardRequest_Validation(t *testing.T) {
 	assert.Equal(t, 10, *req.WalkForwardParams.TrainDays)
 	assert.Equal(t, 5, *req.WalkForwardParams.TestDays)
 	assert.Equal(t, 5, *req.WalkForwardParams.StepDays)
+}
+
+// TestParseDrawdownDate_Shapes 钉住 AD-8 的三种输入与「解析失败不许吞」：
+// 空串 ⇒ nil（全期无回撤）；合法 ⇒ 该日；非法 ⇒ error。
+func TestParseDrawdownDate_Shapes(t *testing.T) {
+	got, err := ParseDrawdownDate("")
+	require.NoError(t, err)
+	assert.Nil(t, got, "空串 = 全期无回撤")
+
+	got, err = ParseDrawdownDate("2024-05-06")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "2024-05-06", got.Format("2006-01-02"))
+
+	_, err = ParseDrawdownDate("2024/05/06")
+	require.Error(t, err, "格式非法必须报错，不能被吞成 nil（那与「无回撤」同形）")
+	assert.Contains(t, err.Error(), "max_drawdown_date", "错误必须点名被拒的字段")
+	assert.Contains(t, err.Error(), "2024/05/06", "错误必须带上原始值")
+}
+
+// TestToBacktestResult_RejectsMalformedDrawdownDate 钉住 walk-forward 这条
+// 回执解析路径：坏日期必须上抛，而不是静默成为「无回撤」。
+func TestToBacktestResult_RejectsMalformedDrawdownDate(t *testing.T) {
+	wf := &WalkForwardEngine{}
+	_, err := wf.toBacktestResult(&contracts.BacktestResponse{MaxDrawdownDate: "2024/05/06"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "max_drawdown_date")
+
+	br, err := wf.toBacktestResult(&contracts.BacktestResponse{MaxDrawdownDate: ""})
+	require.NoError(t, err)
+	require.NotNil(t, br)
+	assert.Nil(t, br.MaxDrawdownDate)
 }
 
 // TestResolveWindowParams 钉住 contracts v0.17.0 AD-5 的三态：

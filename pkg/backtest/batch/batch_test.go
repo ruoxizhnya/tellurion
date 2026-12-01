@@ -11,6 +11,8 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/ruoxizhnya/tellurion-contracts/domain"
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDefaultBatchConfig(t *testing.T) {
@@ -21,15 +23,52 @@ func TestDefaultBatchConfig(t *testing.T) {
 	if cfg.RunWF {
 		t.Error("expected RunWF false by default")
 	}
-	if cfg.WFTrainDays != 252 {
-		t.Errorf("expected WFTrainDays 252, got %d", cfg.WFTrainDays)
+	if cfg.WFTrainDays == nil || *cfg.WFTrainDays != 252 {
+		t.Errorf("expected WFTrainDays 252, got %v", cfg.WFTrainDays)
 	}
-	if cfg.WFTestDays != 63 {
-		t.Errorf("expected WFTestDays 63, got %d", cfg.WFTestDays)
+	if cfg.WFTestDays == nil || *cfg.WFTestDays != 63 {
+		t.Errorf("expected WFTestDays 63, got %v", cfg.WFTestDays)
 	}
-	if cfg.WFStepDays != 63 {
-		t.Errorf("expected WFStepDays 63, got %d", cfg.WFStepDays)
+	if cfg.WFStepDays == nil || *cfg.WFStepDays != 63 {
+		t.Errorf("expected WFStepDays 63, got %v", cfg.WFStepDays)
 	}
+}
+
+// TestResolveWindowParams_TriState 钉住批量这条切窗入口的 AD-5 口径：
+// nil（未提供）⇒ 批量默认 252/63/63；显式 0 ⇒ 原样保留、由 Validate 点名拒绝。
+//
+// 此前这里是 `intPtr(cfg.WFTrainDays)`：零值 BatchConfig 会送 ptr(0) 进
+// Validate（400），而 HTTP 层又把它吞成默认 —— 同一配置两种答案。
+func TestResolveWindowParams_TriState(t *testing.T) {
+	t.Run("省略 ⇒ 批量默认", func(t *testing.T) {
+		got := resolveWindowParams(BatchConfig{})
+		require.NoError(t, got.Validate())
+		require.NotNil(t, got.TrainDays)
+		require.NotNil(t, got.TestDays)
+		require.NotNil(t, got.StepDays)
+		assert.Equal(t, 252, *got.TrainDays)
+		assert.Equal(t, 63, *got.TestDays)
+		assert.Equal(t, 63, *got.StepDays)
+	})
+
+	t.Run("显式 0 ⇒ 不被吞成默认，Validate 点名", func(t *testing.T) {
+		got := resolveWindowParams(BatchConfig{WFTrainDays: ptrInt(0)})
+		require.NotNil(t, got.TrainDays)
+		assert.Equal(t, 0, *got.TrainDays, "显式 0 必须原样保留，不能变成 252")
+		err := got.Validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "train_days")
+	})
+
+	t.Run("正常值 ⇒ 逐字段保留", func(t *testing.T) {
+		got := resolveWindowParams(BatchConfig{
+			WFTrainDays: ptrInt(120), WFTestDays: ptrInt(30), WFStepDays: ptrInt(10),
+		})
+		require.NoError(t, got.Validate())
+		assert.Equal(t, 120, *got.TrainDays)
+		assert.Equal(t, 30, *got.TestDays)
+		assert.Equal(t, 10, *got.StepDays)
+	})
 }
 
 func TestNewBatchEngine(t *testing.T) {
@@ -63,8 +102,8 @@ func TestBatchEngineNormalizeConfig(t *testing.T) {
 		t.Errorf("expected fallback concurrency 8, got %d", got.Concurrency)
 	}
 
-	got = be.normalizeConfig(BatchConfig{Concurrency: 2, RunWF: true, WFTrainDays: 100})
-	if got.Concurrency != 2 || !got.RunWF || got.WFTrainDays != 100 {
+	got = be.normalizeConfig(BatchConfig{Concurrency: 2, RunWF: true, WFTrainDays: ptrInt(100)})
+	if got.Concurrency != 2 || !got.RunWF || got.WFTrainDays == nil || *got.WFTrainDays != 100 {
 		t.Errorf("explicit per-request config must pass through unchanged, got %+v", got)
 	}
 
@@ -361,7 +400,10 @@ func TestToBacktestResult(t *testing.T) {
 		StartedAt:       time.Now().Format(time.RFC3339),
 		CompletedAt:     time.Now().Format(time.RFC3339),
 	}
-	br := toBacktestResult(resp)
+	br, err := toBacktestResult(resp)
+	if err != nil {
+		t.Fatalf("toBacktestResult: %v", err)
+	}
 	if br == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -371,12 +413,16 @@ func TestToBacktestResult(t *testing.T) {
 	if br.SharpeRatio != 1.2 {
 		t.Errorf("expected sharpe 1.2, got %f", br.SharpeRatio)
 	}
-	if br.MaxDrawdownDate.IsZero() {
+	if br.MaxDrawdownDate == nil || br.MaxDrawdownDate.IsZero() {
 		t.Error("expected max drawdown date parsed")
 	}
 
 	// nil input
-	if toBacktestResult(nil) != nil {
+	br, err = toBacktestResult(nil)
+	if err != nil {
+		t.Fatalf("toBacktestResult(nil): %v", err)
+	}
+	if br != nil {
 		t.Error("expected nil for nil input")
 	}
 }
@@ -587,3 +633,5 @@ func TestBatchEngineStoresReport(t *testing.T) {
 
 // contracts v0.17.0 tri-state helpers (test-only).
 func ptrF64(v float64) *float64 { return &v }
+
+func ptrInt(v int) *int { return &v }

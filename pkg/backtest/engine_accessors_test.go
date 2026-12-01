@@ -533,7 +533,46 @@ func TestDateRangeBounds(t *testing.T) {
 	})
 }
 
-// TestRunBacktest_RiskFreeRateTriState 钉住 contracts v0.17.0 AD-4 的三态：
+// riskFreeProbeEngine 按给定的**配置层** risk_free_rate 建一台引擎
+// （nil = 配置里不写这个键）。
+func riskFreeProbeEngine(t *testing.T, cfgRate *float64) *Engine {
+	t.Helper()
+	registerQT20Probe(t)
+	v := viper.New()
+	v.Set("backtest.initial_capital", 1_000_000.0)
+	v.Set("backtest.commission_rate", 0.0003)
+	v.Set("backtest.slippage_rate", 0.0001)
+	v.Set("trading.stamp_tax_rate", 0.001)
+	v.Set("trading.min_commission", 5.0)
+	if cfgRate != nil {
+		// 显式写进配置：这条用例要区分「没配」与「配了 0」。
+		v.Set("backtest.risk_free_rate", *cfgRate)
+	}
+	eng, err := NewEngine(v, provenanceProvider(t, []string{"600000.SH"}, 260), zerolog.Nop())
+	require.NoError(t, err)
+	applyOptions(eng, provenanceBaseOptions(t))
+	return eng
+}
+
+// runRiskFreeProbe 跑一笔确定成交的探针，返回这次 run 的 Sharpe。
+func runRiskFreeProbe(t *testing.T, eng *Engine, reqRate *float64) float64 {
+	t.Helper()
+	const days = 260
+	resp, err := eng.RunBacktest(context.Background(), BacktestRequest{
+		Strategy:       qt20ProbeName,
+		StockPool:      []string{"600000.SH"},
+		StartDate:      provenanceTestStart.Format("2006-01-02"),
+		EndDate:        provenanceTestStart.AddDate(0, 0, days-1).Format("2006-01-02"),
+		InitialCapital: 1_000_000,
+		RiskFreeRate:   reqRate,
+		FillTiming:     FillTimingSameClose.String(),
+		StrategyParams: map[string]any{"fire_idx": float64(5), "weight": 0.1},
+	})
+	require.NoError(t, err)
+	return resp.SharpeRatio
+}
+
+// TestRunBacktest_RiskFreeRateTriState 钉住 contracts v0.17.0 AD-4 的请求层三态：
 //
 //   - 省略（nil）⇒ 进程配置的默认口径（0.03，NewEngine 填的 DefaultRiskFreeRate）；
 //   - 显式 0 ⇒ 就是 0%，不得被 `> 0` / `== 0` 兜底成 3%；
@@ -542,37 +581,36 @@ func TestDateRangeBounds(t *testing.T) {
 // 观测点是 Sharpe：它在引擎里按 (mean - risk_free) 计算，rf 被吞成默认值时
 // 「显式 0」与「省略」的结果会一模一样 —— 那正是这条用例要抓的退化。
 func TestRunBacktest_RiskFreeRateTriState(t *testing.T) {
-	const days = 260
-	pool := []string{"600000.SH"}
+	def := runRiskFreeProbe(t, riskFreeProbeEngine(t, nil), nil)
+	explicitDefault := runRiskFreeProbe(t, riskFreeProbeEngine(t, nil), ptrF64(DefaultRiskFreeRate))
+	zero := runRiskFreeProbe(t, riskFreeProbeEngine(t, nil), ptrF64(0))
 
-	run := func(rf *float64) *BacktestResponse {
-		t.Helper()
-		registerQT20Probe(t)
-		eng := newTestEngineWithProvider(t, provenanceProvider(t, pool, days))
-		applyOptions(eng, provenanceBaseOptions(t))
-		resp, err := eng.RunBacktest(context.Background(), BacktestRequest{
-			Strategy:       qt20ProbeName,
-			StockPool:      pool,
-			StartDate:      provenanceTestStart.Format("2006-01-02"),
-			EndDate:        provenanceTestStart.AddDate(0, 0, days-1).Format("2006-01-02"),
-			InitialCapital: 1_000_000,
-			RiskFreeRate:   rf,
-			FillTiming:     FillTimingSameClose.String(),
-			StrategyParams: map[string]any{"fire_idx": float64(5), "weight": 0.1},
-		})
-		require.NoError(t, err)
-		return resp
-	}
-
-	def := run(nil)
-	explicitDefault := run(ptrF64(DefaultRiskFreeRate))
-	zero := run(ptrF64(0))
-
-	require.NotZero(t, def.SharpeRatio, "夹具自检：探针必须成交，否则 rf 差异不可观测")
-	assert.InDelta(t, def.SharpeRatio, explicitDefault.SharpeRatio, 1e-9,
+	require.NotZero(t, def, "夹具自检：探针必须成交，否则 rf 差异不可观测")
+	assert.InDelta(t, def, explicitDefault, 1e-9,
 		"省略与显式 0.03 必须同结果（省略走的就是这个默认值）")
-	assert.Greater(t, zero.SharpeRatio, def.SharpeRatio,
+	assert.Greater(t, zero, def,
 		"显式 0%% 必须真的按 0%% 计算，不能与省略（0.03）同值")
+}
+
+// TestRunBacktest_ConfigRiskFreeRateZeroIsZero 钉住 AD-4 的**配置层**：
+// 配置文件里写 `risk_free_rate: 0` 必须表达 0%，而请求省略时生效值就是它。
+//
+// 此前 `config.RiskFreeRate == 0 ⇒ 0.03` 在活路径上，配置只能表达「不写」，
+// 写 0 等于写 3% —— 这一层三态没落地的缺口由这条用例封住。
+func TestRunBacktest_ConfigRiskFreeRateZeroIsZero(t *testing.T) {
+	baseline := runRiskFreeProbe(t, riskFreeProbeEngine(t, nil), nil)
+	cfgZero := runRiskFreeProbe(t, riskFreeProbeEngine(t, ptrF64(0)), nil)
+	cfgZeroWithRequestZero := runRiskFreeProbe(t, riskFreeProbeEngine(t, ptrF64(0)), ptrF64(0))
+
+	require.NotZero(t, baseline, "夹具自检：探针必须成交")
+	assert.Greater(t, cfgZero, baseline,
+		"配置 risk_free_rate: 0 必须生效为 0%%（高于默认 3%%），不能被 `== 0` 兜成 3%%")
+	assert.InDelta(t, cfgZero, cfgZeroWithRequestZero, 1e-12,
+		"请求省略时用配置的 0%%；请求再写一次 0%% 结果必须相同")
+
+	// 配置给非零值时仍然是「配置值参与计算」，而不是恒等于默认值。
+	assert.Less(t, runRiskFreeProbe(t, riskFreeProbeEngine(t, ptrF64(0.5)), nil), baseline,
+		"配置 50%% 必须让 Sharpe 低于默认 3%%，证明配置值真的进了公式")
 }
 
 // TestRunBacktest_InitialCapitalIsRequired 钉住 AD-3：未填（0）与显式 0 都拒，

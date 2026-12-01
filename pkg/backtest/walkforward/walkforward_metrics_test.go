@@ -225,7 +225,8 @@ func TestWalkForwardToBacktestResult(t *testing.T) {
 		AnnualReturn: 0.08,
 	}
 
-	result := wf.toBacktestResult(resp)
+	result, err := wf.toBacktestResult(resp)
+	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.InDelta(t, 0.15, result.TotalReturn, 0.001)
 	assert.InDelta(t, 1.2, result.SharpeRatio, 0.001)
@@ -233,6 +234,7 @@ func TestWalkForwardToBacktestResult(t *testing.T) {
 
 func TestWalkForwardToBacktestResult_Nil(t *testing.T) {
 	wf := &WalkForwardEngine{}
-	result := wf.toBacktestResult(nil)
+	result, err := wf.toBacktestResult(nil)
+	require.NoError(t, err)
 	assert.Nil(t, result)
 }

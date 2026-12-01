@@ -60,9 +60,9 @@ func batchWFConfig() BatchConfig {
 	return BatchConfig{
 		Concurrency:   1,
 		RunWF:         true,
-		WFTrainDays:   60,
-		WFTestDays:    20,
-		WFStepDays:    20,
+		WFTrainDays:   ptrInt(60),
+		WFTestDays:    ptrInt(20),
+		WFStepDays:    ptrInt(20),
 		WFPurgeDays:   5,
 		WFEmbargoDays: 3,
 	}

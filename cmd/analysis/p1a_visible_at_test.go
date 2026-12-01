@@ -277,7 +277,7 @@ func runPITBacktest(t *testing.T, stub *pitDataStub) pitRun {
 		InitialCapital: 1_000_000,
 		CommissionRate: 0.0003,
 		SlippageRate:   0.0001,
-		RiskFreeRate:   0.03,
+		RiskFreeRate:   ptrF64(0.03),
 		Seed:           42,
 	}
 

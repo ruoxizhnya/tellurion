@@ -198,7 +198,7 @@ func (b *Builder) BuildPortfolio(ctx context.Context, in Input) (*PortfolioSnaps
 		})
 	}
 
-	sectorCaps, sectorReturns, totalCap, benchmarkReturn := benchmarkSectors(constituents, in.Stocks, bars, in.StartDate, in.EndDate)
+	sectorCaps, sectorReturns, totalCap, benchmarkReturn, capExclusions := benchmarkSectors(constituents, in.Stocks, bars, in.StartDate, in.EndDate)
 	if len(sectorCaps) == 0 || totalCap <= 0 {
 		return nil, missing("benchmark_sector_weights")
 	}
@@ -217,6 +217,7 @@ func (b *Builder) BuildPortfolio(ctx context.Context, in Input) (*PortfolioSnaps
 		BenchmarkSectorReturns: sectorReturns,
 		BenchmarkReturn:        benchmarkReturn,
 		DatasetHash:            in.DatasetHash,
+		CapExclusions:          capExclusions,
 	}, nil
 }
 
@@ -342,7 +343,11 @@ func positionWeights(positions []domain.Position) (map[string]float64, error) {
 }
 
 // benchmarkSectors 汇总基准的行业市值、行业收益与总市值。
-func benchmarkSectors(constituents []string, stocks map[string]domain.Stock, bars map[string][]domain.OHLCV, start, end time.Time) (sectorCaps, sectorReturns map[string]float64, totalCap, benchmarkReturn float64) {
+//
+// 返回的 exclusions 把「拿不到市值（nil）」与「显式为 0」分开点名：两者都不
+// 参与加权，但成因不同 —— 合并成一条「跳过」会让「数据没采到」与「采到了但
+// 不可用」在报告里同形。
+func benchmarkSectors(constituents []string, stocks map[string]domain.Stock, bars map[string][]domain.OHLCV, start, end time.Time) (sectorCaps, sectorReturns map[string]float64, totalCap, benchmarkReturn float64, exclusions CapExclusions) {
 	sectorCaps = make(map[string]float64)
 	sectorReturns = make(map[string]float64)
 	sectorReturnCaps := make(map[string]float64)
@@ -355,9 +360,18 @@ func benchmarkSectors(constituents []string, stocks map[string]domain.Stock, bar
 		seen[code] = true
 
 		stock, ok := stocks[code]
-		// AD-7：MarketCap 是 `*float64`（nil = 拿不到市值）。缺市值就不参与市值
-		// 加权 —— 不能把它当 0，否则「未采集」会被算成一个真实权重。
-		if !ok || stock.Industry == "" || stock.MarketCap == nil || *stock.MarketCap <= 0 {
+		if !ok || stock.Industry == "" {
+			continue
+		}
+		// AD-7：MarketCap 是 `*float64`（nil = 拿不到市值）。缺市值与显式 0
+		// 都不参与市值加权 —— 不能把它当 0，否则「未采集」会被算成一个真实权重；
+		// 但两者要分开点名（见 CapExclusions）。
+		if stock.MarketCap == nil {
+			exclusions.Missing = append(exclusions.Missing, code)
+			continue
+		}
+		if *stock.MarketCap <= 0 {
+			exclusions.Zero = append(exclusions.Zero, code)
 			continue
 		}
 		marketCap := *stock.MarketCap
@@ -396,7 +410,7 @@ func benchmarkSectors(constituents []string, stocks map[string]domain.Stock, bar
 	if retCap > 0 {
 		benchmarkReturn /= retCap
 	}
-	return sectorCaps, sectorReturns, totalCap, benchmarkReturn
+	return sectorCaps, sectorReturns, totalCap, benchmarkReturn, exclusions
 }
 
 // windowReturn 返回 [start, end] 内首末收盘的区间收益。

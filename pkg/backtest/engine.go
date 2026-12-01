@@ -33,11 +33,11 @@ import "tellurion/pkg/domain"
 
 // Config holds backtest engine configuration.
 type Config struct {
-	InitialCapital float64 `mapstructure:"initial_capital"`
-	CommissionRate float64 `mapstructure:"commission_rate"`
-	SlippageRate   float64 `mapstructure:"slippage_rate"`
-	RiskFreeRate   float64 `mapstructure:"risk_free_rate"`
-	Seed           int64   `mapstructure:"seed"` // 显式随机种子；缺省 0 = 固定确定性流（不得回退到墙钟）
+	InitialCapital float64  `mapstructure:"initial_capital"`
+	CommissionRate float64  `mapstructure:"commission_rate"`
+	SlippageRate   float64  `mapstructure:"slippage_rate"`
+	RiskFreeRate   *float64 `mapstructure:"risk_free_rate"` // 三态：nil = 未配置（取 DefaultRiskFreeRate），显式 0 = 0%
+	Seed           int64    `mapstructure:"seed"`           // 显式随机种子；缺省 0 = 固定确定性流（不得回退到墙钟）
 
 	// LiquidityFactor（REV-09）：单笔委托量上限 = 当日成交量 × 本系数。
 	// 零值回落 0.1（与 tracker 的默认一致，保持既有默认行为不变）；
@@ -352,17 +352,21 @@ func NewEngine(v *viper.Viper, provider marketdata.Provider, logger zerolog.Logg
 	// 跟随，tracker 那条仍是 0.01% 纯属巧合）。
 
 	// Set defaults
-	if config.InitialCapital == 0 {
-		config.InitialCapital = DefaultInitialCapital
-	}
+	//
+	// AD-3：initial_capital 必填在请求层，配置层的「0 ⇒ 1e6」兜底已删 —— 它只会
+	// 让一个没写本金的部署看起来跑得通，而实际用的是调用方没指定的数值。
 	if config.CommissionRate == 0 {
 		config.CommissionRate = DefaultCommissionRate
 	}
 	if config.SlippageRate == 0 {
 		config.SlippageRate = DefaultSlippageRate
 	}
-	if config.RiskFreeRate == 0 {
-		config.RiskFreeRate = DefaultRiskFreeRate
+	// AD-4：risk_free_rate 在配置层也是三态 —— nil（未配置）才取默认，
+	// 显式 `risk_free_rate: 0` 就是 0%。此前 `== 0 ⇒ 0.03` 让「无风险利率为 0」
+	// 这个合法配置在配置文件里根本无法表达。
+	if config.RiskFreeRate == nil {
+		defaultRate := DefaultRiskFreeRate
+		config.RiskFreeRate = &defaultRate
 	}
 
 	// AUD-37: fill each unset trading rule from its default — field by
@@ -451,17 +455,16 @@ func NewEngineWithOptions(cfg Config, provider marketdata.Provider, opts ...Engi
 
 	// Apply defaults identical to NewEngine so callers passing a partial
 	// Config get the same behavior.
-	if cfg.InitialCapital == 0 {
-		cfg.InitialCapital = DefaultInitialCapital
-	}
 	if cfg.CommissionRate == 0 {
 		cfg.CommissionRate = DefaultCommissionRate
 	}
 	if cfg.SlippageRate == 0 {
 		cfg.SlippageRate = DefaultSlippageRate
 	}
-	if cfg.RiskFreeRate == 0 {
-		cfg.RiskFreeRate = DefaultRiskFreeRate
+	// AD-4：配置层三态，nil 才取默认；显式 0 保持 0%。
+	if cfg.RiskFreeRate == nil {
+		defaultRate := DefaultRiskFreeRate
+		cfg.RiskFreeRate = &defaultRate
 	}
 	// AUD-37: field-by-field defaults, mirroring NewEngine.
 	cfg.Trading = cfg.Trading.WithDefaults()
@@ -674,10 +677,14 @@ func (e *Engine) RunBacktest(ctx context.Context, req BacktestRequest) (*Backtes
 			fmt.Sprintf("initial_capital 必填且必须为正有限值（未填与 0 都拒，不再默认 1e6），得到 %v", initialCapital)).
 			WithOperation("RunBacktest")
 	}
-	// AD-4：risk_free_rate 是三态。nil ⇒ 进程配置（未配置时 NewEngine 已填
-	// DefaultRiskFreeRate）；非 nil ⇒ 原样采用，显式 0 就是 0%（0% 是合法配置，
-	// 不能被 `> 0` 或 `== 0` 吞掉）。
-	riskFreeRate := e.config.RiskFreeRate
+	// AD-4：risk_free_rate 是三态，两侧都按 nil 判。
+	//	请求非 nil ⇒ 用请求值（显式 0 就是 0%）；
+	//	请求 nil  ⇒ 用配置值（配置层同样三态，显式 0 就是 0%）；
+	//	配置 nil  ⇒ 只有「两层都没给」才落到 DefaultRiskFreeRate。
+	riskFreeRate := DefaultRiskFreeRate
+	if e.config.RiskFreeRate != nil {
+		riskFreeRate = *e.config.RiskFreeRate
+	}
 	if req.RiskFreeRate != nil {
 		riskFreeRate = *req.RiskFreeRate
 	}

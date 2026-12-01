@@ -155,7 +155,8 @@ func TestBuildSummary_NoScores(t *testing.T) {
 }
 
 func TestToBacktestResult_Nil(t *testing.T) {
-	result := toBacktestResult(nil)
+	result, err := toBacktestResult(nil)
+	require.NoError(t, err)
 	assert.Nil(t, result)
 }
 
@@ -177,7 +178,8 @@ func TestToBacktestResult_Basic(t *testing.T) {
 		CompletedAt:     time.Date(2023, 12, 31, 0, 0, 0, 0, time.UTC).Format(time.RFC3339),
 	}
 
-	result := toBacktestResult(resp)
+	result, err := toBacktestResult(resp)
+	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.InDelta(t, 0.15, result.TotalReturn, 0.001)
 	assert.InDelta(t, 0.08, result.AnnualReturn, 0.001)
@@ -192,12 +194,23 @@ func TestToBacktestResult_EmptyDates(t *testing.T) {
 		TotalReturn: 0.1,
 	}
 
-	result := toBacktestResult(resp)
+	result, err := toBacktestResult(resp)
+	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.True(t, result.StartDate.IsZero())
 	assert.True(t, result.EndDate.IsZero())
 	// AD-8：无回撤 ⇔ nil（不是零时刻 —— 那会被读成 0001 年回撤过）。
 	assert.Nil(t, result.MaxDrawdownDate)
+}
+
+// TestToBacktestResult_RejectsMalformedDrawdownDate 是 F5 的批量腿判据：
+// 批量不得自己再写一份「解析失败吞成 nil」的副本 —— 那会让坏回执与
+// 「全期无回撤」同形。共用 walkforward.ParseDrawdownDate，坏日期必须上抛。
+func TestToBacktestResult_RejectsMalformedDrawdownDate(t *testing.T) {
+	result, err := toBacktestResult(&contracts.BacktestResponse{MaxDrawdownDate: "2024/05/06"})
+	require.Error(t, err, "坏日期不能被吞成 nil（那与「无回撤」同形）")
+	assert.Nil(t, result)
+	assert.Contains(t, err.Error(), "max_drawdown_date", "错误必须点名被拒的字段")
 }
 
 func TestExportBatchReportCSV(t *testing.T) {

@@ -4,6 +4,7 @@ package analysisartifact
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -104,6 +105,39 @@ func TestBuildPortfolio_Shape(t *testing.T) {
 	assert.InDelta(t, -0.05, snap.BenchmarkSectorReturns["fin"], 1e-9)
 	assert.InDelta(t, 0.07, snap.BenchmarkReturn, 1e-9)
 	assert.Equal(t, "ds-1", snap.DatasetHash)
+}
+
+// TestBuildPortfolio_CapExclusionsDistinguishNilFromZero 钉住 AD-7 的两种「不可用」：
+// nil（没采集到市值）与显式 0（采到了但没有经济意义）都不参与加权，但必须在
+// 报告里分开点名 —— 合并成一条「跳过」会让数据缺口看起来像数据完整。
+//
+// 同时钉住线形状不变：CapExclusions 是 `json:"-"`，不会出现在产物 JSON 里。
+func TestBuildPortfolio_CapExclusionsDistinguishNilFromZero(t *testing.T) {
+	t.Parallel()
+
+	in, market := portfolioFixture()
+	// B 的市值显式为 0，C 的市值缺失（nil）；只剩 A 可用。
+	zeroCap := 0.0
+	in.Stocks["B"] = domain.Stock{Symbol: "B", Industry: "fin", MarketCap: &zeroCap}
+	in.Stocks["C"] = domain.Stock{Symbol: "C", Industry: "tech"}
+
+	snap, err := (&Builder{Market: market}).BuildPortfolio(context.Background(), in)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"C"}, snap.CapExclusions.Missing, "缺市值的成分必须点名在 Missing")
+	assert.Equal(t, []string{"B"}, snap.CapExclusions.Zero, "显式 0 市值的成分必须点名在 Zero")
+	assert.NotEqual(t, snap.CapExclusions.Missing, snap.CapExclusions.Zero,
+		"nil 与 0 必须是两类，不能合并")
+
+	// 只有 A(tech, 1000) 计入：tech 权重 1.0，fin 整个行业不出现。
+	assert.InDelta(t, 1.0, snap.BenchmarkSectorWeights["tech"], 1e-9)
+	_, hasFin := snap.BenchmarkSectorWeights["fin"]
+	assert.False(t, hasFin, "零/缺失市值的成分不得贡献行业权重")
+
+	raw, err := json.Marshal(snap)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "cap_exclusions", "CapExclusions 不得进入线形状")
+	assert.NotContains(t, string(raw), "missing", "排除点名只走本地可观测面")
 }
 
 func TestBuildPortfolio_FailClosed(t *testing.T) {

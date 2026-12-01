@@ -90,9 +90,12 @@ type BatchSummary struct {
 type BatchConfig struct {
 	Concurrency int  `json:"concurrency"`
 	RunWF       bool `json:"run_walk_forward"`
-	WFTrainDays int  `json:"wf_train_days"`
-	WFTestDays  int  `json:"wf_test_days"`
-	WFStepDays  int  `json:"wf_step_days"`
+	// 窗口参数三态（contracts v0.17.0 AD-5）：nil = 未提供 ⇒ 取 batch 的默认
+	// 口径（252/63/63）；显式 0/负数由合约的 Validate 点名拒绝，不再在这里
+	// 被 `intPtr` 变成「ptr(0) 送进 Validate」，也不在 HTTP 层被吞成默认。
+	WFTrainDays *int `json:"wf_train_days"`
+	WFTestDays  *int `json:"wf_test_days"`
+	WFStepDays  *int `json:"wf_step_days"`
 
 	// WFPurgeDays / WFEmbargoDays 是 walk-forward 的训练/测试隔离带（V-27.P2）。
 	// RunWF=true 时二者合计必须 ≥1：gap=0 的分段回测不能作为样本外证据，
@@ -101,13 +104,16 @@ type BatchConfig struct {
 	WFEmbargoDays int `json:"wf_embargo_days"`
 }
 
+// DefaultBatchConfig 是**批量**的默认窗口口径：252/63/63（1 年训练 / 1 季验证）。
+// 与 walk-forward 自身的默认（250/60/60）可以不同 —— 关键是两条入口对
+// 「nil ⇒ 该入口的默认」「显式 0 ⇒ 400」的规则完全一致。
 func DefaultBatchConfig() BatchConfig {
 	return BatchConfig{
 		Concurrency: 4,
 		RunWF:       false,
-		WFTrainDays: 252,
-		WFTestDays:  63,
-		WFStepDays:  63,
+		WFTrainDays: intPtr(252),
+		WFTestDays:  intPtr(63),
+		WFStepDays:  intPtr(63),
 	}
 }
 
@@ -267,7 +273,15 @@ func (b *BatchEngine) runSingleTask(ctx context.Context, task BatchTask, cfg Bat
 		return result
 	}
 
-	br := toBacktestResult(resp)
+	br, err := toBacktestResult(resp)
+	if err != nil {
+		// 回执格式非法 ≠ 无回撤：任务判 failed 并带上原因，不留一份「看起来
+		// 正常、但回撤日被吞掉」的结果。
+		result.Status = "failed"
+		result.Error = err.Error()
+		result.DurationMs = time.Since(taskStart).Milliseconds()
+		return result
+	}
 	result.Result = br
 
 	if cfg.RunWF {
@@ -287,6 +301,33 @@ func (b *BatchEngine) runSingleTask(ctx context.Context, task BatchTask, cfg Bat
 	result.Status = "completed"
 	result.DurationMs = time.Since(taskStart).Milliseconds()
 	return result
+}
+
+// resolveWindowParams 把 BatchConfig 的三态窗口参数折成线上形状：
+// nil（未提供）⇒ 批量默认 252/63/63；显式 0/负数原样保留，交给合约的
+// Validate 点名拒绝。
+//
+// 抽成函数是因为这是「批量」这条切窗入口的口径本体：HTTP 与直调必须给出
+// 同一答案，判据也直接钉它。此前这里用 `intPtr(cfg.WFTrainDays)`，零值
+// BatchConfig 会送 ptr(0) 进 Validate（400），而 HTTP 层又把它吞成默认 ——
+// 同一个配置两种结果。
+func resolveWindowParams(cfg BatchConfig) domain.WalkForwardParams {
+	defaults := DefaultBatchConfig()
+	params := domain.WalkForwardParams{
+		TrainDays: cfg.WFTrainDays,
+		TestDays:  cfg.WFTestDays,
+		StepDays:  cfg.WFStepDays,
+	}
+	if params.TrainDays == nil {
+		params.TrainDays = defaults.WFTrainDays
+	}
+	if params.TestDays == nil {
+		params.TestDays = defaults.WFTestDays
+	}
+	if params.StepDays == nil {
+		params.StepDays = defaults.WFStepDays
+	}
+	return params
 }
 
 // runWalkForwardForTask 执行单任务的 walk-forward，并把隔离带带进请求。
@@ -312,21 +353,21 @@ func (b *BatchEngine) runWalkForwardForTask(
 	if err := gap.Validate(); err != nil {
 		return nil, fmt.Errorf("隔离带配置非法：%w", err)
 	}
+	// AD-5：窗口参数三态由 resolveWindowParams 统一折（nil ⇒ 批量默认），
+	// 显式 0/负数在这里由合约 Validate 点名拒绝，不再被任何一层吞成默认值。
+	winParams := resolveWindowParams(cfg)
+	if err := winParams.Validate(); err != nil {
+		return nil, fmt.Errorf("walk-forward 窗口参数非法：%w", err)
+	}
 	return b.wfEng.RunWalkForward(ctx, walkforward.WalkForwardRequest{
-		Strategy:       task.Strategy,
-		StockPool:      task.StockPool,
-		StartDate:      task.StartDate,
-		EndDate:        task.EndDate,
-		InitialCapital: task.Capital,
-		RiskFreeRate:   task.RiskFreeRate,
-		// AD-5：窗口参数改成三态指针 —— nil = 未提供（回到 250/60/60 默认口径），
-		// 显式 0 会被合约的 Validate 拒绝。这里不替调用方补默认值。
-		WalkForwardParams: domain.WalkForwardParams{
-			TrainDays: intPtr(cfg.WFTrainDays),
-			TestDays:  intPtr(cfg.WFTestDays),
-			StepDays:  intPtr(cfg.WFStepDays),
-		},
-		PurgeEmbargo: &gap,
+		Strategy:          task.Strategy,
+		StockPool:         task.StockPool,
+		StartDate:         task.StartDate,
+		EndDate:           task.EndDate,
+		InitialCapital:    task.Capital,
+		RiskFreeRate:      task.RiskFreeRate,
+		WalkForwardParams: winParams,
+		PurgeEmbargo:      &gap,
 	})
 }
 
@@ -465,17 +506,16 @@ func gradeFromScore(score float64) string {
 	}
 }
 
-func toBacktestResult(r *contracts.BacktestResponse) *domain.BacktestResult {
+// toBacktestResult 把回执折成结果。max_drawdown_date 的解析与 walk-forward
+// 共用 walkforward.ParseDrawdownDate：空串 = 全期无回撤（nil），格式非法
+// 则返回 error —— 「没回撤」与「回执坏了」不能同形。
+func toBacktestResult(r *contracts.BacktestResponse) (*domain.BacktestResult, error) {
 	if r == nil {
-		return nil
+		return nil, nil
 	}
-	// AD-8：MaxDrawdownDate 是 `*time.Time`；空串 / 解析失败都保持 nil（无回撤），
-	// 不用零时刻冒充日期。
-	var maxDDDate *time.Time
-	if r.MaxDrawdownDate != "" {
-		if parsed, parseErr := time.Parse("2006-01-02", r.MaxDrawdownDate); parseErr == nil {
-			maxDDDate = &parsed
-		}
+	maxDDDate, err := walkforward.ParseDrawdownDate(r.MaxDrawdownDate)
+	if err != nil {
+		return nil, fmt.Errorf("batch: %w", err)
 	}
 	var completedAt time.Time
 	if r.CompletedAt != "" {
@@ -502,7 +542,7 @@ func toBacktestResult(r *contracts.BacktestResponse) *domain.BacktestResult {
 		CalmarRatio:     r.CalmarRatio,
 		PortfolioValues: r.PortfolioValues,
 		Trades:          r.Trades,
-	}
+	}, nil
 }
 
 func ParseBatchCSV(path string) ([]BatchTask, error) {

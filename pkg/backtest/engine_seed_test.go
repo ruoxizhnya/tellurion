@@ -104,7 +104,7 @@ func TestEngineWithOptions_DefaultSeedIsDeterministic(t *testing.T) {
 			InitialCapital: 1000000.0,
 			CommissionRate: DefaultCommissionRate,
 			SlippageRate:   DefaultSlippageRate,
-			RiskFreeRate:   DefaultRiskFreeRate,
+			RiskFreeRate:   ptrF64(DefaultRiskFreeRate),
 		}, marketdata.NewInMemoryProvider(), WithLogger(zerolog.Nop()))
 		require.NoError(t, err, "构造引擎失败")
 		return eng

@@ -356,8 +356,20 @@ func (wf *WalkForwardEngine) runSingleWindow(
 		return nil
 	}
 
-	trainBR := wf.toBacktestResult(trainResp)
-	testBR := wf.toBacktestResult(testResp)
+	trainBR, err := wf.toBacktestResult(trainResp)
+	if err != nil {
+		// 回执格式非法（例如 max_drawdown_date 不是日期）不是「无回撤」：
+		// 明确报错并丢掉这一折，不让坏回执伪装成合法结果。
+		wf.logger.Error().Err(err).Int("window", windowIdx+1).
+			Msg("Malformed train backtest response — dropping window")
+		return nil
+	}
+	testBR, err := wf.toBacktestResult(testResp)
+	if err != nil {
+		wf.logger.Error().Err(err).Int("window", windowIdx+1).
+			Msg("Malformed test backtest response — dropping window")
+		return nil
+	}
 
 	trainSharpe := trainBR.SharpeRatio
 	testSharpe := testBR.SharpeRatio
@@ -607,18 +619,37 @@ func (wf *WalkForwardEngine) buildWindowsWithGap(
 	return windows, nil
 }
 
-// toBacktestResult converts a BacktestResponse to a BacktestResult.
-func (wf *WalkForwardEngine) toBacktestResult(r *contracts.BacktestResponse) *domain.BacktestResult {
-	if r == nil {
-		return nil
+// ParseDrawdownDate 解析回执里的最深回撤日（`YYYY-MM-DD`）。
+//
+//	""   ⇒ (nil, nil)：全期无回撤（AD-8 的 nil 语义）
+//	合法 ⇒ (&t, nil)
+//	其它 ⇒ (nil, error)
+//
+// 第三条是重点：解析失败**不能**静默吞成 nil —— 那会让「回执格式坏了」与
+// 「全期没有回撤」在报告里同形，一份格式错误的回执被当成合法结果入账。
+// walk-forward 与批量两条回执解析共用这一份，不各写一遍。
+func ParseDrawdownDate(raw string) (*time.Time, error) {
+	if raw == "" {
+		return nil, nil
 	}
-	// AD-8：MaxDrawdownDate 改成 `*time.Time`（nil = 全期无回撤）。空串与 nil
-	// 同义，解析失败也保持 nil —— 零时刻不是合法交易日，不能当兜底。
-	var maxDDDate *time.Time
-	if r.MaxDrawdownDate != "" {
-		if parsed, parseErr := time.Parse("2006-01-02", r.MaxDrawdownDate); parseErr == nil {
-			maxDDDate = &parsed
-		}
+	parsed, err := time.Parse("2006-01-02", raw)
+	if err != nil {
+		return nil, fmt.Errorf("回执的 max_drawdown_date=%q 不是 YYYY-MM-DD：%w", raw, err)
+	}
+	return &parsed, nil
+}
+
+// toBacktestResult converts a BacktestResponse to a BacktestResult.
+//
+// 返回 error 的唯一入口是 MaxDrawdownDate 格式非法：调用方据此把这一折判为
+// 失败，而不是当成「无回撤」继续算。
+func (wf *WalkForwardEngine) toBacktestResult(r *contracts.BacktestResponse) (*domain.BacktestResult, error) {
+	if r == nil {
+		return nil, nil
+	}
+	maxDDDate, err := ParseDrawdownDate(r.MaxDrawdownDate)
+	if err != nil {
+		return nil, fmt.Errorf("walk-forward: %w", err)
 	}
 	var completedAt time.Time
 	if r.CompletedAt != "" {
@@ -646,7 +677,7 @@ func (wf *WalkForwardEngine) toBacktestResult(r *contracts.BacktestResponse) *do
 		CalmarRatio:     r.CalmarRatio,
 		PortfolioValues: r.PortfolioValues,
 		Trades:          r.Trades,
-	}
+	}, nil
 }
 
 // stdDev was migrated to statistics.SampleStdDev in ODR-013 P1-21.

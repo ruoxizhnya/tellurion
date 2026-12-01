@@ -31,7 +31,23 @@ type PortfolioSnapshot struct {
 	BenchmarkSectorReturns map[string]float64 `json:"benchmark_sector_returns"`
 	BenchmarkReturn        float64            `json:"benchmark_return"`
 	DatasetHash            string             `json:"dataset_hash"`
+
+	// CapExclusions 是市值不可用成分的点名（AD-7）。`json:"-"`：线形状不变，
+	// 只供日志/排障区分「没采集到市值」与「采集到的就是 0」——两者都不参与
+	// 加权，但成因不同，合并会让人误以为数据完整。
+	CapExclusions CapExclusions `json:"-"`
 }
+
+// CapExclusions 分开记「缺失」与「显式为 0」两类被排除的基准成分。
+type CapExclusions struct {
+	// Missing 是没有市值（nil）的成分：数据没采到。
+	Missing []string `json:"missing"`
+	// Zero 是显式给了 0（或负数）的成分：数据拿到了，但没有经济意义。
+	Zero []string `json:"zero"`
+}
+
+// Empty 报告两类排除都为空（线形状里不出现任何字段时用）。
+func (c CapExclusions) Empty() bool { return len(c.Missing) == 0 && len(c.Zero) == 0 }
 
 // FactorExposure 是单个因子的组合暴露与区间因子收益。
 type FactorExposure struct {

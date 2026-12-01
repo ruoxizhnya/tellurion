@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/rs/zerolog"
 
+	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 	"github.com/ruoxizhnya/tellurion-kit/httpserver"
 	"tellurion/pkg/backtest"
 )
@@ -68,19 +69,31 @@ func runBatchHandler(batchEngine *backtest.BatchEngine, logger zerolog.Logger) g
 		if req.Config.RunWF {
 			config.RunWF = req.Config.RunWF
 		}
-		if req.Config.WFTrainDays > 0 {
+		// AD-5：窗口参数三态 —— 显式 0 不再被 `> 0` 吞成默认 252。给了就原样
+		// 下传，下面统一按合约判 400 并点名字段。
+		if req.Config.WFTrainDays != nil {
 			config.WFTrainDays = req.Config.WFTrainDays
 		}
-		if req.Config.WFTestDays > 0 {
+		if req.Config.WFTestDays != nil {
 			config.WFTestDays = req.Config.WFTestDays
 		}
-		if req.Config.WFStepDays > 0 {
+		if req.Config.WFStepDays != nil {
 			config.WFStepDays = req.Config.WFStepDays
 		}
 		// V-27：隔离带原样透传（负数不吞掉，交给下面统一判 400）。
 		config.WFPurgeDays = req.Config.WFPurgeDays
 		config.WFEmbargoDays = req.Config.WFEmbargoDays
 		if config.RunWF {
+			// 窗口参数与隔离带同一个守卫位置：显式 0/负数的 train/test/step 在
+			// 这里就 400 并点名字段，不留给批量引擎在跑的时候 500。
+			if err := (cdom.WalkForwardParams{
+				TrainDays: config.WFTrainDays,
+				TestDays:  config.WFTestDays,
+				StepDays:  config.WFStepDays,
+			}).Validate(); err != nil {
+				httpserver.Fail(c, http.StatusBadRequest, err.Error())
+				return
+			}
 			// 与批量引擎的守卫同口径（引擎侧那条是给直接调用方的）：缺隔离带的
 			// 批量 WFA 在这里就 400，不留一份 gap=0 却被当成样本外的报告。
 			if config.WFPurgeDays < 0 || config.WFEmbargoDays < 0 {
@@ -160,9 +173,11 @@ type batchRunRequest struct {
 type batchConfigRequest struct {
 	Concurrency int  `json:"concurrency"`
 	RunWF       bool `json:"run_walk_forward"`
-	WFTrainDays int  `json:"wf_train_days"`
-	WFTestDays  int  `json:"wf_test_days"`
-	WFStepDays  int  `json:"wf_step_days"`
+	// 窗口参数三态（AD-5）：缺键 = nil ⇒ 走批量默认 252/63/63；
+	// 显式 0 是非法参数（400 并点名字段），不是「没配」。
+	WFTrainDays *int `json:"wf_train_days"`
+	WFTestDays  *int `json:"wf_test_days"`
+	WFStepDays  *int `json:"wf_step_days"`
 	// V-27.P2：walk-forward 的训练/测试隔离带（run_walk_forward=true 时必填，
 	// 合计 ≥1 个交易日）。
 	WFPurgeDays   int `json:"wf_purge_days"`

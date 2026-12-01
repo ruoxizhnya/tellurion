@@ -161,7 +161,11 @@ func TestNewEngine_WithoutABacktestBlockDoesNotPanic(t *testing.T) {
 	require.NotNil(t, eng)
 
 	// 「没崩」和「按默认值启动」是两件事 —— 后者也要钉。
-	assert.Equal(t, DefaultInitialCapital, eng.config.InitialCapital)
+	//
+	// AD-3：initial_capital 必填在请求层，配置层不再兜 1e6。这里必须保持 0：
+	// 若有人把 `== 0 ⇒ DefaultInitialCapital` 加回来，这条就红 —— 否则一个
+	// 没写本金的配置会看起来跑得通，而实际用的是调用方没指定的数值。
+	assert.Equal(t, 0.0, eng.config.InitialCapital, "配置层不得凭空发明本金")
 	assert.Equal(t, DefaultCommissionRate, eng.config.CommissionRate)
 	assert.Equal(t, contracts.DefaultTradingConfig(), eng.config.Trading)
 }

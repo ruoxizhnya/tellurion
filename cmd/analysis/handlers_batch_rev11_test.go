@@ -82,6 +82,51 @@ func rev11Post(r *gin.Engine, body string) *httptest.ResponseRecorder {
 	return w
 }
 
+// TestBatchHandler_WalkForwardWindowParamsTriState 钉住 AD-5 在**批量**这条
+// 切窗入口上的落点：run_walk_forward=true、隔离带齐备时，显式
+// `wf_train_days: 0` 必须 400 并点名字段 —— 不能被 `if > 0` 静默吞成默认 252。
+//
+// 批量是 HTTP 可达的第二条切窗入口，此前它与 walk-forward 端点的口径相反。
+func TestBatchHandler_WalkForwardWindowParamsTriState(t *testing.T) {
+	post := func(t *testing.T, cfgExtra map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		r, _ := rev11Router(t)
+		cfg := map[string]any{
+			"run_walk_forward": true,
+			"wf_purge_days":    5,
+			"wf_embargo_days":  3,
+		}
+		for k, v := range cfgExtra {
+			cfg[k] = v
+		}
+		body, err := json.Marshal(map[string]any{
+			"tasks": []map[string]any{{
+				"id": "t0", "strategy": "momentum",
+				"start_date": "2024-01-02", "end_date": "2024-03-01", "capital": 1e6,
+			}},
+			"config": cfg,
+		})
+		require.NoError(t, err)
+		return rev11Post(r, string(body))
+	}
+
+	for _, tc := range []struct {
+		name  string
+		field string
+		cfg   map[string]any
+	}{
+		{"wf_train_days", "train_days", map[string]any{"wf_train_days": 0}},
+		{"wf_test_days", "test_days", map[string]any{"wf_test_days": 0}},
+		{"wf_step_days", "step_days", map[string]any{"wf_step_days": 0}},
+	} {
+		t.Run(tc.name+" 显式 0 ⇒ 400", func(t *testing.T) {
+			w := post(t, tc.cfg)
+			assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), tc.field, "错误必须点名被拒的字段")
+		})
+	}
+}
+
 // TestBatchHandler_ConcurrentRequestsDoNotShareConfig：两个并发请求用不同
 // concurrency，各自的结果只含自己的任务——这是「后到请求改掉前一个请求
 // 正在用的配置」的结构性反证；配合 -race 跑时，旧的 SetConfig/Run 共享

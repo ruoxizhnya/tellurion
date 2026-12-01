@@ -292,7 +292,7 @@ func p1aReplayRun(t *testing.T, spec p1aReplaySpec, strategyName string) p1aRepl
 		InitialCapital: p1aReplayInitialCapital,
 		CommissionRate: fees.DefaultCommissionRate,
 		SlippageRate:   fees.DefaultSlippageRate,
-		RiskFreeRate:   p1aReplayRiskFreeRate,
+		RiskFreeRate:   ptrF64(p1aReplayRiskFreeRate),
 	}
 	if !spec.seedUnset {
 		cfg.Seed = spec.seed
