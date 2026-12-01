@@ -8,6 +8,7 @@ import (
 	"time"
 
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
+	"tellurion/pkg/testenv"
 )
 
 import "tellurion/pkg/domain"
@@ -274,6 +275,28 @@ func TestFactorSignOff_StaleStateRejected(t *testing.T) {
 	last := audit[len(audit)-1]
 	if last.Action != domain.ActionTransitionRejected || last.Actor != "dave" {
 		t.Fatalf("重复审批被拒也要留痕，got %+v", last)
+	}
+}
+
+// ─── 库不可用：签核必须 fail-closed（不能在「没写进库」时报成功）──
+
+func TestFactorSignOff_ClosedStoreFailsClosed(t *testing.T) {
+	dsn := testenv.DatabaseDSN()
+	if dsn == "" {
+		testenv.SkipNoDB(t)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	store, err := NewPostgresStoreConnected(ctx, dsn)
+	if err != nil {
+		t.Fatalf("[testdb] TEST_DATABASE_DSN 已设置但连不上（fail-loud）: %v", err)
+	}
+	store.Close()
+
+	// 事务开不出来：必须报错，绝不能把「没落库」当成落库成功。
+	if err := store.ApproveFactorRegistration(ctx, cdom.FactorMomentum, strings.Repeat("a", 64),
+		"carol", "库已关闭", nil, nil, regAt(18)); err == nil {
+		t.Fatal("库不可用时签核必须报错，不得静默成功")
 	}
 }
 
