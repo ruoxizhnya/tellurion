@@ -42,6 +42,7 @@ import (
 
 	"tellurion/pkg/backtest/execution"
 	"tellurion/pkg/domain"
+	"tellurion/pkg/ledger"
 )
 
 // brokerMetaCacheLimit 是 client_order_id → 原始请求元数据的本地缓存上限。
@@ -54,6 +55,23 @@ const brokerMetaCacheLimit = 4096
 
 // brokerHealthPath 是 broker 服务的就绪探针（cmd/brokergateway 的 G0 面）。
 const brokerHealthPath = "/healthz"
+
+// arrivalUncoveredReason 是「通道没回带到达价」的落账原因（ADR-048 D5：
+// 未覆盖必须带原因；不带原因就无法区分「通道没有该观测」与「调用方忘了传」）。
+const arrivalUncoveredReason = "通道未回带 arrival_price（该订单在决策时点未捕获到达价）"
+
+// decodeStateArrival 解出通道回带的到达价（v0.12.0 的可选字段）。
+//
+// 三态在这一处收口（`ledger.DecodeArrivalPrice`）：缺键/null ⇒ uncovered；
+// 有限正数 ⇒ captured；显式 0 / 负数 / NaN/±Inf ⇒ ErrArrivalPriceInvalid。
+// 读侧**不得**自己把 0 当成「未覆盖」或「零成本」——那是两件不同的错。
+func decodeStateArrival(state broker.OrderState) (ledger.PriceObservation, error) {
+	obs, err := ledger.DecodeArrivalPrice(state.ArrivalPrice, arrivalUncoveredReason)
+	if err != nil {
+		return ledger.PriceObservation{}, fmt.Errorf("order %s 的 arrival_price: %w", state.ClientOrderID, err)
+	}
+	return obs, nil
+}
 
 // BrokerHTTPOptions 是 BrokerHTTPPort 的装配参数。
 type BrokerHTTPOptions struct {
@@ -255,8 +273,7 @@ func (p *BrokerHTTPPort) GetOrder(ctx context.Context, orderID string) (*executi
 	if err != nil {
 		return nil, err
 	}
-	result := p.resultFromState(state)
-	return result, nil
+	return p.resultFromState(state)
 }
 
 // CancelOrder 撤单。已成交 / 已撤 / 不存在由 broker 返回契约错误（保留 code）。
@@ -310,6 +327,8 @@ func (p *BrokerHTTPPort) applyFillDetail(ctx context.Context, result *execution.
 		} else {
 			result.Message += "; fill detail unavailable: " + err.Error()
 		}
+		// 查单没成 ⇒ 到达价也拿不到。留 uncovered（带原因），不留零值状态。
+		result.ArrivalPrice = ledger.UncoveredPrice("查单失败，无法取得通道回带的到达价")
 		if ackStatus == broker.OrderFilled {
 			result.FilledQty = result.Quantity
 		}
@@ -322,6 +341,20 @@ func (p *BrokerHTTPPort) applyFillDetail(ctx context.Context, result *execution.
 	}
 	result.FilledQty = float64(state.FilledQuantity)
 	result.FillPrice = state.AvgFillPrice
+	arrival, arrivalErr := decodeStateArrival(state)
+	if arrivalErr != nil {
+		// 不因一个非法字段把已受理订单报成失败：订单已经在通道里，报错会诱导
+		// 调用方换 client_order_id 重发成真重复单。把非法值记进 Message，
+		// 到达价留成 uncovered 且**原因写明是回带非法值** —— 下游 TCA 会把它
+		// 算作不可判定，而不是拿 0 当成本。
+		arrival = ledger.UncoveredPrice("通道回带的到达价非法：" + arrivalErr.Error())
+		if result.Message == "" {
+			result.Message = "arrival_price invalid: " + arrivalErr.Error()
+		} else {
+			result.Message += "; arrival_price invalid: " + arrivalErr.Error()
+		}
+	}
+	result.ArrivalPrice = arrival
 	if detail := stateMessage(state); detail != "" {
 		if result.Message == "" {
 			result.Message = detail
@@ -332,7 +365,10 @@ func (p *BrokerHTTPPort) applyFillDetail(ctx context.Context, result *execution.
 }
 
 // resultFromState 把查单报文还原成 port DTO（原始意图字段来自本地缓存）。
-func (p *BrokerHTTPPort) resultFromState(state broker.OrderState) *execution.OrderResult {
+//
+// 到达价在这里解码：显式 0 / 负数 / NaN/±Inf 是**协议违规**而不是「未覆盖」，
+// 读侧直接报错（nil, ErrArrivalPriceInvalid），不返回一个到达价为 0 的结果。
+func (p *BrokerHTTPPort) resultFromState(state broker.OrderState) (*execution.OrderResult, error) {
 	meta, ok := p.lookup(state.ClientOrderID)
 	result := &execution.OrderResult{
 		OrderID:     state.ClientOrderID,
@@ -351,7 +387,12 @@ func (p *BrokerHTTPPort) resultFromState(state broker.OrderState) *execution.Ord
 		result.Quantity = meta.quantity
 		result.Price = meta.price
 	}
-	return result
+	arrival, err := decodeStateArrival(state)
+	if err != nil {
+		return nil, fmt.Errorf("broker_http: %w", err)
+	}
+	result.ArrivalPrice = arrival
+	return result, nil
 }
 
 // do 发一次 JSON 请求。body 为 nil 时不写请求体；needToken 决定是否带

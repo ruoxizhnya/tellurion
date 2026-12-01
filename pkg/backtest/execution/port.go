@@ -19,6 +19,8 @@ import (
 
 import "tellurion/pkg/domain"
 
+import "tellurion/pkg/ledger"
+
 // ExecutionPort 是引擎把「信号已经翻译成订单」之后唯一需要的出站能力。
 //
 // 方法集刻意最小：下单 / 撤单 / 成交回报 / 身份 / 健康。
@@ -75,4 +77,10 @@ type OrderResult struct {
 	Message     string
 	FillPrice   float64 // 施加滑点/冲击后的实际成交价（可选）
 	Fee         float64 // 该笔总费用（可选）
+
+	// ArrivalPrice 是通道**回带**的决策时点到达价（ADR-048 D5），三态由
+	// `ledger.PriceObservation` 表达：captured 才参与滑点分解；uncovered 表示
+	// 通道没回带、原因已写明；显式 0 / 负数在解码处就被拒绝，不会走到这里。
+	// 读侧唯一的解码口是 `ledger.DecodeArrivalPrice`（brokerhttp 消费）。
+	ArrivalPrice ledger.PriceObservation
 }

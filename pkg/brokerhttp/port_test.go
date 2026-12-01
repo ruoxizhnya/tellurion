@@ -41,6 +41,11 @@ type fakeBroker struct {
 	token  string
 	prices map[string]float64
 
+	// arrivalOnPlace 只在用例里用来模拟「通道自己回带了一个值」：真实 Mock 通道
+	// 只会逐字回带调用方传入的 arrival_price（core 下单面当前没有捕获源），
+	// 所以 req 缺键时这里就是 nil。设了它才可复现「回带非法值」的分支。
+	arrivalOnPlace *float64
+
 	mu           sync.Mutex
 	seq          int
 	states       map[string]broker.OrderState
@@ -114,6 +119,11 @@ func (f *fakeBroker) handlePlace(w http.ResponseWriter, r *http.Request) {
 		Status:            broker.OrderAccepted,
 		RemainingQuantity: req.Quantity,
 		LastUpdate:        now,
+	}
+	// 与 broker Mock 一致：逐字回带调用方传入的到达价（缺键 ⇒ nil）。
+	state.ArrivalPrice = clonePrice(req.ArrivalPrice)
+	if state.ArrivalPrice == nil {
+		state.ArrivalPrice = clonePrice(f.arrivalOnPlace)
 	}
 	ack := broker.OrderAck{
 		ClientOrderID: req.ClientOrderID,
@@ -220,6 +230,31 @@ func (f *fakeBroker) handleFlatten(w http.ResponseWriter, r *http.Request) {
 func fakeFingerprint(req broker.OrderRequest) string {
 	raw, _ := json.Marshal(req)
 	return string(raw)
+}
+
+// clonePrice 复制指针值（通道回带是复制，不与调用方共享指针）。
+func clonePrice(p *float64) *float64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// setArrival 直接改写某单的回带到达价（模拟查单时的 wire 形状）。
+func (f *fakeBroker) setArrival(id string, p *float64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	st := f.states[id]
+	st.ArrivalPrice = clonePrice(p)
+	f.states[id] = st
+}
+
+// arrivalOf 读某单当前的回带到达价（nil = wire 上无该键）。
+func (f *fakeBroker) arrivalOf(id string) *float64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return clonePrice(f.states[id].ArrivalPrice)
 }
 
 func writeFakeJSON(w http.ResponseWriter, status int, v any) {
