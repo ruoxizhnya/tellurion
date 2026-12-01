@@ -115,6 +115,12 @@ func (s *PostgresStore) TransitionFactorRegistration(ctx context.Context, name c
 	if !to.Valid() || to == domain.RegistrationRolledBack {
 		return fmt.Errorf("factor %q: version %s → %q: 未知状态（回滚走 RollbackFactorRegistration）", name, versionHash, to)
 	}
+	// validated / approved 不是普通迁移：角色分离、有限期例外与证据包必须在
+	// 同一处判定。库侧这里只放行机械迁移，绝不做「审批捷径」——否则一条
+	// 不带证据的 approved 会撞 DB CHECK，报出来的是约束名而不是原因。
+	if to == domain.RegistrationValidated || to == domain.RegistrationApproved {
+		return fmt.Errorf("factor %q: version %s → %q 必须走治理签核（角色/例外/证据），TransitionFactorRegistration 只做机械迁移", name, versionHash, to)
+	}
 	if strings.TrimSpace(actor) == "" {
 		return fmt.Errorf("factor %q: transition actor missing (audit trail requires 'who')", name)
 	}
