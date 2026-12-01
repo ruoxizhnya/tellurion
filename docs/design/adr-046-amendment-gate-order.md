@@ -302,6 +302,69 @@
 | 内存空表不得冒充查过 | 同上 `/声明适用却只挂了内存状态机` | 去掉装配错误 ⇒ 红（含 `TestManualOrderChainAdjudicated_AssertionIsLive/冷静期门退回「不适用」`） |
 | 事实自醒（真栈） | `e2e/v2/TestManualOrderChainAdjudicated_AssertionIsLive` + `_RealStack` | 冷静期行退回不适用、reason 仍是「没有冷却触发源」、说不出读的是哪份真相、计数退回 1/5 ⇒ 各自红 |
 
+### 12.4 手工单接入换手（2026-12-01 接线，V-35.P3）
+
+**这道门要判什么**：这一张手工单能不能落在**今日剩余换手额度**里。当日已用的真相是库里的
+`SUM(turnover_budget_fills.notional)`（`quant.turnover_day` 冻结当日权益与日度比例），
+不是进程内存的计数器 —— 内存从 0 起算等于每次重启把当日额度凭空恢复。
+
+**四种结局（互不伪装）**：
+
+| 事实 | 门的结论 | reason 写什么 |
+|---|---|---|
+| 当日账未开（开账失败） | `reject` | 账本原文（**未开账 ≠ 已用为 0**） |
+| 账读不到 / 日历不含当日 | `reject` | 账本原文（**读不到 ≠ 没有额度限制**） |
+| 内存已用与库内 `SUM(notional)` 不一致（drift）/ 权益·口径·交易日不一致 | `reject` | 两侧数值 + 「不是同一份事实」 |
+| 明确开账且本单名义额 ≤ 剩余额度 | **`pass`** | 哪一天、开账权益、已用/上限/剩余、本单名义额 |
+| 超限 | `reject` | 已用 / 上限 / 剩余 / 本单名义额 |
+
+**判定用的是 strict，不是裁剪**：内存预算那条路对策略 run 是「把权重裁到剩余额度内」；
+手工单是一张**具体的单**，裁小了就是一个用户没要求的数量，静默改单比拒绝更难审计。
+所以账本分支不碰 `clipState`、不 `Consume`、不产出裁剪后的权重：只判「放行 / 拒绝」。
+
+**装配口径**：
+
+- `OrderChainConfig.TurnoverLedger`（`risk.TurnoverLedger`，由 `cmd/analysis/wiring` 适配
+  `turnover.Source.EnsureOpen` 惰性开账）+ `TurnoverAccountID` + `TurnoverDailyFraction`；
+  后两者缺一即装配错误（换手是账户级口径，日度比例是开账时要冻结的制度参数）。
+- 账户与日度比例是**部署事实**（`risk.turnover.account_id` / `risk.turnover.daily_fraction`），
+  **不写代码默认值**：未配置 ⇒ 门不声明适用，原因点名「未配置」；配了就必须两者齐全，
+  且要有 PG（账本）与交易日历取数口，缺任一项 ⇒ 服务拒绝启动（声明适用却没读面/日历 =
+  装配错误，不许降级成「不适用」）。
+- 请求期按**决策时刻**定交易日（链内不读钟，ADR-044 D3）；同日必须用**开账时冻结的权益**
+  去读账（换一份权益会被账本判成改写当日额度，`ErrDayAlreadyOpened`）；新交易日或本进程
+  还没开过账才用请求权益。
+- **声明适用却没挂账本读面 ⇒ `Evaluate` 返回装配错误（503）**：只有内存预算时，「今天已经
+  成交了多少」是不知道的。策略 run 例外（同一 run 内自己记账）。
+- **顺序没变**：不新增门、不调换位置，`gate-order-v1` 与 hash 保持不变（golden 未动）。
+
+**计数变化**：默认部署配置**没有** `risk.turnover.*`，所以真实栈计数**不变**（仍是
+`evaluated=2 / not_evaluated=4`），只有 turnover 行的 reason 从「没有日度换手记账面」
+变成「换手账未配置」。真正配上账户与比例、并重建服务后，计数会变 `3/3` —— 那时
+`e2e/v2` 的计数断言与 `docs/TASKS.md` 必须同批改，不许只改断言。
+
+**已知缺口（如实）**：
+
+1. **成交侧记账没有生产调用点**（`RecordFill`），所以账本 `Used` 今天恒为 0：只要当日账
+   能开出来，这道门会稳定 `pass`。这是「库里确实没有成交记录」的真话，**不等于换手机制在
+   生效**；记账接线归 `CORE-V2-W5-LIVE-FILL-FEED`。
+2. **重启当天**：本进程没有冻结权益，只能用请求权益去开/读当日账；若与库里已冻结的权益
+   不同，账本返回 `ErrDayAlreadyOpened`，门如实 `reject`（当天剩余时间都下不了单）。这是
+   数据面「当日额度不得因重启变大」的直接后果，**闸门侧不私自调和**；处置（例如统一按
+   开账权益重算、或人工放行）属部署/运维决策项，登记在 `docs/TASKS.md`。
+
+**判据（改坏必须红）**：
+
+| 判据 | 用例 | 破坏方式 |
+|---|---|---|
+| 未开账/读不到不得折成「没超限」 | `pkg/risk/TestManualOrderTurnoverGate/账读不到`、`/当日账未开`、`/日历不含当日` | 把账本错误折成 pass 或写成「超限」⇒ 红（另有 `TestTurnoverGateReasonDistinguishesFailures` 钉住三种理由必须不同） |
+| clear 且未超限必须 pass | 同上 `/已开账且未超限` | 把 pass 改成 reject/not_evaluated ⇒ 红 |
+| 超限必须拒且点名四项数值 | 同上 `/超限` | 去掉判据或只写「超限」不点名 ⇒ 红 |
+| 内存与库不一致必须拒 | 同上 `/内存已用与库内 SUM(notional) 不一致` | 把 drift 记 pass 或自行挑一侧 ⇒ 红 |
+| 同日不得用另一份权益读账 | 同上 `/同日读账用开账时冻结的权益` | 改成用请求权益 ⇒ 红 |
+| 没读面不得冒充查过 | 同上 `/声明适用却没有账本读面` | 去掉装配错误 ⇒ 红（含 `e2e/v2` 的 turnover 行两条反向子用例） |
+| 事实自醒（真栈） | `e2e/v2/TestManualOrderChainAdjudicated_AssertionIsLive` + `_RealStack` | turnover 行退回「没有日度换手记账面」、记成 pass、或整行被摘 ⇒ 各自红 |
+
 ## 13. 修订记录
 - 2026-12-01 初版：两类闸门、单点、顺序版本化、适用集第三态、P0 前置单。
 - 2026-12-01 补：总体结论（`adjudicated/rejected/not_adjudicated`）必须与逐门明细并列 —— 六道空着不等于通过；P0 单措辞改为「唯一生产订单入口目前零风控」，重开条件以实盘/仿真通道开启前的硬门禁为首；新增 §6「`CheckOrder` 拦得住/拦不住」。
@@ -310,3 +373,4 @@
 - 2026-12-01 记账面：换手预算的日度记账面落 `pkg/turnover` + Migration 079（日账 + 只增成交明细），回答交易日历来源、记账粒度、重启恢复与读不到账的处置（见 §11）。**只交源/存储/读面/判据，不接线**：换手门仍未被 `Reset`/`Consume`，接线另立 `CORE-V2-W5-V42-TURNOVER-WIRING`。
 - 2026-12-01 新鲜度接线：手工单接入输入新鲜度（`SessionFreshnessConfig` + `ReferenceQuoteReader`），三态为 pass / reject / not_evaluated，阈值来自配置且无默认值；未配阈值 ⇒ 不声明适用，原因点名「阈值未配置」（见 §12.2）。计数不变：`evaluated=1`、`not_evaluated=5`。
 - 2026-12-01 冷静期接线：手工单接入冷静期（`OrderChainConfig.PersistentCooldown` + 启动 `Restore`），三态为 active ⇒ reject / unknown ⇒ reject / clear ⇒ pass（冷静期不依赖权益曲线，clear 是真裁决）；声明适用却没挂读面 ⇒ 装配错误。计数变为 `evaluated=2`、`not_evaluated=4`；顺序与 `gate-order-v1` 未变（见 §12.3）。已知缺口：触发侧落库无生产调用点，库为空时这道门稳定 pass。
+- 2026-12-01 换手接线：手工单接入换手（`OrderChainConfig.TurnoverLedger` + `TurnoverAccountID` + `TurnoverDailyFraction`），账本是当日已用的真相；未开账/读不到/drift ⇒ reject，明确开账且未超限 ⇒ pass，超限 ⇒ reject 并点名已用/上限；strict 不裁剪、不 `Consume`；声明适用却没挂读面 ⇒ 装配错误；账户与日度比例是部署事实、无代码默认值。默认配置未配 ⇒ 真实栈计数不变（`2/4`），只有 turnover 行 reason 从「没有记账面」改为「未配置」。顺序与 `gate-order-v1` 未变（见 §12.4）。已知缺口：成交侧 `RecordFill` 无生产调用点（`Used` 恒 0）；重启当天权益基不同会被账本拒（当日剩余时间不可下单），属运维决策项。

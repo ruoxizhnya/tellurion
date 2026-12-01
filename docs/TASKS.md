@@ -203,6 +203,24 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **破坏验证（独立 worktree，五条改坏全红、逐字节还原后复绿）**：① `Restore` 把已用写 0 ⇒ 真库回填用例红（42500 vs 0）；② 同日不再核对权益 ⇒ 新权益回填用例红（期望 error 得到 nil）；③ `EnsureOpen` 读账失败即开账 ⇒ `TestEnsureOpenFailsClosedOnLoadError` 红；④ 摘掉 `EnsureOpen` 的日历裁决 ⇒ 休市拒开账与日历故障两条红；⑤ `Reconcile` 容差放到无穷 ⇒ 真库「库内多记」用例红。证据：`reports/v2/E-V35-4/mutation-restore.log`。
   - **未做/边界（如实登记）**：本单**不接线** —— 换手门仍未 `Reset`/`Consume`，手工单仍未适用该门；`EnsureOpen` 的权益来源（组合状态机）与日比例来源（策略参数）由接线单装配。
 
+### CORE-V2-W5-V42-TURNOVER-WIRING · 手工单接入换手：账本读面 + strict 判据（第五道）[P0] ✅ 2026-12-01
+
+> 档 5（v2 门禁）· 来源：2026-12-01 上级「接第四道：换手。前置已经齐了（`Restore` 回填、`Reconcile` 核对、`EnsureOpen` 惰性开账）」· 关联：`CORE-V2-W5-V42-TURNOVER-LEDGER`（账本）、`CORE-V2-W5-V42-TURNOVER-RESTORE`（回填 + 惰性开账）、`CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` ② 的换手一行
+
+- **① 目标**：把换手门在手工单路径上从 `not_evaluated` 变成**按账本真判**：未开账 / 账读不到 / 内存已用与库内 `SUM(notional)` 不一致 ⇒ `reject`（三者理由必须分得开，都不许写成「超限」）；明确开账且未超限 ⇒ `pass`（reason 点名哪一天、开账权益、已用/上限）；超限 ⇒ `reject` 并点名已用/上限/剩余/本单名义额。
+- **② 上下文（施工前实测）**：`runGate(GateTurnover)` 只吃内存 `c.budget` 并走 `applyTurnover` 的**裁剪**语义；`commitTurnover` 只在 `turnoverActive` 时 `Consume`；`pkg/risk` 不 import `pkg/turnover`（错误哨兵不打通），账本适配只能放 `cmd/analysis/wiring`；手工单 handler 已给 `TargetWeight/Price/Equity` 与唯一 `DecisionTime`。
+- **③ 要求（已按此施工）**：① 账本非 nil ⇒ strict（不裁剪、不碰 `clipState`、不 `Consume`），账本是真相；② 装配声明适用却缺账本读面 ⇒ 装配错误 503（策略 run 例外）；③ 账户与日度比例是部署事实、**不写代码默认值**，未配 ⇒ 不适用且 reason 点名「未配置」；配了但缺 PG/日历/另一项 ⇒ 拒绝启动；④ 同日必须用**开账时冻结的权益**读账；⑤ 顺序不动 ⇒ `gate-order-v1` 与 golden 不动。
+- **④ 约束与非目标**：不改 `GateOrderSteps()`、不升 `gate-order-v2`（位置没动）；不在闸门侧调解账本口径（不私自改账、不把 miss 折成 0）；不裁剪手工单的数量（拒绝而不是替用户改单）；不做成交侧记账（`RecordFill` 仍无生产调用点，见 `CORE-V2-W5-LIVE-FILL-FEED`）。
+- **⑤ 验收（可机械执行）**：`go test ./pkg/risk -run TestManualOrderTurnoverGate -count=1`、`go test ./pkg/risk -run TestTurnoverGateReasonDistinguishesFailures`、`go test ./e2e/v2 -run TestManualOrderChainAdjudicated_AssertionIsLive`；五条破坏各红（见施工记录）。
+- **⑥ 边界**：这道门只判「这一张单放不放」，不判「换手强度是否合理」；账本 `Used` 今天恒 0（成交侧没记账），所以真实栈上它会稳定 `pass` —— 那是「库里确实没有成交记录」的真话，不等于换手机制在生效。
+- **施工记录（2026-12-01）**：
+  - **端口与适配**：`risk.TurnoverLedger`（`EnsureDay(TurnoverDayRequest{AccountID,TradeDate,Equity,DailyFraction}) → TurnoverDayReading{Day,Equity,DailyFraction,Used}`）只声明读取面；`cmd/analysis/wiring.TurnoverLedgerAdapter` 折 `turnover.Source.EnsureOpen`，`OpenedBy` 固定 `analysis-service:manual-order-gate`（惰性开账的留痕，不伪造人工操作人），失败**原样上抛**（折成一句就会抹掉「未开账 / 读不到 / 日历不含当日」的区别）。
+  - **strict 判据**：同日 ⇒ `Reconcile`（drift 超 1e-6 即拒）；未初始化/新交易日 ⇒ `Restore`；`|TargetWeight|×Equity > Remaining()+1e-6` ⇒ reject 并点名四项数值。全程不 `Consume`：账本是真相，重复记账会让下一笔莫名超限。
+  - **装配**：`risk.turnover.account_id` + `risk.turnover.daily_fraction` 齐备且 PG/日历都在才声明适用；未配 ⇒ `ManualOrderPresetWith` 保留不适用，reason 改写为「换手账未配置」；只配一半或缺读面/日历 ⇒ `Fatal`。
+  - **破坏验证（独立 worktree `%TEMP%\tellurion-turn`，五条改坏全红、逐字节还原后复绿）**：① 账本错误折成 `pass` ⇒ `/账读不到`、`/当日账未开`、`/日历不含当日` 三条红；② drift 记 `pass` ⇒ `/内存已用与库内 SUM(notional) 不一致` 红；③ 去掉超限判据 ⇒ `/超限` 红；④ 同日改用请求权益 ⇒ `/同日读账用开账时冻结的权益` 红；⑤ 摘掉「无读面 ⇒ 装配错误」⇒ `/声明适用却没有账本读面` 红。
+  - **计数**：默认配置未配 `risk.turnover.*` ⇒ 真实栈仍是 `evaluated=2 / not_evaluated=4`（只有 turnover 行 reason 变成「未配置」）；配上账户与比例并重建后应变 `3/3`，届时同批改 e2e 计数与本条。
+  - **已知缺口（如实）**：① 成交侧 `RecordFill` 无生产调用点 ⇒ `Used` 恒 0，这道门会稳定 `pass`（记账归 `CORE-V2-W5-LIVE-FILL-FEED`）；② **重启当天**本进程没有冻结权益，只能用请求权益读账，若与库里冻结值不同 ⇒ `ErrDayAlreadyOpened` ⇒ 门拒，当天剩余时间不可下单 —— 这是数据面「额度不得因重启变大」的直接后果，闸门不私自调和，处置属**运维决策项**（要么统一按开账权益重算，要么人工裁决），本单不做。
+
 ### CORE-STORAGE-DB-TEST-CONN-BUDGET · storage 真库套件连接预算（一条命令跑完全量） [P1] ✅ 2026-12-01
 
 > 档 4（测试）· 来源：2026-12-01 上级「77 个 DB 用例并行各开一个池，撞上 `max_connections=100`，于是全量真库腿在干净 HEAD 上也跑不完……修到一条命令能跑完，但不许靠跳过用例换绿」· 关联：`CORE-V2-W5-V42-TURNOVER-RESTORE`（上一单把这个环境红如实登记为「与本单无关」）

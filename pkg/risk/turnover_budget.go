@@ -21,6 +21,7 @@ package risk
 // 规模的账户上都表达同一个换手强度。
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"time"
@@ -155,6 +156,42 @@ type LedgerDay struct {
 	Equity        float64
 	DailyFraction float64
 	Used          float64
+}
+
+// TurnoverDayRequest 是「取当日换手账」的请求（读面端口入参）。
+//
+// `Equity` 是**当日额度的基数**：新交易日或本进程还没开过账时用请求权益；同日必须用
+// 开账时冻结的那一份 —— 账本的契约是「同日开账只在权益与口径逐位一致时成功」，
+// 换一份权益去读会被判成改写当日账（`ErrDayAlreadyOpened`）。
+type TurnoverDayRequest struct {
+	AccountID     string
+	TradeDate     time.Time
+	Equity        float64
+	DailyFraction float64
+}
+
+// TurnoverDayReading 是当日账的读回（与 `turnover.DayState` 同口径，字段一一对应）。
+//
+// `Used` 必须是**库里 `SUM(notional)` 的实际值**，不是进程内存里的计数器；读不到就
+// 返回错误，不得返回零值 + nil（零值会被读成「额度还没动」）。
+type TurnoverDayReading struct {
+	Day           time.Time
+	Equity        float64
+	DailyFraction float64
+	Used          float64
+}
+
+// TurnoverLedger 是换手账的**读面**（真相在库，不在内存）。
+//
+// `EnsureDay` 是惰性开账：当日没开就先开，已开就原样读回。实现方必须保证
+// 「未开账 / 读不到 / 日历不含当日」三种情形**各自返回错误**，不得折成零已用；
+// 三种情形的区分（以及开账是否落库）属数据面口径，闸门只负责如实拒绝并点名。
+//
+// 为什么 `pkg/risk` 只声明端口、不 import `pkg/turnover`：预算是闸门侧的对象，
+// 账本是数据面的读面，两侧错误哨兵不打通 —— 「账本没开账」与「预算未初始化」
+// 是两句话，各自拒各自的。适配层在 `cmd/analysis/wiring`。
+type TurnoverLedger interface {
+	EnsureDay(ctx context.Context, req TurnoverDayRequest) (TurnoverDayReading, error)
 }
 
 // Restore 用账本读回**回填**当日预算：重启后的已用额度从库里的成交额之和起算，

@@ -391,6 +391,24 @@ copilot:
 #     loss_window_trading_days: 3   # 亏损统计窗口（交易日）
 #     loss_threshold_bps: 300       # 触发阈值（bps of equity）
 
+# 换手（V-35.P3）：手工单链的换手门读 `quant.turnover_day` + `quant.turnover_fill`
+# （当日已用 = 库里 `SUM(notional)`，不是进程内存的计数器）。**本服务不记账** ——
+# 成交后记账在成交侧；这里只读账、并在当日未开账时按交易日历惰性开账
+# （`turnover.Source.EnsureOpen`：先判「这一天是不是交易日」，取数失败与「日历不含
+# 当日」都拒且不落库）。
+#
+# 两个键都是**部署事实**，所以不写代码默认值：
+#   - account_id  换手是账户级口径（不是标的级），空账户不得当默认账户；
+#   - daily_fraction  这一账户允许的日换手强度（权益比例，(0,1]）。
+# 未配置 ⇒ 门不声明适用，reason 点名「未配置」（未配置不等于没有额度限制）。
+# 配了就必须两者同时给，且要有 PG（账本）与交易日历取数口；缺任一项 ⇒ **拒绝启动**
+# （声明了适用却没有读面或日历 = 装配错误，不许降级成「不适用」）。
+#
+# risk:
+#   turnover:
+#     account_id: ""          # 必填（配置本块时）
+#     daily_fraction: 0.2     # 日换手上限（权益比例，(0,1]）
+
 # A-share trading rules
 #
 # AUD-37：这一整块由**回测引擎**读取 —— pkg/backtest 的 NewEngine 现在读

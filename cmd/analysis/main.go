@@ -20,8 +20,10 @@ import (
 	"tellurion/pkg/domain"
 	"tellurion/pkg/observability"
 	"tellurion/pkg/risk"
+	"tellurion/pkg/storage"
 	"tellurion/pkg/strategy"
 	"tellurion/pkg/trading/reconciliation"
+	"tellurion/pkg/turnover"
 	// 注册内置表达式策略 expression_template。agent 侧 HTTP 化后无法再在
 	// 自己进程里注册策略（QT-17 S3-c-3），只能提交 strategy=expression_template
 	// + strategy_params；不导入本包时该名字在注册表里不存在，请求必然
@@ -623,6 +625,48 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 			chainCfg.SessionFreshness = freshnessCfg
 			applicable = append(applicable, risk.GateFreshness)
 		}
+		// 换手（V-35.P3）：当日已用的真相在库里（`SUM(notional)`），不在进程内存的
+		// 计数器里 —— 内存从 0 起算等于每次重启把当日额度凭空恢复。
+		//
+		// 账户与日度比例是**部署事实**（哪个账户、这一账户允许的日换手强度），所以
+		// 不写代码默认值：未配置 ⇒ 门不声明适用并在 reason 点名「未配置」；配了就必须
+		// 两者同时给出，且要有 PG（账本）与交易日历（开账前先判「这一天是不是交易日」）。
+		// 缺任一项 ⇒ 装配失败（声明了适用却没有读面/日历，不许降级成「不适用」）。
+		turnoverWired := false
+		turnoverAccount := ""
+		turnoverFraction := 0.0
+		if deps.Viper != nil {
+			turnoverAccount = deps.Viper.GetString("risk.turnover.account_id")
+			turnoverFraction = deps.Viper.GetFloat64("risk.turnover.daily_fraction")
+		}
+		if turnoverAccount != "" || turnoverFraction != 0 {
+			switch {
+			case turnoverAccount == "" || turnoverFraction == 0:
+				deps.Logger.Fatal().
+					Str("turnover_account_id", turnoverAccount).
+					Float64("turnover_daily_fraction", turnoverFraction).
+					Msg("manual-order turnover assembly failed: risk.turnover.account_id 与 risk.turnover.daily_fraction 必须同时配置（只配一半等于没配）")
+			case deps.Store == nil:
+				deps.Logger.Fatal().
+					Msg("manual-order turnover assembly failed: 声明了换手账（risk.turnover.*）但未接 PG —— 没有账本就没有当日已用额度")
+			case deps.TradingCalendar == nil:
+				deps.Logger.Fatal().
+					Msg("manual-order turnover assembly failed: 声明了换手账但未接交易日历取数口 —— 开账前必须判「这一天是不是交易日」")
+			}
+			source, sourceErr := turnover.NewSource(storage.NewPostgresTurnoverLedger(deps.Store), deps.TradingCalendar)
+			if sourceErr != nil {
+				deps.Logger.Fatal().Err(sourceErr).Msg("manual-order turnover ledger assembly failed")
+			}
+			ledger, ledgerErr := wiring.NewTurnoverLedger(source)
+			if ledgerErr != nil {
+				deps.Logger.Fatal().Err(ledgerErr).Msg("manual-order turnover ledger adapter assembly failed")
+			}
+			chainCfg.TurnoverLedger = ledger
+			chainCfg.TurnoverAccountID = turnoverAccount
+			chainCfg.TurnoverDailyFraction = turnoverFraction
+			applicable = append(applicable, risk.GateTurnover)
+			turnoverWired = true
+		}
 		manualPreset, presetErr := risk.ManualOrderPresetWith(applicable...)
 		if presetErr != nil {
 			deps.Logger.Fatal().Err(presetErr).Msg("manual-order gate preset assembly failed")
@@ -635,6 +679,16 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 					"未配置不等于新鲜，本门未评估（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES）")
 			if presetErr != nil {
 				deps.Logger.Fatal().Err(presetErr).Msg("manual-order freshness preset reason failed")
+			}
+		}
+		if !turnoverWired && deps.Store != nil {
+			// 账本与日历已接、但部署参数没配：不适用原因必须点明缺的是账户/日度比例。
+			// 沿用「没有日度换手记账面」会让人以为补一条数据面就能开始判 —— 那是假话。
+			manualPreset, presetErr = manualPreset.WithNotEvaluatedReason(risk.GateTurnover,
+				"换手账未配置（risk.turnover.account_id / risk.turnover.daily_fraction）—— "+
+					"未配置不等于没有额度限制，本门未评估（P0 CORE-V2-W5-V42-MANUAL-ORDER-SOURCES）")
+			if presetErr != nil {
+				deps.Logger.Fatal().Err(presetErr).Msg("manual-order turnover preset reason failed")
 			}
 		}
 		chainCfg.Presets = []risk.GatePreset{manualPreset}
@@ -671,6 +725,7 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 			Bool("breaker_takeover_wired", breakerWired).
 			Bool("cooldown_wired", cooldownWired).
 			Bool("freshness_wired", freshnessWired).
+			Bool("turnover_wired", turnoverWired).
 			Int("gates_evaluated", len(manualPreset.Applicable)).
 			Int("gates_not_evaluated", len(manualPreset.NotEvaluated)).
 			Str("pending_prerequisite", "CORE-V2-W5-V42-MANUAL-ORDER-SOURCES").

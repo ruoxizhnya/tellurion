@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -55,6 +56,17 @@ type OrderChainConfig struct {
 	PersistentCooldown    *PersistentCooldown
 	Breaker               BreakerConfig
 	TurnoverDailyFraction float64
+	// TurnoverLedger 是换手门的**账本读面**（当日已用的真相在库里的 `SUM(notional)`）。
+	//
+	// 装上它之后，换手门按账本判：未开账/读不到/内存已用与库内不一致 ⇒ reject；
+	// 明确开账且未超限 ⇒ pass；超限 ⇒ reject 并点名已用/上限。判据是**strict**的 ——
+	// 不裁剪、不记账（账本是真相，裁剪一个手工单的数量等于替用户改单）。
+	// 没装它时保持原裁剪语义（策略 run 的 `TurnoverBudget`）。
+	TurnoverLedger TurnoverLedger
+	// TurnoverAccountID 是换手账的账户作用域（换手是账户级口径，不是标的级）。
+	//
+	// 挂 `TurnoverLedger` 时必须给：缺账户只能拒，不许拿空串当默认账户。
+	TurnoverAccountID string
 	// Presets 覆盖某来源的**默认适用集**（不传即用 `PresetFor` 的默认声明）。
 	//
 	// 为什么需要它：适用集必须与「本链真的装了什么」一致 —— 接管态读面没接线时，
@@ -74,6 +86,9 @@ type OrderChain struct {
 	persistentCooldown *PersistentCooldown
 	breaker            *BreakerState
 	budget             *TurnoverBudget
+	// turnoverLedger 非 nil 时，换手门改由账本读面裁决（手工单路径）。
+	turnoverLedger    TurnoverLedger
+	turnoverAccountID string
 
 	configured map[Gate]bool
 	presets    map[OrderSource]GatePreset
@@ -144,6 +159,20 @@ func NewOrderChain(cfg OrderChainConfig) (*OrderChain, error) {
 		}
 		chain.budget = budget
 		chain.configured[GateTurnover] = true
+	}
+	if cfg.TurnoverLedger != nil {
+		// 账本与口径必须同时给出：开账要冻结「当日权益 × 日度比例」，缺比例就开不出
+		// 一份有意义的额度；缺账户则连账的键都不成立（换手是账户级口径）。
+		if cfg.TurnoverDailyFraction == 0 {
+			return nil, fmt.Errorf(
+				"risk: 换手门挂了账本读面却没有日度比例（risk.turnover.daily_fraction）—— 账本与口径必须同时给出，不写代码默认值")
+		}
+		if cfg.TurnoverAccountID == "" {
+			return nil, fmt.Errorf(
+				"risk: 换手门挂了账本读面却没有账户（risk.turnover.account_id）—— 换手是账户级口径，空账户不得当默认账户")
+		}
+		chain.turnoverLedger = cfg.TurnoverLedger
+		chain.turnoverAccountID = cfg.TurnoverAccountID
 	}
 	if cfg.Bounds.BoundsVersion == "" {
 		// 未配置边界时，边界门与流动性门都不可装配：让 `Evaluate` 对
@@ -360,6 +389,14 @@ func (c *OrderChain) EvaluateContext(ctx context.Context, req OrderChainRequest)
 				"冷启动空表会把「库里仍在冷却」读成 clear；没接线不等于查过（装配错误，不是业务拒绝）",
 			req.Source)
 	}
+	// 换手同理：内存预算是从 0 起算的计数器，拿它判「今天已经成交了多少」会在每次重启
+	// 后把当日额度凭空恢复。手工单必须挂账本读面；策略 run 例外（同一 run 内自己记账）。
+	if preset.Applies(GateTurnover) && preset.Source != SourceStrategyRun && c.turnoverLedger == nil {
+		return OrderChainDecision{}, fmt.Errorf(
+			"risk: 来源 %s 声明换手闸门适用，但链上只有内存预算（未挂账本读面）—— "+
+				"重启后内存已用从 0 起算会把当日额度凭空恢复；没接线不等于没有额度限制（装配错误，不是业务拒绝）",
+			req.Source)
+	}
 
 	decision := OrderChainDecision{
 		Allowed:          true,
@@ -485,6 +522,10 @@ func (c *OrderChain) runGate(ctx context.Context, gate Gate, req OrderChainReque
 			return gateResult{status: GateStatusReject, reason: err.Error()}, nil
 		}
 	case GateTurnover:
+		// 账本读面优先：真相在库（当日 SUM(notional)），内存只是同一份事实的投影。
+		if c.turnoverLedger != nil {
+			return c.judgeTurnoverLedger(ctx, req), nil
+		}
 		if !c.budgetInitialized() {
 			return gateResult{
 				status: GateStatusReject,
@@ -616,6 +657,79 @@ func (c *OrderChain) judgePersistedCooldown(ctx context.Context, key string, dec
 	}
 	return gateResult{status: GateStatusPass, reason: fmt.Sprintf(
 		"冷静期状态读自持久化（scope=%s）：库中没有 %s 的冷却记录 —— 未在冷却", scope, key)}
+}
+
+// judgeTurnoverLedger 用账本读面裁决日度换手（V-35.P3，手工单路径）。
+//
+// 与内存裁剪的关键差别：账本是**当日已用的唯一真相**，所以这里判的是「这一张单能不能
+// 落在剩余额度里」，不是「把权重裁到剩余额度内」—— 手工单是一张具体的单，裁小了就是
+// 一个用户没要求的数量，静默改单比拒绝更难审计。
+//
+// 四态（缺一不可）：
+//   - 未开账 / 读不到 / 日历不含当日 ⇒ reject（错误原样带出，不许都写成「超限」）；
+//   - 内存已用与库内 `SUM(notional)` 对不上（drift），或权益/口径/交易日不一致 ⇒ reject；
+//   - 明确开账且本单名义额在剩余额度内 ⇒ pass（reason 点名哪一天、开账权益、已用/上限）；
+//   - 超限 ⇒ reject 并点名已用/上限/剩余/本单名义额。
+func (c *OrderChain) judgeTurnoverLedger(ctx context.Context, req OrderChainRequest) gateResult {
+	decisionTime := req.Freshness.DecisionTime
+	if decisionTime.IsZero() {
+		return gateResult{status: GateStatusReject, reason: "risk: 换手账不可用：请求没有给出决策时刻（无法确定交易日）—— 读不到账不等于没有额度限制，拒绝放行（V-35.P3）"}
+	}
+	if !positive(req.Equity) || !finite(req.Equity) {
+		return gateResult{status: GateStatusReject, reason: fmt.Sprintf(
+			"risk: 换手账不可用：权益 %v 非正或非有限 —— 预算算不出来不等于没有预算，拒绝放行（V-35.P3）", req.Equity)}
+	}
+	if !positive(req.Price) || !finite(req.Price) {
+		return gateResult{status: GateStatusReject, reason: fmt.Sprintf(
+			"risk: 换手账不可用：%s 的价格 %v 非法 —— 本单名义额算不出来，拒绝放行（V-35.P3）", req.Symbol, req.Price)}
+	}
+	// 同日必须用**开账时冻结的权益**去读：额度是按那一份权益切出来的，换一份权益去读
+	// 会被账本判成「改写当日账」（同日开账只在权益与口径逐位一致时成立）。
+	// 新交易日（或本进程还没开过账）才用请求权益。
+	equity := req.Equity
+	if c.budget.initialized && sameBudgetDay(c.budget.day, decisionTime) {
+		equity = c.budget.equity
+	}
+	account := c.turnoverAccountID
+	tradeDay := budgetDate(decisionTime).Format("2006-01-02")
+	reading, err := c.turnoverLedger.EnsureDay(ctx, TurnoverDayRequest{
+		AccountID:     account,
+		TradeDate:     decisionTime,
+		Equity:        equity,
+		DailyFraction: c.budget.DailyFraction(),
+	})
+	if err != nil {
+		return gateResult{status: GateStatusReject, reason: fmt.Sprintf(
+			"risk: 换手账不可用（账户 %s / %s）：%v —— 未开账、读不到、日历不含当日都不是「没有额度限制」，拒绝放行（V-35.P3）",
+			account, tradeDay, err)}
+	}
+	ledger := LedgerDay{
+		Day: reading.Day, Equity: reading.Equity,
+		DailyFraction: reading.DailyFraction, Used: reading.Used,
+	}
+	// 同日 ⇒ 核对（drift/mismatch 都拒）；其余（未初始化、跨到新交易日）⇒ 回填：
+	// Restore 负责换账，Reconcile 会以「预算是昨天」拒绝跨日。
+	if c.budget.initialized && sameBudgetDay(c.budget.day, ledger.Day) {
+		if err := c.budget.Reconcile(ledger); err != nil {
+			return gateResult{status: GateStatusReject, reason: fmt.Sprintf(
+				"risk: 换手账核对不通过（账户 %s / %s）：%v —— 内存已用与库内 SUM(notional) 不是同一份事实，拒绝放行（V-35.P3）",
+				account, tradeDay, err)}
+		}
+	} else if err := c.budget.Restore(ledger); err != nil {
+		return gateResult{status: GateStatusReject, reason: fmt.Sprintf(
+			"risk: 换手账回填失败（账户 %s / %s）：%v —— 当日额度以开账时冻结的权益与口径为准，拒绝放行（V-35.P3）",
+			account, tradeDay, err)}
+	}
+	notional := math.Abs(req.TargetWeight) * req.Equity
+	if notional > c.budget.Remaining()+turnoverUsedEpsilon {
+		return gateResult{status: GateStatusReject, reason: fmt.Sprintf(
+			"risk: %s 本单名义额 %.2f 元超过当日换手剩余额度（账户 %s / %s：当日已用 %.2f / 上限 %.2f / 剩余 %.2f）—— 换手门不裁剪手工单，超限即拒（V-35.P3）",
+			req.Symbol, notional, account, tradeDay, c.budget.Used(), c.budget.Limit(), c.budget.Remaining())}
+	}
+	return gateResult{status: GateStatusPass, reason: fmt.Sprintf(
+		"换手账读自持久化（账户 %s / %s，开账权益 %.2f × 日度比例 %.4g = 上限 %.2f）：当日已用 %.2f，剩余 %.2f；本单名义额 %.2f 未超限",
+		account, tradeDay, c.budget.equity, c.budget.DailyFraction(),
+		c.budget.Limit(), c.budget.Used(), c.budget.Remaining(), notional)}
 }
 
 // freshnessUndecidableReason 按来源点名「为什么算不出交易龄」。

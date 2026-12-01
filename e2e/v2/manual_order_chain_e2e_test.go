@@ -8,8 +8,9 @@ package v2
 // **只裁决接管态** —— 接管态 clear 仍记 `not_evaluated`（阈值触发因无权益观测生产者
 // 为不可判），active/不可读才 reject。新鲜度门（V-42.P4 / E-V42-7）的取数口已接线，
 // 但阈值是制度参数（不写代码默认值）：没配 ⇒ 不适用并在 reason 点名「阈值未配置」；
-// 配了而持仓价无时戳 ⇒ `not_evaluated` 并点名「不可判」。其余两道（换手/流动性）
-// 缺生产者或取数口，逐门 `not_evaluated`。
+// 配了而持仓价无时戳 ⇒ `not_evaluated` 并点名「不可判」。换手门（V-35.P3）的账本读面
+// 与惰性开账已接，账户与日度比例同样是部署事实：默认配置未配 ⇒ 不适用并点名「未配置」。
+// 流动性门仍缺 ADT 取数口，逐门 `not_evaluated`。
 //
 // 这条用例的作用**不是**证明系统正确，而是钉住「今天到底几道门在判、判到什么程度」：
 //   - 有人再接通一道门（或摘掉熔断接线、或把接管态 clear 记成 pass）⇒ 本条立刻红，
@@ -148,6 +149,26 @@ func checkManualOrderChainAdjudicatedByBounds(resp orderChainProbe) error {
 				"读面已经接了，那句话现在是假话；要么如实记「库里没有记录」，要么说清读不到。",
 			cooldown.Reason)
 	}
+	// 换手门（V-35.P3）：账本读面（`quant.turnover_day` + `SUM(notional)`）与惰性开账
+	// 已接线，但账户与日度比例是**部署事实**（不写代码默认值）。默认配置下没配 ⇒ 门
+	// 不声明适用，reason 必须点明「未配置」；退回「没有日度换手记账面」那句老话即红
+	// —— 账本已经接了，那句现在是假话。
+	turnover := findGate(resp.RiskChain.Gates, "turnover")
+	if turnover == nil {
+		return errors.New("逐门明细里没有 turnover 行 —— 换手门被整道摘掉了（摘门不得静默）")
+	}
+	if turnover.Status != "not_evaluated" {
+		return fmt.Errorf(
+			"换手门的状态变了：%q。默认配置没有 risk.turnover.account_id / daily_fraction，只能是 not_evaluated；"+
+				"若真的接上了账本并判了 pass/reject，evaluated/verdict 会先变红 —— 请同步 P0 单与 ADR，不要放宽断言。reason=%s",
+			turnover.Status, turnover.Reason)
+	}
+	if !strings.Contains(turnover.Reason, "未配置") {
+		return fmt.Errorf(
+			"换手门的不适用原因没有点名真实原因：%q\n"+
+				"账本读面与日历已接线，「没有日度换手记账面」已经不再成立；"+
+				"必须写清缺的是账户/日度比例（部署事实，不写代码默认值）。", turnover.Reason)
+	}
 	return nil
 }
 
@@ -175,6 +196,8 @@ func TestManualOrderChainAdjudicated_AssertionIsLive(t *testing.T) {
 			{Gate: "cooldown", Status: "pass",
 				Reason: "冷静期状态读自持久化（scope=account:default）：库中没有 600000.SH 的冷却记录 —— 未在冷却"},
 			{Gate: "bounds", Status: "pass"},
+			{Gate: "turnover", Status: "not_evaluated",
+				Reason: "换手账未配置（risk.turnover.account_id / risk.turnover.daily_fraction）—— 未配置不等于没有额度限制，本门未评估"},
 		},
 	}}
 	require.NoError(t, checkManualOrderChainAdjudicatedByBounds(today),
@@ -261,6 +284,21 @@ func TestManualOrderChainAdjudicated_AssertionIsLive(t *testing.T) {
 			c.Gates[2] = gateProbe{Gate: "cooldown", Status: "pass", Reason: "没在冷却"}
 		})
 		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(vague))
+	})
+
+	t.Run("换手门退回「没有日度换手记账面」⇒ 必须红（账本已接，那句老话是假话）", func(t *testing.T) {
+		back := mutate(func(c *riskChainProbe) {
+			c.Gates[4] = gateProbe{Gate: "turnover", Status: "not_evaluated",
+				Reason: "手工单路径没有日度换手记账面（P0 单）"}
+		})
+		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(back))
+	})
+
+	t.Run("换手门记成 pass ⇒ 必须红（账本没判过，不许冒充判过）", func(t *testing.T) {
+		lie := mutate(func(c *riskChainProbe) {
+			c.Gates[4] = gateProbe{Gate: "turnover", Status: "pass", Reason: "未超限"}
+		})
+		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(lie))
 	})
 
 	t.Run("逐门明细里没有 breaker 行 ⇒ 必须红（摘门不得静默）", func(t *testing.T) {
