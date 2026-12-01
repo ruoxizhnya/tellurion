@@ -286,3 +286,77 @@ func TestParticipationCap(t *testing.T) {
 		}
 	})
 }
+
+// TestClipAudit（E-V33-3）钉「版本审计」：每笔裁剪结果必须带上是哪一版、哪一组
+// 数值裁出来的；版本缺失拒绝，数值被原地改而版本没换时 hash 必须变。
+//
+// 为什么不能只留版本号：`BoundsVersion` 是人手写的字符串，改数值忘了换版本是常态；
+// hash 是数值的指纹，它变了而版本没变，审计才抓得住「同一版两次结果不同」。
+func TestClipAudit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("版本缺失 ⇒ 拒绝裁剪（不是打个警告继续）", func(t *testing.T) {
+		t.Parallel()
+
+		bounds := clipperBounds()
+		bounds.BoundsVersion = ""
+		_, err := Clip(baseRequest(), bounds)
+		requireGate(t, err, GateBounds)
+	})
+
+	t.Run("成功结果携带边界身份：版本 + 64 位 hex 内容摘要", func(t *testing.T) {
+		t.Parallel()
+
+		bounds := clipperBounds()
+		got, err := Clip(baseRequest(), bounds)
+		require.NoError(t, err)
+		assert.Equal(t, bounds.BoundsVersion, got.BoundsVersion)
+		assert.Equal(t, bounds.VersionHash(), got.BoundsHash)
+		assert.Len(t, got.BoundsHash, 64)
+	})
+
+	t.Run("原地改数值（版本不变）⇒ hash 必变", func(t *testing.T) {
+		t.Parallel()
+
+		bounds := clipperBounds()
+		tampered := clipperBounds() // 版本字串一模一样
+		tampered.ParticipationCap = 0.2
+		assert.NotEqual(t, bounds.VersionHash(), tampered.VersionHash(),
+			"同一版本、数值被改：只靠版本号会发现不了，必须由 hash 抓住")
+	})
+
+	t.Run("换版本字串 ⇒ hash 必变（同一组数值不同版本不是同一份口径）", func(t *testing.T) {
+		t.Parallel()
+
+		a := clipperBounds()
+		b := clipperBounds()
+		b.BoundsVersion = "pb-v34-test-2"
+		assert.NotEqual(t, a.VersionHash(), b.VersionHash())
+	})
+
+	t.Run("确定性：同一份边界两次取 hash 逐位一致", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, clipperBounds().VersionHash(), clipperBounds().VersionHash())
+	})
+
+	t.Run("hash 与裁剪路径无关：裁与不裁用的是同一份边界身份", func(t *testing.T) {
+		t.Parallel()
+
+		bounds := clipperBounds()
+
+		clipped := baseRequest()
+		clipped.TargetWeight = 0.10
+		clipped.ADT = 5e5 // 容量 5 万股 < 请求 10 万股 ⇒ 会被参与率裁
+		gotClipped, err := Clip(clipped, bounds)
+		require.NoError(t, err)
+		require.True(t, gotClipped.Clipped)
+
+		gotPlain, err := Clip(baseRequest(), bounds)
+		require.NoError(t, err)
+		require.False(t, gotPlain.Clipped)
+
+		assert.Equal(t, gotPlain.BoundsHash, gotClipped.BoundsHash)
+		assert.Equal(t, gotPlain.BoundsVersion, gotClipped.BoundsVersion)
+	})
+}

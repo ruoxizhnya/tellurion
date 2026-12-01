@@ -18,6 +18,7 @@ package backtest
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -817,4 +818,61 @@ func engineVersionWithSource() (version, source string) {
 		return v, EngineVersionSourceModule
 	}
 	return engineVersionDevel, EngineVersionSourceNone
+}
+
+// ── V-33.P4（E-V33-3）：裁剪边界身份进 provenance ──────────────────
+//
+// 为什么要进 provenance：回测结果里的每个成交量都是「被某一版参数边界裁过」的
+// 产物。只记版本号时，有人原地改数值却不换版本，两次 run 的差异就无从归因；只记
+// hash 时，又说不出是哪一版。两者一起记，「这笔量是被哪一版、哪一组数值裁的」
+// 才可回答。版本缺失/边界非法一律**拒绝**（fail-closed）——「跑完了但不知道
+// 用的哪套边界」不是可接受的 provenance。
+//
+// 与 `NormalizationProvenance` 同构（构造器 + Empty + Fingerprint + Validate），
+// 且同样不接受手工拼装：字段由 `risk.Bounds` 推导，避免有人拼出「版本对、hash 错」。
+
+// ClipProvenance 描述一次 run 实际使用的裁剪边界身份。
+type ClipProvenance struct {
+	// BoundsVersion 是参数包边界版本（`risk.Bounds.BoundsVersion`）。
+	BoundsVersion string `json:"bounds_version"`
+	// BoundsHash 是边界数值的内容摘要（sha256 hex，`risk.Bounds.VersionHash`）。
+	BoundsHash string `json:"bounds_hash"`
+}
+
+// NewClipProvenance 从边界构造 provenance；边界不可用（缺版本/数值非法）即错误。
+func NewClipProvenance(bounds risk.Bounds) (ClipProvenance, error) {
+	if err := bounds.Validate(); err != nil {
+		return ClipProvenance{}, err
+	}
+	return ClipProvenance{
+		BoundsVersion: bounds.BoundsVersion,
+		BoundsHash:    bounds.VersionHash(),
+	}, nil
+}
+
+// Empty 报告本 run 是否没有做参数包裁剪（零值 = 未接线）。
+func (p ClipProvenance) Empty() bool {
+	return p.BoundsVersion == "" && p.BoundsHash == ""
+}
+
+// Validate 校验身份完整：两个字段都必须有，hash 必须是 64 位 hex。
+func (p ClipProvenance) Validate() error {
+	if p.BoundsVersion == "" {
+		return errors.New("backtest: 裁剪 provenance 缺少 bounds_version —— 没有版本号的边界无法审计（V-33.P4）")
+	}
+	if len(p.BoundsHash) != 64 {
+		return fmt.Errorf("backtest: 裁剪 provenance 的 bounds_hash 必须是 64 位 sha256 hex，得到 %q", p.BoundsHash)
+	}
+	if _, err := hex.DecodeString(p.BoundsHash); err != nil {
+		return fmt.Errorf("backtest: 裁剪 provenance 的 bounds_hash 不是合法 hex：%w", err)
+	}
+	return nil
+}
+
+// Fingerprint 返回进快照/比对用的稳定串；零值返回空串。
+func (p ClipProvenance) Fingerprint() string {
+	if p.Empty() {
+		return ""
+	}
+	return "clip:" + p.BoundsVersion + "@" + p.BoundsHash
 }

@@ -52,6 +52,11 @@
 - `E-V34-2` — 参与率与成交量上限：`floor(ADT×cap)` 切分、限内不裁、未知 ADT 拒绝
   （`pkg/risk` 入口 `TestParticipationCap`，破坏验证留痕；静态唯一入口腿归
   `internal/repoguard` 的 I-V33.P3，本批不重复实现）
+- `E-V33-3` — 裁剪版本审计：结果自带 `bounds_version` + 内容摘要（sha256），
+  数值被原地改而版本没换时 hash 必变；缺版本拒绝；provenance 侧
+  `pkg/backtest.ClipProvenance` 校验身份形状
+  （`pkg/risk` 入口 `TestClipAudit` + `pkg/backtest` 入口 `TestClipProvenance`，
+  破坏验证留痕）
 
 ## 归类订正与说明
 

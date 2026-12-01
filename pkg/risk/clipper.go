@@ -19,8 +19,11 @@ package risk
 // 不得被当成「无流动性约束」。
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
+	"strconv"
 )
 
 // Bounds 是参数包的硬边界（`parameter_bounds` 规则在 core 执行侧的最小字段集）。
@@ -56,6 +59,24 @@ func (b Bounds) Validate() error {
 	return nil
 }
 
+// VersionHash 返回边界**内容**的稳定摘要（sha256 hex）。
+//
+// 版本号是人写的标签，hash 是实际数值的指纹，两者缺一不可：
+//   - 只有版本号：有人原地改数值却不换版本，审计上两次裁剪看起来「同一版」；
+//   - 只有 hash：能发现数值变了，但说不出「这是哪一版」。
+//
+// 规范化串用 strconv 的最短往返格式（'g', -1），保证同一份数值在任何平台上
+// 得到同一个 hash；改数值语义必须换版本号（`Validate` 只挡空版本，
+// 「改了就换版本」是人必须遵守的纪律，hash 是发现违约的手段）。
+func (b Bounds) VersionHash() string {
+	canonical := "version=" + b.BoundsVersion +
+		"|max_weight=" + strconv.FormatFloat(b.MaxPositionWeight, 'g', -1, 64) +
+		"|max_leverage=" + strconv.FormatFloat(b.MaxLeverage, 'g', -1, 64) +
+		"|participation=" + strconv.FormatFloat(b.ParticipationCap, 'g', -1, 64)
+	sum := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(sum[:])
+}
+
 // ClipRequest 是一次「参数包进入执行前」的裁剪请求。
 //
 // `TargetWeight` 是策略给出的目标权重（研究/模型侧），`ADT` 是当日可交易量的口径
@@ -77,6 +98,13 @@ type ClipResult struct {
 	Quantity float64
 	Clipped  bool
 	Reasons  []string
+	// BoundsVersion / BoundsHash 是**产生本次结果**的边界身份（I-V33.P4）。
+	//
+	// 审计问题永远是「这笔成交量是被哪一版、哪一组数值裁出来的」：只留版本号时，
+	// 原地改数值的边界无法被发现；只留 hash 时，说不清是哪一版。两者随结果一起
+	// 走，provenance 才有东西可记（`pkg/backtest.ClipProvenance`）。
+	BoundsVersion string
+	BoundsHash    string
 }
 
 // ClipFailure 是裁剪失败的结构化原因：`Gate` 指出是哪道闸门拒的。
@@ -121,7 +149,12 @@ func Clip(req ClipRequest, bounds Bounds) (ClipResult, error) {
 		return ClipResult{}, failClip(GateBounds, "risk: 权益 %v 非正 —— 无法把权重折成股数（不能当作「权重为 0」放行）", req.Equity)
 	}
 
-	res := ClipResult{Symbol: req.Symbol, Weight: req.TargetWeight}
+	res := ClipResult{
+		Symbol:        req.Symbol,
+		Weight:        req.TargetWeight,
+		BoundsVersion: bounds.BoundsVersion,
+		BoundsHash:    bounds.VersionHash(),
+	}
 
 	// ① 单票权重上限：超出即裁到上限（这是「裁剪」，不是拒绝：目标过大是可裁的）。
 	if res.Weight > bounds.MaxPositionWeight {
