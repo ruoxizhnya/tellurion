@@ -167,7 +167,7 @@ type SignalProvider interface {
 | 1 | 双跑对齐容差阈值（分指标） | 阶段 2 实验（K15） | ✅ 已关闭（K15 实测定，见 [k15-dualrun-report.md](k15-dualrun-report.md)：total_return/annual ≤0.2%、sharpe/sortino/calmar ≤0.05 绝对、maxDD ≤0.5%；win_rate 与 total_trades **不设硬阈**（K16 ① 裁决：两者同出 `calculateTradeMetrics` 配对算法，total_trades 另对 Direction 词汇表敏感——实测 +82% flake，真数据 +1.85% 是小样本运气），笔数守恒改由 fills 对账腿 \|Δ\|≤5% 执法（`cmd/dualrun/gate.go`）。执法者 = `cmd/dualrun -gate`，已进 CI `align-gate` job，改阈值必须同步 K15 报告 + 本表） |
 | 2 | 侧车通道选型（HTTP vs gRPC vs Redis Streams） | K13 | ✅ 已关闭（见 §8.1） |
 | 3 | Parquet 导出复权口径与 `ohlcv_daily_qfq` 映射 | K13 | ✅ 已关闭（见 §8.2） |
-| 4 | NT 版本锁定 / 升级跟随策略 | 阶段 2 前 | PoC 已钉 `2.0.0rc6`；升级跟随策略未决 |
+| 4 | NT 版本锁定 / 升级跟随策略 | 阶段 2 前 | 现状：pin 已随 rc7–rc9 升到 `2.0.0rc9`（2026-12-01，`8523ce3`；逐条评估与下一次升级清单见 core 仓 [`nt-sidecar/docs/nt-2.0.0rc9-upgrade.md`](../../../nt-sidecar/docs/nt-2.0.0rc9-upgrade.md)），锁定纪律 = 精确 pin、不追 nightly；**正式版（v2.0.0 final）的升级跟随策略仍未决**，等 final 按同一清单再走一遍 |
 | 5 | ST/新股限制、集合竞价是否进适配器最小规则集 | K14 按双跑需要裁决 | ✅ 已关闭（见 §8.4） |
 | 6 | 侧车部署形态（compose 服务 vs 独立进程）与监控口径 | 决策门后（K16） | ✅ 已关闭（K16 ② 裁决，见 §8.6：生产 = 宿主独立进程，Docker Desktop 下容器形态「健康检查绿但宿主拒连」实测否决；监控 = `nt_sidecar_calls_total{outcome}` + `nt_sidecar_call_duration_seconds{outcome}`，回退=0 由测试执法） |
 

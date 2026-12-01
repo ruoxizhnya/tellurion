@@ -145,6 +145,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **施工记录（2026-12-01，`8523ce3`）**：三处 pin + README 改 rc9；`engine.py` 与 `tests/test_k14_replay.py` 的 `BacktestDataConfig` 改 `catalog=DataCatalogConfig(path=…)`；新增 [`nt-sidecar/docs/nt-2.0.0rc9-upgrade.md`](../nt-sidecar/docs/nt-2.0.0rc9-upgrade.md)（208 条破坏性变更逐条影响判定 + rc6↔rc9 等价性证据 + 下一次升级的检查清单）。
   - **实测证据**：容器 `108 passed / 37 subtests`（3.42s）；宿主 venv `Ran 108 tests … OK`（2.797s）；冒烟 `/healthz` `{"status":"ok","kernel":"nautilus"}`、回测 200 `completed` `total_return=0.2133` `orders=2` `trades=2` `equity_points=261`；镜像内 `2.0.0rc9 / 3.13.18`。rc6↔rc9 两腿载荷逐字节相同（`buy_and_hold` total_return 0.2133 / Sharpe 4.141548856416198 / 期末净值 1213300.0 / trades 2 / equity 261；`weight_replay` total_return −0.022411020000000018 / 期末净值 977588.98 / trades 3 / equity 22）。
   - **未覆盖（如实）**：K15 `dualrun -gate` 双腿未重跑（门的两侧输入已被「载荷逐字节相同」证明未变；重跑需 Go 侧构建 + 隔离栈，属并行会话可能改动的 area）；`tools/export_bars.py` 真取数未跑（需 Postgres + `ohlcv_daily_qfq`，且会改写 gitignore 的 `catalog/`；rc9 写入路径由 `test_k14_replay` 覆盖）；compose 的 `network host` 容器形态未实跑（与版本无关的既有 Windows Docker Desktop 限制，冒烟走宿主形态）。
+  - **文档口径对齐（2026-12-01 复核）**：`nt-sidecar/sidecar/engine.py` 两处 `Money`/`equity` 注释的版本标注改 rc9 实测；本文档设计 §8 未决表第 4 行改为「pin 已到 rc9、正式版跟随策略仍未决」；docs 仓 `guides/nt-sidecar-operations.md` 的过期 pin / 测试条数 / Python 区间同步更正（该仓另提）。复跑证据：宿主 venv（Python 3.13.17 + rc9）`Ran 108 tests … OK`、`go test -count=1 ./pkg/backtest/nautilus/...` ok。
 
 ### CORE-BACKTEST-ASYNC-WRITETIMEOUT · 同步回测响应 60s 写超时导致大池长区间 EOF [P1] ✅ 2026-11-30（`cd02b6c`）
 

@@ -21,7 +21,7 @@ omitted rather than approximated, so nothing in the response is invented.
 NT 原始统计暴露在 ``nt_stats``，不再冒充 ``total_return``。
 
 期末市值净值取自 ``BacktestNode.get_engine_portfolio(run_config_id).equity(venue)``
-（NT 2.0.0rc6 实测：``{Currency: Money}``，``Money.as_double()`` 取数）。
+（NT 2.0.0rc9 实测、rc6 同构：``{Currency: Money}``，``Money.as_double()`` 取数）。
 """
 
 from __future__ import annotations
@@ -280,7 +280,7 @@ def _safe_portfolio(node: Any, run_config_id: str) -> Any | None:
 def _end_equity(portfolio: Any, venue: str) -> float | None:
     """Mark-to-market account equity at the end of the run.
 
-    ``Portfolio.equity(venue)`` returns ``{Currency: Money}`` (NT 2.0.0rc6),
+    ``Portfolio.equity(venue)`` returns ``{Currency: Money}`` (NT 2.0.0rc9),
     i.e. cash + open-position market value — the same notion the Go kernel puts
     in ``PortfolioValue.TotalValue`` (tracker.go:948).
     """
