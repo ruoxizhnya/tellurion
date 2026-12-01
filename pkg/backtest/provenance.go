@@ -876,3 +876,169 @@ func (p ClipProvenance) Fingerprint() string {
 	}
 	return "clip:" + p.BoundsVersion + "@" + p.BoundsHash
 }
+
+// ── V-06.P4（E-V06-1）：随机过程估计器进 provenance ──────────────────
+//
+// 为什么估计器也要留身份：OU 的 θ / 半衰期是**被消费的数值结论**（V-06.P3 的均值
+// 回归过滤据此改写趋势），而参数由 kit `statistics/process` 估计。只记参数不记
+// 「哪版估计器、多大窗口、步长多少」时，kit 升级改了估计语义、或窗口口径变了，
+// 两次 run 的参数差异就无从归因 —— 跨版本结果也不该被当作可直接比较。
+//
+// 与 `NormalizationProvenance` / `ClipProvenance` 同构（构造器 + Empty + Validate +
+// Fingerprint），且**缺版本即错误**：没有估计器版本的参数快照不是身份，是噪音。
+
+const (
+	// ProcessEstimatorOU 是 OU 估计器的标识（kit `statistics/process` 的 FitOU）。
+	ProcessEstimatorOU = "process:ou"
+	// ProcessEstimatorVersionOU 是 core 侧声明消费的估计口径版本。
+	//
+	// 什么时候必须升：kit 改了 `FitOU`/`Diagnose` 的数值语义、或本仓改了估计窗 /
+	// 步长 / 诊断门槛 —— 任何会让同一份数据得出不同参数的变化。升版本之后旧 run 的
+	// 参数与新 run **不可直接比较**（这正是记它的目的）。
+	ProcessEstimatorVersionOU = "ou-ar1-diagnose-v1"
+)
+
+// ProcessEstimateInput 是构造过程估计 provenance 的输入（不依赖风控包类型）。
+//
+// 用中性结构而不是直接收 `risk.MeanReversionEstimate`：provenance 是身份，
+// 不该随读面结构体的字段增减而变，也不该让本包为了一个构造器去耦合估算实现。
+type ProcessEstimateInput struct {
+	// Estimator / EstimatorVersion 是估计器身份；版本为空一律拒绝。
+	Estimator        string
+	EstimatorVersion string
+	// KitVersion 是估计器所在模块（tellurion-kit）的版本，缺失记 "unknown"。
+	KitVersion string
+	// Window 是每个标的的估计窗（交易日），Dt 是采样步长（日）。
+	Window int
+	Dt     float64
+	// Status 是 ok / unavailable；unavailable 时参数必须为零值。
+	Status string
+	// SymbolsEvaluated / SymbolsUsable 是参与估计与给出可用估计的标的数。
+	SymbolsEvaluated int
+	SymbolsUsable    int
+	// MeanReversion / HalfLifeDays 只在 Status=ok 时有值。
+	MeanReversion float64
+	HalfLifeDays  float64
+	// Reasons 是不可用原因（Status=unavailable 时应有内容）。
+	Reasons []string
+}
+
+// ProcessEstimateProvenance 描述一次 run 里被消费的随机过程估计身份。
+type ProcessEstimateProvenance struct {
+	Estimator        string   `json:"estimator"`
+	EstimatorVersion string   `json:"estimator_version"`
+	KitVersion       string   `json:"kit_version,omitempty"`
+	Window           int      `json:"window"`
+	Dt               float64  `json:"dt"`
+	Status           string   `json:"status"`
+	SymbolsEvaluated int      `json:"symbols_evaluated"`
+	SymbolsUsable    int      `json:"symbols_usable"`
+	MeanReversion    float64  `json:"mean_reversion"`
+	HalfLifeDays     float64  `json:"half_life_days"`
+	Reasons          []string `json:"reasons,omitempty"`
+}
+
+// NewProcessEstimateProvenance 构造 provenance；缺版本 / 参数非法一律错误（fail-closed）。
+func NewProcessEstimateProvenance(in ProcessEstimateInput) (ProcessEstimateProvenance, error) {
+	p := ProcessEstimateProvenance{
+		Estimator:        strings.TrimSpace(in.Estimator),
+		EstimatorVersion: strings.TrimSpace(in.EstimatorVersion),
+		KitVersion:       strings.TrimSpace(in.KitVersion),
+		Window:           in.Window,
+		Dt:               in.Dt,
+		Status:           strings.TrimSpace(in.Status),
+		SymbolsEvaluated: in.SymbolsEvaluated,
+		SymbolsUsable:    in.SymbolsUsable,
+		MeanReversion:    in.MeanReversion,
+		HalfLifeDays:     in.HalfLifeDays,
+		Reasons:          append([]string(nil), in.Reasons...),
+	}
+	if p.KitVersion == "" {
+		p.KitVersion = kitModuleVersion()
+	}
+	if err := p.Validate(); err != nil {
+		return ProcessEstimateProvenance{}, err
+	}
+	return p, nil
+}
+
+// Empty 报告是否没有估计身份（零值 = 本 run 没接 OU 估计）。
+func (p ProcessEstimateProvenance) Empty() bool {
+	return p.Estimator == "" && p.EstimatorVersion == "" && p.Status == ""
+}
+
+// Validate 校验身份完整：估计器与版本必填、窗口/步长为正、可用时参数必须有效、
+// 不可用时参数必须为零（防止把「没估出来」伪装成一组看起来正常的数）。
+func (p ProcessEstimateProvenance) Validate() error {
+	if p.Empty() {
+		return nil // 未接线：由调用方决定是否算缺口，不在这里拒绝零值
+	}
+	if p.Estimator == "" {
+		return errors.New("backtest: 过程估计 provenance 缺 estimator —— 没有估计器名无法归因（V-06.P4）")
+	}
+	if p.EstimatorVersion == "" {
+		return fmt.Errorf("backtest: 过程估计 provenance 缺 estimator_version（%s）—— 缺版本拒绝晋级（V-06.P4）", p.Estimator)
+	}
+	if p.Window <= 0 {
+		return fmt.Errorf("backtest: 过程估计 provenance 的 window 必须为正，得到 %d（没有窗口的估计无法复算）", p.Window)
+	}
+	if !(p.Dt > 0) || math.IsNaN(p.Dt) || math.IsInf(p.Dt, 0) {
+		return fmt.Errorf("backtest: 过程估计 provenance 的 dt 必须为正有限值，得到 %v", p.Dt)
+	}
+	if p.SymbolsUsable < 0 || p.SymbolsEvaluated < p.SymbolsUsable {
+		return fmt.Errorf("backtest: 过程估计 provenance 的标的技术不一致（evaluated=%d usable=%d）",
+			p.SymbolsEvaluated, p.SymbolsUsable)
+	}
+	switch p.Status {
+	case risk.RegimeEstimateOK:
+		if !(p.MeanReversion > 0) || math.IsNaN(p.MeanReversion) || math.IsInf(p.MeanReversion, 0) {
+			return fmt.Errorf("backtest: 估计状态为 ok 时 mean_reversion 必须为正有限值，得到 %v", p.MeanReversion)
+		}
+		if !(p.HalfLifeDays > 0) || math.IsNaN(p.HalfLifeDays) || math.IsInf(p.HalfLifeDays, 0) {
+			return fmt.Errorf("backtest: 估计状态为 ok 时 half_life_days 必须为正有限值，得到 %v", p.HalfLifeDays)
+		}
+	case risk.RegimeEstimateUnavailable:
+		if p.MeanReversion != 0 || p.HalfLifeDays != 0 {
+			return fmt.Errorf("backtest: 估计状态为 unavailable 时不得携带参数（θ=%v, 半衰期=%v；V-06.P5 禁止塞默认值）",
+				p.MeanReversion, p.HalfLifeDays)
+		}
+	default:
+		return fmt.Errorf("backtest: 过程估计 provenance 的 status %q 不是 %s/%s",
+			p.Status, risk.RegimeEstimateOK, risk.RegimeEstimateUnavailable)
+	}
+	return nil
+}
+
+// Fingerprint 返回进快照/比对用的稳定串；零值返回空串。
+func (p ProcessEstimateProvenance) Fingerprint() string {
+	if p.Empty() {
+		return ""
+	}
+	return fmt.Sprintf("process:%s@%s|kit=%s|w=%d|dt=%g|status=%s|n=%d/%d|theta=%.6g|hl=%.6g",
+		p.Estimator, p.EstimatorVersion, p.KitVersion, p.Window, p.Dt, p.Status,
+		p.SymbolsUsable, p.SymbolsEvaluated, p.MeanReversion, p.HalfLifeDays)
+}
+
+// kitModuleVersion 从构建信息里取 tellurion-kit 的模块版本；取不到返回 "unknown"。
+//
+// 为什么不写常量：kit 的版本必须来自构建实况（`-ldflags`/模块信息），写死一个
+// 常量就变成「以为升了、其实没升」。取不到时说 unknown，而不是猜一个像样的值。
+func kitModuleVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	for _, dep := range info.Deps {
+		if dep == nil || dep.Path != "github.com/ruoxizhnya/tellurion-kit" {
+			continue
+		}
+		if dep.Replace != nil && dep.Replace.Version != "" {
+			return dep.Replace.Version
+		}
+		if dep.Version == "" {
+			return "unknown"
+		}
+		return dep.Version
+	}
+	return "unknown"
+}

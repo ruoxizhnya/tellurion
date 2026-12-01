@@ -1333,10 +1333,12 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 		// weekly / monthly 的成交就取决于你周几跑（详见 TASKS.md P1-12）。
 		state.Tracker.SetAsOf(date)
 
-		regime, err := e.detectRegime(ctx, marketDataCache)
+		assessment, assessErr := e.assessRegime(ctx, marketDataCache)
 		regimeFallback := false
-		if err != nil {
-			logger.Warn().Err(err).Msg("Failed to detect market regime, using default")
+		var regime *cdom.MarketRegime
+		var processEstimate btstate.MeanReversionObservation
+		if assessErr != nil {
+			logger.Warn().Err(assessErr).Msg("Failed to detect market regime, using default")
 			regimeFallback = true
 			regime = &cdom.MarketRegime{
 				Trend:      "sideways",
@@ -1344,16 +1346,34 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 				Sentiment:  0.0,
 				Timestamp:  date,
 			}
+			// 整天检测失败时**没有产生估计**：不记一条空的 unavailable（那会把
+			// 「检测挂了」和「估计不可用」混成同一件事，还会让估计面重复记账）。
+			// 这条缺口由 `Fallback` 记录；估计面的 unavailable 只表示
+			// 「regime 判定成功、但 OU 没估出来」（V-06.P5）。
+		} else {
+			regime = assessment.Regime
+			processEstimate = btstate.MeanReversionObservation{
+				Status:           assessment.MeanReversion.Status,
+				Reasons:          assessment.MeanReversion.Reasons,
+				Window:           assessment.MeanReversion.Window,
+				Dt:               risk.RegimeProcessDt,
+				SymbolsEvaluated: assessment.MeanReversion.SymbolsEvaluated,
+				SymbolsUsable:    assessment.MeanReversion.SymbolsUsable,
+				MeanReversion:    assessment.MeanReversion.MeanReversion,
+				HalfLifeDays:     assessment.MeanReversion.HalfLifeDays,
+				Filtered:         assessment.MeanReversion.Filtered,
+			}
 		}
 		// CORE-V2-P2A-A：把当日观测连同「是否回落默认值」一起留下 ——
 		// 只留 Trend/Volatility 的话，「一整年 sideways」分不清是市场如此
 		// 还是检测一直失败。
 		regimeObservations = append(regimeObservations, btstate.RegimeObservation{
-			Date:       date,
-			Trend:      regime.Trend,
-			Volatility: regime.Volatility,
-			Sentiment:  regime.Sentiment,
-			Fallback:   regimeFallback,
+			Date:          date,
+			Trend:         regime.Trend,
+			Volatility:    regime.Volatility,
+			Sentiment:     regime.Sentiment,
+			Fallback:      regimeFallback,
+			MeanReversion: processEstimate,
 		})
 
 		// QT-23：当日可交易名单 = 在市名单 − 停牌。它只用于「今天能做什么」，
@@ -1724,6 +1744,19 @@ func dateRangeBounds(bars []domain.OHLCV, start, end time.Time) (int, int) {
 // (injected by both production entrypoints); the remote HTTP fallback was
 // removed in CORE-RISK-REMOTE-FALLBACK-DEAD.
 func (e *Engine) detectRegime(ctx context.Context, marketData map[string][]domain.OHLCV) (*cdom.MarketRegime, error) {
+	assessment, err := e.assessRegime(ctx, marketData)
+	if err != nil {
+		return nil, err
+	}
+	return assessment.Regime, nil
+}
+
+// assessRegime 是 detectRegime 的 V-06 版本：除 regime 外一并给出 OU 估计的可用性
+// （V-06.P3 的消费点 + V-06.P5 的失败口径）。
+//
+// 保留 detectRegime 是给只关心 `*MarketRegime` 的调用方与既有用例；两者走同一条
+// 装配路径，不允许出现「一个带估计、一个不带」的两套实现。
+func (e *Engine) assessRegime(ctx context.Context, marketData map[string][]domain.OHLCV) (*risk.RegimeAssessment, error) {
 	// 拼接顺序必须确定：allData 的顺序会进到 DetectRegime 的统计里
 	// （浮点求和、均线），进而改变仓位倍数的判断 —— 顺序一变，同一天
 	// 买卖的数量就不同，回测不可复现（P1-14）。
@@ -1733,12 +1766,16 @@ func (e *Engine) detectRegime(ctx context.Context, marketData map[string][]domai
 	}
 
 	if len(allData) < 20 {
-		return &cdom.MarketRegime{
-			Trend:      "sideways",
-			Volatility: "medium",
-			Sentiment:  0.0,
-			// 同上：不用墙钟。取不到就留零值 —— 假日期比没日期更危险。
-			Timestamp: strategy.LatestBarDate(marketData),
+		// 行情不足以做任何判定：regime 回默认，**不产生估计观测**（估计窗口径都
+		// 还没有，记一条无窗的 unavailable 会让 run 级 provenance 变成非法）。
+		return &risk.RegimeAssessment{
+			Regime: &cdom.MarketRegime{
+				Trend:      "sideways",
+				Volatility: "medium",
+				Sentiment:  0.0,
+				// 同上：不用墙钟。取不到就留零值 —— 假日期比没日期更危险。
+				Timestamp: strategy.LatestBarDate(marketData),
+			},
 		}, nil
 	}
 
@@ -1747,11 +1784,11 @@ func (e *Engine) detectRegime(ctx context.Context, marketData map[string][]domai
 	e.mu.RUnlock()
 
 	if rm != nil {
-		regime, err := rm.DetectRegime(ctx, allData)
+		assessment, err := rm.AssessRegime(ctx, allData)
 		if err != nil {
-			return nil, apperrors.Wrap(err, apperrors.ErrCodeInternal, "in-process regime detection failed", "detectRegime")
+			return nil, apperrors.Wrap(err, apperrors.ErrCodeInternal, "in-process regime detection failed", "assessRegime")
 		}
-		return regime, nil
+		return assessment, nil
 	}
 
 	return nil, apperrors.Wrap(errors.New("in-process RiskManager is not configured"), apperrors.ErrCodeInternal,

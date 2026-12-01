@@ -340,6 +340,25 @@ func (rm *RiskManager) DetectRegime(ctx context.Context, ohlcv []domain.OHLCV) (
 	return regime, nil
 }
 
+// AssessRegime 在 regime 判定之外，把 OU 均值回归估计的可用性一并给出（V-06.P3/P5）。
+//
+// `DetectRegime` 的签名是冻结契约（`domain.RiskManager`），只能给 `*MarketRegime`；
+// 需要「这次估计到没估出来」的调用方（回测的 run 收尾监控、provenance 快照）走这里，
+// 而不是从三个字符串反推。
+func (rm *RiskManager) AssessRegime(ctx context.Context, ohlcv []domain.OHLCV) (*RegimeAssessment, error) {
+	if len(ohlcv) < rm.config.SlowMAPeriod {
+		rm.logger.Error().
+			Int("required", rm.config.SlowMAPeriod).
+			Int("available", len(ohlcv)).
+			Msg("insufficient data for regime detection")
+		return nil, kiterrors.DataQuality(
+			fmt.Sprintf("insufficient data for regime detection: need %d, got %d", rm.config.SlowMAPeriod, len(ohlcv)),
+			"AssessRegime",
+		)
+	}
+	return rm.regimeDetector.AssessRegime(ctx, ohlcv)
+}
+
 // CheckStopLoss checks positions for stop loss and take profit triggers.
 func (rm *RiskManager) CheckStopLoss(ctx context.Context, positions []domain.Position, prices map[string]float64) ([]domain.StopLossEvent, error) {
 	rm.logger.Debug().

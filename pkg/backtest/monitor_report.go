@@ -42,6 +42,7 @@ func buildRunMonitorReport(
 	if len(regimeObs) == 0 {
 		report.Unavailable = append(report.Unavailable, "regime_observations_missing")
 	}
+	report.Process = summarizeProcessEstimates(regimeObs)
 
 	returns := dailyReturns(values)
 	report.Performance = summarizePerformance(values, returns)
@@ -71,6 +72,19 @@ func buildRunMonitorReport(
 			report.Drift.Message = r.Message
 			break // 一次收尾只报一条：多条会让读面难以判断「主因」
 		}
+	}
+
+	// V-06.P3/P4：过程估计的缺口排在监控自身的三段之后 ——
+	// 漂移/regime 是「本 run 的结论」，估计身份是「结论用的是什么」，
+	// 读面先看结论再看口径。
+	//
+	// 只把「身份不合法」升级成 run 级缺口：估计不可用是**被如实记录的结论**
+	// （`Process.Status=unavailable` + 原因 + 计数），它不该改写监控的总状态 ——
+	// 否则「OU 没估出来」会让一次漂移与指标都正常的 run 看起来像监控没接上。
+	// 而 provenance 缺版本/参数非法等于「不知道这些数是什么口径算的」，
+	// 那是身份缺失，必须响亮（V-06.P4 缺版本拒绝晋级）。
+	if report.Process.ProvenanceError != "" {
+		report.Unavailable = append(report.Unavailable, "process_provenance_invalid: "+report.Process.ProvenanceError)
 	}
 
 	report.Status = monitorStatus(report)
@@ -122,6 +136,84 @@ func summarizeRegime(obs []st.RegimeObservation) st.RegimeSummary {
 	summary.DominantVolatility = dominantKey(summary.VolatilityCounts)
 	summary.FirstDate = obs[0].Date.Format("2006-01-02")
 	summary.LastDate = obs[len(obs)-1].Date.Format("2006-01-02")
+	return summary
+}
+
+// summarizeProcessEstimates 汇总日观测里的 OU 估计可用性，并产出参数快照身份（V-06.P3/P4）。
+//
+// 口径：
+//   - 状态只认 `ok` / `unavailable` 两种日观测；两者都没有 ⇒ not_recorded（未接线），
+//     不冒充「不可用」也不冒充「健康」。
+//   - 参数取「每日中位数」的中位数；只在至少有一天可用时有值。
+//   - provenance 缺版本 / 参数非法 ⇒ `ProvenanceError` 非空，调用方据此把 run 的
+//     监控态降为 unavailable（缺身份的估计不得晋级为结论）。
+func summarizeProcessEstimates(obs []st.RegimeObservation) st.ProcessEstimateSummary {
+	summary := st.ProcessEstimateSummary{Status: st.ProcessStatusNotRecorded}
+
+	reversions := make([]float64, 0, len(obs))
+	halfLives := make([]float64, 0, len(obs))
+	window, dt := 0, 0.0
+
+	for _, o := range obs {
+		mr := o.MeanReversion
+		if mr.Window <= 0 {
+			// 没有窗口的观测不算「估过」：估计必须先有窗口才有口径可言。
+			// 这条防线保证「没产生估计」（判定没跑）不会被记成一条无窗的不可用，
+			// 进而把 run 级 provenance 弄成非法。
+			continue
+		}
+		switch mr.Status {
+		case st.ProcessStatusOK:
+			summary.DaysAvailable++
+			reversions = append(reversions, mr.MeanReversion)
+			halfLives = append(halfLives, mr.HalfLifeDays)
+		case st.ProcessStatusUnavailable:
+			summary.DaysUnavailable++
+			if len(mr.Reasons) > 0 {
+				summary.LastReasons = append([]string(nil), mr.Reasons...)
+			}
+		default:
+			continue
+		}
+		if mr.Filtered {
+			summary.FilteredDays++
+		}
+		if mr.Window > 0 {
+			window = mr.Window
+		}
+		if mr.Dt > 0 {
+			dt = mr.Dt
+		}
+	}
+
+	if summary.DaysAvailable == 0 && summary.DaysUnavailable == 0 {
+		return summary // 未接线：状态保持 not_recorded，provenance 留空
+	}
+	if len(reversions) == 0 {
+		summary.Status = st.ProcessStatusUnavailable
+	} else {
+		summary.Status = st.ProcessStatusOK
+		summary.MeanReversion = statistics.Median(reversions)
+		summary.HalfLifeDays = statistics.Median(halfLives)
+	}
+
+	provenance, err := NewProcessEstimateProvenance(ProcessEstimateInput{
+		Estimator:        ProcessEstimatorOU,
+		EstimatorVersion: ProcessEstimatorVersionOU,
+		Window:           window,
+		Dt:               dt,
+		Status:           summary.Status,
+		SymbolsEvaluated: summary.DaysAvailable + summary.DaysUnavailable,
+		SymbolsUsable:    summary.DaysAvailable,
+		MeanReversion:    summary.MeanReversion,
+		HalfLifeDays:     summary.HalfLifeDays,
+		Reasons:          summary.LastReasons,
+	})
+	if err != nil {
+		summary.ProvenanceError = err.Error()
+		return summary
+	}
+	summary.Provenance = provenance.Fingerprint()
 	return summary
 }
 

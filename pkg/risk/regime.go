@@ -36,10 +36,10 @@ const (
 	// 保持零值，但消费方必须先看 `Status`（`Available()`），再决定用不用那两个数。
 	RegimeEstimateUnavailable = "unavailable"
 
-	// regimeProcessDt 是 OU 估计的采样步长：1 个交易日。
+	// RegimeProcessDt 是 OU 估计的采样步长：1 个交易日。
 	// kit 的 process 不做日历换算（`dt` 必须显式给），这里把「一步 = 一日」定死，
 	// 半衰期因此直接以交易日计。
-	regimeProcessDt = 1.0
+	RegimeProcessDt = 1.0
 
 	// ouMinSeriesLength 是 kit `process` 的最小可估计长度：30 对相邻观测 ⇒ 31 个点。
 	// 低于它的标的直接跳过并计入原因，避免每个标的都抛一次同样的 ErrInsufficientData。
@@ -231,7 +231,7 @@ func (rd *RegimeDetector) estimateMeanReversion(ohlcv []domain.OHLCV) MeanRevers
 			failures["收盘价非正或非有限"]++
 			continue
 		}
-		fit, err := process.FitOU(logPrices, regimeProcessDt)
+		fit, err := process.FitOU(logPrices, RegimeProcessDt)
 		if err != nil {
 			failures[describeProcessError(err)]++
 			continue
