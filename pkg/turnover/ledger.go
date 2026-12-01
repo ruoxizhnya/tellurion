@@ -201,6 +201,49 @@ func (s *Source) Open(ctx context.Context, req OpenRequest) (DayState, error) {
 	return s.ledger.OpenDay(ctx, normalized)
 }
 
+// EnsureOpen 是**惰性开账**：当日没开账就先开，已开账就原样读回。
+//
+// 补的是手工单路径的缺口：`Open` 假定调用方已经知道「今天还没开」，
+// 而手工单没有那个调用方 —— 于是当日永远不开账，闸门只能一直以「未初始化」拒单。
+// 合成一步但**不降低纪律**：
+//   - 先过日历（与 `Open` 同一条路）：取数失败拒、日历不含当日拒，两者都**不落库**；
+//   - 已开账 ⇒ 只读回并核对权益/口径，**不重开**：同日拿一份新权益重开会把当日
+//     额度变大（`ErrDayAlreadyOpened`，与存储端同一条判据）；
+//   - 未开账（`ErrDayNotOpened`）⇒ 才落一次开账；
+//   - 读账的**其他**失败 ⇒ 拒，且不得退化成「读不到就当没开、去开一份」：
+//     数据库抖一下就会把当日已用清零。
+func (s *Source) EnsureOpen(ctx context.Context, req OpenRequest) (DayState, error) {
+	if s == nil || s.ledger == nil {
+		return DayState{}, ErrLedgerNotConfigured
+	}
+	if s.calendar == nil {
+		return DayState{}, ErrCalendarNotConfigured
+	}
+	normalized, err := req.Normalized()
+	if err != nil {
+		return DayState{}, err
+	}
+	if err := s.requireTradingDay(ctx, normalized.Day.TradeDate); err != nil {
+		return DayState{}, err
+	}
+
+	state, err := s.ledger.LoadDay(ctx, normalized.Day)
+	switch {
+	case err == nil:
+		if state.Equity != normalized.Equity || state.DailyFraction != normalized.DailyFraction {
+			return DayState{}, fmt.Errorf("%w（账户 %s / %s：已记 equity=%.10g fraction=%.10g，本次 equity=%.10g fraction=%.10g）",
+				ErrDayAlreadyOpened, normalized.Day.AccountID, FormatDate(normalized.Day.TradeDate),
+				state.Equity, state.DailyFraction, normalized.Equity, normalized.DailyFraction)
+		}
+		return state, nil
+	case errors.Is(err, ErrDayNotOpened):
+		return s.ledger.OpenDay(ctx, normalized)
+	default:
+		return DayState{}, fmt.Errorf("turnover: 惰性开账读账失败（%s/%s）：%w",
+			normalized.Day.AccountID, FormatDate(normalized.Day.TradeDate), err)
+	}
+}
+
 // RecordFill 记一笔成交。
 //
 // 不再查日历：能记账的前提是当日账已开，而开账时已经判过交易日；

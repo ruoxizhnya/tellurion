@@ -6,9 +6,11 @@ package risk
 // 一天之内反复调仓会把换手推到远超设计上限的水平 —— 成本被摊进净值，事后只能看到
 // 「这版策略比那版差」，看不到差在换手。
 //
-// 三条纪律：
+// 四条纪律：
 //   - **按日记账，不按墙钟**：`Reset(day, equity)` 显式开启新交易日并给出当日权益，
 //     不用 `time.Now`（同一份输入两次跑必须逐位一致，ADR-044 D3）；
+//   - **重启不归零**：已用额度来自账本（`Restore` 回填、`Reconcile` 对照），
+//     不是进程内存里的一个计数器从 0 起算；
 //   - **与裁剪器同一入口**：`ClipToBudget` 走 `OrderChain.EvaluateClip`（换手 →
 //     边界 → 流动性，顺序来自 `GateOrderSteps()`），调用方不需要自己把两套约束
 //     拼起来，也就不会拼错；
@@ -20,11 +22,31 @@ package risk
 
 import (
 	"fmt"
+	"math"
 	"time"
 )
 
 // ErrTurnoverBudgetExceeded 表示剩余预算连 1 股都放不下（拒绝而不是静默丢单）。
 var ErrTurnoverBudgetExceeded = fmt.Errorf("risk: 当日换手预算已用尽 —— 该笔参数包不可执行（V-35.P3）")
+
+// ErrTurnoverBudgetMismatch 表示账本读回的当日账与预算的**身份**不一致
+// （交易日 / 当日权益 / 日度比例）。
+//
+// 允许写进去等于允许「重启时换一份权益（或一份新口径）把当日额度变大」：
+// 当日额度在开账时冻结，之后的读回只能**原样**落到预算上。
+var ErrTurnoverBudgetMismatch = fmt.Errorf("risk: 账本读回与预算身份不一致 —— 拒绝回填（重启不得改变当日额度）")
+
+// ErrTurnoverBudgetDrift 表示内存已用额度与账本已用额度对不上。
+//
+// 两侧本是同一串成交的累加：差出一分钱就说明有一侧漏记或多记（成交没记账、
+// 记账没落库、或者预算被别的路径改过）。不得各信一个，也不得自行挑大的。
+var ErrTurnoverBudgetDrift = fmt.Errorf("risk: 内存已用额度与账本已用额度不一致（V-35.P3）")
+
+// turnoverUsedEpsilon 是「已用额度」两侧对照的容差。
+//
+// 只吸收求和顺序带来的尾差（两侧各自把同一串 float64 相加）；一分钱的差异必须红，
+// 所以取 1e-6，而不是把容差放成「一个最小价格变动」那种能吞掉真实缺口的量级。
+const turnoverUsedEpsilon = 1e-6
 
 // TurnoverBudget 是账户级日度换手预算。
 type TurnoverBudget struct {
@@ -122,3 +144,117 @@ func ClipToBudget(req ClipRequest, bounds Bounds, budget *TurnoverBudget) (ClipR
 	}
 	return chain.EvaluateClip(req, budget)
 }
+
+// LedgerDay 是账本里某一天的读回（与 `turnover.DayState` 同口径，字段一一对应）。
+//
+// `pkg/risk` 不 import `pkg/turnover`：预算是闸门侧的对象，账本是数据面的读面，
+// 由装配层把 `DayState` 搬成这一份。两侧因此也不会把错误哨兵打通 —— 「账本没开账」
+// 与「预算未初始化」是两句话，各自拒各自的。
+type LedgerDay struct {
+	Day           time.Time
+	Equity        float64
+	DailyFraction float64
+	Used          float64
+}
+
+// Restore 用账本读回**回填**当日预算：重启后的已用额度从库里的成交额之和起算，
+// 而不是从 0 起算 —— 归零等于当日额度凭空恢复。
+//
+// 四条纪律：
+//   - 未初始化时直接建立当日预算（这是重启的正常路径）；
+//   - 已初始化且是**同一天**：权益必须与已冻结的逐位一致（`ErrTurnoverBudgetMismatch`），
+//     换一份权益回填就是把当日额度悄悄变大；
+//   - 已初始化且是**更早的交易日**：拒绝 —— 额度不得倒回已经用掉的那一天；
+//   - 日度比例与预算自身口径不一致：拒绝 —— 比例也是开账时冻结的事实，配置漂移
+//     同样会放大当日额度。
+//
+// `Used` 超过当日上限**照收**：超限成交已是既成事实（与账本「超限照记」同口径），
+// 由 `Remaining()==0` / `Consume` 在下单前拒绝下一笔，而不是在回填时把事实改小。
+func (b *TurnoverBudget) Restore(reading LedgerDay) error {
+	if b == nil {
+		return fmt.Errorf("risk: 缺换手预算 —— 未装配不等于无约束")
+	}
+	day, err := reading.normalized()
+	if err != nil {
+		return err
+	}
+	if reading.DailyFraction != b.dailyFraction {
+		return fmt.Errorf("%w（当日口径已冻结为 %.10g，本次预算口径 %.10g）",
+			ErrTurnoverBudgetMismatch, reading.DailyFraction, b.dailyFraction)
+	}
+	if b.initialized {
+		switch {
+		case sameBudgetDay(b.day, day):
+			if b.equity != reading.Equity {
+				return fmt.Errorf("%w（当日权益已冻结为 %.10g，本次回填 %.10g）",
+					ErrTurnoverBudgetMismatch, b.equity, reading.Equity)
+			}
+		case day.Before(budgetDate(b.day)):
+			return fmt.Errorf("%w（当前预算是 %s，回填的是更早的 %s）",
+				ErrTurnoverBudgetMismatch,
+				budgetDate(b.day).Format("2006-01-02"), day.Format("2006-01-02"))
+		}
+	}
+	b.day = day
+	b.equity = reading.Equity
+	b.used = reading.Used
+	b.initialized = true
+	return nil
+}
+
+// Reconcile 用账本读回**核对**当前预算：交易日 / 权益 / 比例 / 已用四项都要对得上。
+//
+// 这是「内存里的已用与库内 `SUM(notional)` 不一致要红」的落点：成交记了账却没落库、
+// 落了库却没记账、或预算被别的路径改过，都表现为 `ErrTurnoverBudgetDrift`。
+// 核对**不改写**任何一侧 —— 改哪侧都要人裁决（库是成交事实，内存是闸门正在用的额度）。
+func (b *TurnoverBudget) Reconcile(reading LedgerDay) error {
+	if b == nil || !b.initialized {
+		return fmt.Errorf("risk: 换手预算未初始化 —— 没有可核对的已用额度（无预算不等于无约束）")
+	}
+	day, err := reading.normalized()
+	if err != nil {
+		return err
+	}
+	if reading.DailyFraction != b.dailyFraction {
+		return fmt.Errorf("%w（当日口径已冻结为 %.10g，本次预算口径 %.10g）",
+			ErrTurnoverBudgetMismatch, reading.DailyFraction, b.dailyFraction)
+	}
+	if !sameBudgetDay(b.day, day) {
+		return fmt.Errorf("%w（预算是 %s，账本是 %s）",
+			ErrTurnoverBudgetMismatch, budgetDate(b.day).Format("2006-01-02"), day.Format("2006-01-02"))
+	}
+	if b.equity != reading.Equity {
+		return fmt.Errorf("%w（预算权益 %.10g，账本权益 %.10g）",
+			ErrTurnoverBudgetMismatch, b.equity, reading.Equity)
+	}
+	if math.Abs(b.used-reading.Used) > turnoverUsedEpsilon {
+		return fmt.Errorf("%w（内存 %.6f，账本 %.6f，差 %.6f）",
+			ErrTurnoverBudgetDrift, b.used, reading.Used, b.used-reading.Used)
+	}
+	return nil
+}
+
+// normalized 校验一份账本读回，并把交易日折成 UTC 零点（与 PG 的 DATE 对齐）。
+func (r LedgerDay) normalized() (time.Time, error) {
+	if r.Day.IsZero() {
+		return time.Time{}, fmt.Errorf("risk: 账本读回缺交易日（零值会被读成 0001-01-01）")
+	}
+	if !positive(r.Equity) {
+		return time.Time{}, fmt.Errorf("risk: 账本读回的当日权益必须为正的有限值，得到 %v", r.Equity)
+	}
+	if !finite(r.DailyFraction) || !(r.DailyFraction > 0 && r.DailyFraction <= 1) {
+		return time.Time{}, fmt.Errorf("risk: 账本读回的日度比例必须落在 (0,1]，得到 %v", r.DailyFraction)
+	}
+	if !finite(r.Used) || r.Used < 0 {
+		return time.Time{}, fmt.Errorf("risk: 账本读回的当日已用必须是非负有限值，得到 %v", r.Used)
+	}
+	return budgetDate(r.Day), nil
+}
+
+// budgetDate 把任意时刻折成「该时刻所在日历日的 UTC 零点」，只看调用方时区里的年月日。
+func budgetDate(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
+func sameBudgetDay(a, b time.Time) bool { return budgetDate(a).Equal(budgetDate(b)) }

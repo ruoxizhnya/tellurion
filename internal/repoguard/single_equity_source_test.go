@@ -97,6 +97,7 @@ var singleEquityWhitelist = map[string]string{
 	"pkg/risk/firewall.go|decl FirewallRequest.Equity":       "FirewallRequest 是防火墙入参快照，Equity 原样转发给 ClipRequest（firewall.go:111），本包不产生权益（订正单据「firewall.go 无权益概念」一句）",
 	"pkg/risk/order_chain.go|decl OrderChainRequest.Equity":  "OrderChainRequest 是闸门链的入参快照（V-42.P4）：Equity 只作「权重↔股数」的分母，裁剪状态 clipState 不再另存一份（order_chain.go:331 只持有 req）；非正/非有限时换手与边界闸直接拒绝（order_chain.go:376/411），不累计、不派生、不持有曲线",
 	"pkg/risk/turnover_budget.go|decl TurnoverBudget.equity": "当日权益是 `Reset(day, equity)` 显式传入的账户事实（非正即拒，算不出来不当成「无预算」）；只用于换手比例换算与名义额↔权重换算（turnover_budget.go:127），不累计、不派生",
+	"pkg/risk/turnover_budget.go|decl LedgerDay.Equity":      "LedgerDay 是账本读回（`turnover.DayState` 的同口径搬运，`pkg/risk` 不 import 该包）：Equity 是当日**开账时已冻结**的账户事实，只用于回填/核对当日额度与身份比对（turnover_budget.go 的 Restore/Reconcile），本包不派生、不累计、不写第二套净值",
 	"pkg/risk/breaker.go|decl BreakerConfig.MaxDrawdown":     "熔断**阈值上限**（0.1 = 10%），不是实测回撤；单据列的「policy*.go 阈值」今天落在 BreakerConfig 与 contracts ParameterBounds，policy.go 无此字段",
 	"pkg/risk/breaker.go|decl BreakerInput.Equity":           "BreakerInput 是上游（tracker 状态机 / metrics 口径）算好的观测点入参；risk 只判阈值与接管、不重算（ADR-048 D6）",
 	"pkg/risk/breaker.go|decl BreakerInput.Drawdown":         "回撤观测值由 `metrics.CalculateMaxDrawdown` 口径算出后推入；本包不写第二套回撤公式（ADR-048 D1/D2）",
