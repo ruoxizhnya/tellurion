@@ -16,6 +16,7 @@
 ```
 $ go test ./pkg/strategy -run "TestFailFast|TestReadableError" -count=1
 ok  	tellurion/pkg/strategy	0.061s
+# exit code: 0
 ```
 
 ## 二、破坏点
@@ -53,6 +54,7 @@ $ go test ./pkg/strategy -run "TestFailFast|TestReadableError" -count=1
 --- FAIL: TestFailFast_ConstructionPath (0.00s)
 FAIL
 FAIL	tellurion/pkg/strategy	0.066s
+# exit code: 1
 ```
 
 关键断言命中（节选）：
@@ -75,6 +77,7 @@ $ SHA256(共享树 pkg/strategy/input_validation.go)      = D3F3085A2B938C0529EA
 $ SHA256(worktree pkg/strategy/input_validation.go)    = D3F3085A2B938C0529EA68388E2B76C5FB15E26F90370DA210361194A7AACE0D
 $ go test ./pkg/strategy -run "TestFailFast|TestReadableError" -count=1
 ok  	tellurion/pkg/strategy	0.061s
+# exit code: 0
 ```
 
 ## 五、收尾
