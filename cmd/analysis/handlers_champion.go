@@ -23,6 +23,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -41,6 +42,8 @@ const (
 	championCodeFreezeChainBroken      = "freeze_chain_broken"
 	championCodeFreezeStateUndecidable = "freeze_state_undecidable"
 	championCodeStageSourceUnavailable = "stage_source_unavailable"
+	championCodeStageNotFound          = "stage_not_found"
+	championCodeStageUnmapped          = "stage_unavailable"
 	championCodeInvalidStage           = "invalid_stage"
 	championCodeInvalidRequest         = "invalid_request"
 )
@@ -194,16 +197,16 @@ func (h *ChampionHandler) strategyStage(c *gin.Context) {
 		return
 	}
 	if h.stages == nil {
-		h.failStageSource(c, "阶段来源未接线（阶段归 strategy 登记面，core 不发明第二份状态）")
+		h.failStageLookup(c, errors.New("阶段来源未接线（阶段归 strategy 登记面，core 不发明第二份状态）"))
 		return
 	}
 	snapshot, err := h.stages.Snapshot(c.Request.Context(), strategyID)
 	if err != nil {
-		h.failStageSource(c, err.Error())
+		h.failStageLookup(c, err)
 		return
 	}
 	if strings.TrimSpace(string(snapshot.Stage)) == "" {
-		h.failStageSource(c, "登记面没有给出该策略的阶段")
+		h.failStageLookup(c, fmt.Errorf("%w: 登记面没有给出该策略的阶段", ErrChampionStageUnmapped))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -220,12 +223,12 @@ func (h *ChampionHandler) strategyTransition(c *gin.Context) {
 		return
 	}
 	if h.stages == nil {
-		h.failStageSource(c, "阶段来源未接线（阶段归 strategy 登记面，core 不发明第二份状态）")
+		h.failStageLookup(c, errors.New("阶段来源未接线（阶段归 strategy 登记面，core 不发明第二份状态）"))
 		return
 	}
 	snapshot, err := h.stages.Snapshot(c.Request.Context(), strategyID)
 	if err != nil {
-		h.failStageSource(c, err.Error())
+		h.failStageLookup(c, err)
 		return
 	}
 
@@ -269,10 +272,25 @@ func championStrategyParam(c *gin.Context) (string, bool) {
 	return strategyID, true
 }
 
-// failStageSource 把阶段读面的不可用统一翻成 503（不返回空阶段）。
-func (h *ChampionHandler) failStageSource(c *gin.Context, detail string) {
-	httpserver.FailCode(c, http.StatusServiceUnavailable, championCodeStageSourceUnavailable,
-		"阶段不可判定："+detail)
+// failStageLookup 把阶段读面的三类失败翻成**互不相似**的响应。
+//
+// 「未登记」（404）、「登记存在但投不出阶段」（503 + stage_unavailable）、
+// 「账本不可读」（503 + stage_source_unavailable）是三种不同的事实，任何
+// 一种都不得折算成 draft 或空阶段。
+func (h *ChampionHandler) failStageLookup(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, ErrChampionStageNotRegistered):
+		httpserver.FailCode(c, http.StatusNotFound, championCodeStageNotFound,
+			"策略未登记：账本里没有这条登记（未登记 ≠ draft）:"+err.Error())
+	case errors.Is(err, ErrChampionStageUnmapped):
+		h.logger.Warn().Err(err).Msg("登记存在但阶段不可投影")
+		httpserver.FailCode(c, http.StatusServiceUnavailable, championCodeStageUnmapped,
+			"登记存在但没有可投影的阶段（未映射 ≠ draft）:"+err.Error())
+	default:
+		h.logger.Error().Err(err).Msg("读阶段账本失败")
+		httpserver.FailCode(c, http.StatusServiceUnavailable, championCodeStageSourceUnavailable,
+			"阶段来源不可读："+err.Error())
+	}
 }
 
 // hasChampionRejection 报告决策里是否含指定拒绝码。

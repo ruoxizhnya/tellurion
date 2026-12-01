@@ -14,6 +14,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +26,9 @@ import (
 
 	"tellurion/internal/champion"
 )
+
+// errStageLedgerDown 模拟阶段账本读库失败（非哨兵错误 ⇒ 503 stage_source_unavailable）。
+var errStageLedgerDown = errors.New("stage ledger unavailable")
 
 // championFakeStore 是只读判据用的冻结日志替身（可注入任意读错误）。
 type championFakeStore struct {
@@ -259,6 +263,39 @@ func TestChampionHandlers(t *testing.T) {
 		}
 		if _, ok := body["stage"]; ok {
 			t.Fatalf("503 不得返回空阶段：%s", raw)
+		}
+	})
+
+	t.Run("未登记 404、不可投影 503、不可读 503 三者不同形", func(t *testing.T) {
+		path := "/api/champion/strategies/" + identity.StrategyRef + "/stage"
+
+		status, body, raw404 := championDoGet(t, newChampionTestRouter(openFreeze(t),
+			&championFakeStages{err: ErrChampionStageNotRegistered}), path)
+		if status != http.StatusNotFound || body["code"] != championCodeStageNotFound {
+			t.Fatalf("未登记应 404 + %s，实际 %d %s", championCodeStageNotFound, status, raw404)
+		}
+		if _, ok := body["stage"]; ok {
+			t.Fatalf("404 不得带阶段字段：%s", raw404)
+		}
+
+		status, body, rawUnmapped := championDoGet(t, newChampionTestRouter(openFreeze(t),
+			&championFakeStages{err: ErrChampionStageUnmapped}), path)
+		if status != http.StatusServiceUnavailable || body["code"] != championCodeStageUnmapped {
+			t.Fatalf("不可投影应 503 + %s，实际 %d %s", championCodeStageUnmapped, status, rawUnmapped)
+		}
+		if _, ok := body["stage"]; ok {
+			t.Fatalf("不可投影不得带阶段字段：%s", rawUnmapped)
+		}
+
+		status, body, rawUnreadable := championDoGet(t, newChampionTestRouter(openFreeze(t),
+			&championFakeStages{err: errStageLedgerDown}), path)
+		if status != http.StatusServiceUnavailable || body["code"] != championCodeStageSourceUnavailable {
+			t.Fatalf("账本不可读应 503 + %s，实际 %d %s", championCodeStageSourceUnavailable, status, rawUnreadable)
+		}
+
+		if raw404 == rawUnmapped || rawUnmapped == rawUnreadable || raw404 == rawUnreadable {
+			t.Fatalf("三种情形响应体必须互不相似：\n404=%s\nunmapped=%s\nunreadable=%s",
+				raw404, rawUnmapped, rawUnreadable)
 		}
 	})
 

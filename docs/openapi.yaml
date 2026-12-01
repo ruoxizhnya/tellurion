@@ -1515,8 +1515,26 @@ paths:
                   source:
                     type: string
                     enum: [registry]
+        '404':
+          description: |
+            策略未登记（code `stage_not_found`）：账本里没有这条登记。
+            **未登记 ≠ draft**，不得折算成草稿。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
         '503':
-          description: 阶段来源未接线或不可读（`stage_source_unavailable`）
+          description: |
+            阶段不可判定，code 区分两种事实：
+            - `stage_source_unavailable`：账本不可读或未接线；
+            - `stage_unavailable`：登记存在但状态投不出阶段（如 `retired`）。
+
+            两者都**不得**返回空阶段或默认 `draft`。
           content:
             application/json:
               schema:
@@ -1586,8 +1604,12 @@ paths:
                           type: string
         '400':
           description: 目标阶段不在阶段表内（`invalid_stage`）
+        '404':
+          description: 策略未登记（`stage_not_found`）
         '503':
-          description: 阶段来源未接线或不可读（`stage_source_unavailable`）
+          description: |
+            阶段不可判定：`stage_source_unavailable`（账本不可读/未接线）或
+            `stage_unavailable`（登记存在但状态投不出阶段）。
 
   /api/factor/registrations:
     get:

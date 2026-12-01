@@ -476,7 +476,7 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 			championFreeze, _ = champion.NewV1Freeze(freezeStore)
 		}
 	}
-	NewChampionHandler(championFreeze, nil, deps.Logger).RegisterRoutes(router)
+	NewChampionHandler(championFreeze, newFactorStageSource(factorLedger), deps.Logger).RegisterRoutes(router)
 	// SVC-CORE-DATA-RETIRE（2026-11-08）：QT-67 的交易日历 / 上市窗口只读端点
 	// 读 trading_calendar / stocks，两表已随数据面退役；该读面回归数据服务的
 	// 已登记路由（G3 逐条处置），本进程不再注册。
