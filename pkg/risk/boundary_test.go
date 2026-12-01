@@ -481,7 +481,10 @@ func TestBoundary_RegimeDetector_DetectRegime_SufficientData(t *testing.T) {
 	cfg := RegimeConfig{FastMAPeriod: 5, SlowMAPeriod: 10, VolLookback: 20}
 	rd := NewRegimeDetector(cfg, nopLogger)
 
-	ohlcv := makeOHLCV(25, 100.0) // upward trend
+	// 夹具必须是**真正**的单边上涨：`makeOHLCV` 的 0.5/日步长在 5/10 均线 + 2% 容差下
+	// 只做出约 1.1% 的快慢线差，够不到 bull 分支 —— 这也是这条断言此前被写成
+	// `t.Logf` 的原因：它从来没红过，所以从来没人发现夹具与预期不符（DD-10）。
+	ohlcv := risingOHLCV(25, 100.0, 0.01)
 	regime, err := rd.DetectRegime(context.Background(), ohlcv)
 	if err != nil {
 		t.Fatalf("DetectRegime error: %v", err)
@@ -495,10 +498,29 @@ func TestBoundary_RegimeDetector_DetectRegime_SufficientData(t *testing.T) {
 	if regime.Volatility == "" {
 		t.Error("regime Volatility is empty")
 	}
-	// Upward trend should be bull
+	// DD-10：单边上涨必须落 bull（不再用 Logf 软化，软化的断言等于没有判据）
 	if regime.Trend != "bull" {
-		t.Logf("trend = %q (expected bull for upward prices)", regime.Trend)
+		t.Errorf("单边上涨 trend = %q, want bull（DD-10 判据）", regime.Trend)
 	}
+}
+
+// risingOHLCV 生成每日按 dailyReturn 复利的单边上涨行情。
+func risingOHLCV(n int, start, dailyReturn float64) []domain.OHLCV {
+	out := make([]domain.OHLCV, n)
+	price := start
+	for i := 0; i < n; i++ {
+		price *= 1 + dailyReturn
+		out[i] = domain.OHLCV{
+			Symbol: "TEST",
+			Date:   time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, i),
+			Open:   price,
+			High:   price * 1.01,
+			Low:    price * 0.99,
+			Close:  price,
+			Volume: 1_000_000,
+		}
+	}
+	return out
 }
 
 // --- Test 23: RegimeDetector DetectRegime with flat prices ---
@@ -523,9 +545,9 @@ func TestBoundary_RegimeDetector_DetectRegime_FlatPrices(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DetectRegime error: %v", err)
 	}
-	// Flat prices → sideways, low volatility
+	// 横盘 → sideways（同样不再用 Logf 软化）
 	if regime.Trend != "sideways" {
-		t.Logf("flat trend = %q (expected sideways)", regime.Trend)
+		t.Errorf("横盘 trend = %q, want sideways（DD-10 判据）", regime.Trend)
 	}
 }
 
