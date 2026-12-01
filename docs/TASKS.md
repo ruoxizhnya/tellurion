@@ -147,6 +147,17 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **未覆盖（如实）**：K15 `dualrun -gate` 双腿未重跑（门的两侧输入已被「载荷逐字节相同」证明未变；重跑需 Go 侧构建 + 隔离栈，属并行会话可能改动的 area）；`tools/export_bars.py` 真取数未跑（需 Postgres + `ohlcv_daily_qfq`，且会改写 gitignore 的 `catalog/`；rc9 写入路径由 `test_k14_replay` 覆盖）；compose 的 `network host` 容器形态未实跑（与版本无关的既有 Windows Docker Desktop 限制，冒烟走宿主形态）。
   - **文档口径对齐（2026-12-01 复核）**：`nt-sidecar/sidecar/engine.py` 两处 `Money`/`equity` 注释的版本标注改 rc9 实测；本文档设计 §8 未决表第 4 行改为「pin 已到 rc9、正式版跟随策略仍未决」；docs 仓 `guides/nt-sidecar-operations.md` 的过期 pin / 测试条数 / Python 区间同步更正（该仓另提）。复跑证据：宿主 venv（Python 3.13.17 + rc9）`Ran 108 tests … OK`、`go test -count=1 ./pkg/backtest/nautilus/...` ok。
 
+### CORE-NT-K15-RERUN-RC9 · RC9 升级后的 K15 双跑复验（挂起，硬期限 2027-01-31）[P2] ⏸
+
+> 来源：`CORE-NT-SIDECAR-RC9-UPGRADE`（`8523ce3`）的「未覆盖（如实）」项——升级时未重跑 K15 双腿，理由是门两侧输入已被 rc6↔rc9 载荷逐字节等价锁住。· 依赖：真 PG `ohlcv_daily_qfq` + 导出 catalog + 可用侧车进程
+
+- **① 目标**：用 rc9 侧车重跑 `cmd/dualrun -gate` 两腿（bh / quarterly）exit=0，证明「Go 内核 ↔ NT 侧车」的对齐门在 rc9 上仍成立，而不是只靠文档里的等价性推断。
+- **② 当前状态（2026-12-01）**：未跑；理由与其边界见 [`nt-sidecar/docs/nt-2.0.0rc9-upgrade.md`](../nt-sidecar/docs/nt-2.0.0rc9-upgrade.md) §7 该行，该行与本单写死同一套触发条件。
+- **③ 强制重开条件（任一命中即由 ⏸ 转 🔶，不必等硬期限）**：① 侧车数值路径任一文件改动（`engine.py` / `ashare.py` / `weight_replay.py` / `catalog.py` / `runspec.py` / `strategies.py`）；② catalog 重导，或 `ohlcv_daily_qfq` 刷新 / 换算口径变动；③ Go 内核成交或净值口径变动（`pkg/backtest` 撮合 / 费用 / tracker / metrics）或 `cmd/dualrun/gate.go` 阈值 / 对账腿改动；④ 侧车运行时栈任一 pin 变动（`nautilus_trader` 含 v2.0.0 正式版、`numpy` / `pandas` / `pyarrow`）或 Python 主次版本变动；⑤ K15 阈值裁决被修订。
+- **④ 硬期限：2027-01-31**。到期无论上述前提是否变化都必须执行本单；**到期未执行 = `CORE-NT-SIDECAR-RC9-UPGRADE` 视为未收口**，本单不得继续留 ⏸（转 🔶 并排期）。本条存在的唯一目的：防止「等价性推断」变成永久豁免。
+- **⑤ 验收（可机械执行）**：`go run ./cmd/dualrun -strategy bh -gate` 与 `go run ./cmd/dualrun -strategy quarterly -gate` 双腿 exit=0（阈值表见设计文档 §8 表 1；超阈先归因，不得调阈值），输出留证写进本单施工记录。
+- **⑥ 边界**：本单只做复验，不负责修两侧数值差异（超阈另立单归因：价源 / 费用 / 撮合）；不重导 catalog（重导是 ② 的触发前提，另单执行）。
+
 ### CORE-BACKTEST-ASYNC-WRITETIMEOUT · 同步回测响应 60s 写超时导致大池长区间 EOF [P1] ✅ 2026-11-30（`cd02b6c`）
 
 > 来源：2026-11-30 agent 侧真栈 e2e 取证实测（`tellurion-agent:AGENT-UNIVERSE-POOL-RESOLVE`）。归 core：同步回测的响应时长边界。

@@ -403,7 +403,7 @@ $ docker run --rm --entrypoint python tellurion/nt-sidecar:2.0.0rc9 \
 
 | 项 | 状态 | 为什么这轮不做 / 风险有多大 |
 |---|---|---|
-| K15 `dualrun -gate` 双腿（bh / quarterly）重跑 | **未跑** | 该门比较的是「Go 内核 vs NT 侧车」的成交与净值；§4 已证明侧车输出在 rc6 与 rc9 下**逐字节相同**，门的两侧输入没有变化。重跑需要 Go 侧构建 + 既有隔离栈，属于在别的会话可能正在改的 area，本轮按范围控制不碰。 |
+| K15 `dualrun -gate` 双腿（bh / quarterly）重跑 | **未跑（带硬期限，不构成永久豁免）** | 该门比较「Go 内核 vs NT 侧车」；§4 已证明侧车输出 rc6↔rc9 逐字节相同，故本轮按范围控制未跑。**强制重跑条件（任一命中即执行，不等期限）**：① 侧车数值路径任一文件改动（`engine.py` / `ashare.py` / `weight_replay.py` / `catalog.py` / `runspec.py` / `strategies.py`）；② catalog 重导，或 `ohlcv_daily_qfq` 刷新 / 换算口径变动；③ Go 内核成交或净值口径变动（`pkg/backtest` 撮合 / 费用 / tracker / metrics）或 `cmd/dualrun/gate.go` 阈值 / 对账腿改动；④ 侧车运行时栈任一 pin 变动（`nautilus_trader` 含正式版、`numpy` / `pandas` / `pyarrow`）或 Python 主次版本变动；⑤ K15 阈值裁决被修订。**硬期限：2027-01-31**——到期无论前提是否变化都必须跑一次两腿 `-gate`，否则本升级按「未收口」计（台账条目 `CORE-NT-K15-RERUN-RC9` 由 ⏸ 转 🔶）。 |
 | `tools/export_bars.py` 真取数重导 catalog | **未跑** | 需要 Postgres 与 `ohlcv_daily_qfq` 的可用库；且重导会改写 `catalog/`（`catalog/` 是 gitignore 的运行产物）。rc9 的 **写入**路径由 `test_k14_replay`（`catalog.write_instruments` / `write_bars`）覆盖并全绿；本仓 `export_bars.py` 不调用 rc9 新增的 `consolidate_catalog`，因此 rc9 那条「consolidation 拒绝 gap」的变更不在我们路径上。 |
 | compose 里以 `network host` 实跑 nt-sidecar 容器 | **未跑** | 与版本无关的既有约束：ADR-031 D5 要求回环绑定，跨容器可达需要宿主网络命名空间，Windows Docker Desktop 支持有限，README 已写明此时直接在宿主 `python -m sidecar`。本轮用 ④ 的宿主形态做冒烟。 |
 | 上游 `v2.0.0` 正式版适配 | **待上游** | 截至 2026-12-01 上游仍无 final。正式版发布后按 §8 同一流程再走一遍；本次已把「跨 3 个 RC」的风险提前释放掉。 |
