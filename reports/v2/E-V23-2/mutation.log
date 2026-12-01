@@ -1,0 +1,62 @@
+# E-V23-2 · 前视访问静态守卫的破坏验证（core）
+
+- 守卫：`internal/repoguard/no_future_access_test.go`（`TestNoFutureAccess` + 自检腿 `TestNoFutureAccessSelfTest`）
+- 判据命令：`go test ./internal/repoguard -run TestNoFutureAccess -v`
+- 本仓判的前视类别：**FA-1 未来元素下标** / **FA-2 未来窗口切片** / **FA-3 墙钟参与判定**，
+  扫描范围 `pkg/strategy` + `pkg/backtest`（决策/估值/成交的逐 bar 计算路径）。
+
+## 1. 破坏方式（独立 worktree，不动共享工作树）
+
+```
+git worktree add --detach C:\Users\ruoxi\AppData\Local\Temp\wt-ev232-core HEAD   # HEAD=6948416
+```
+
+在 worktree 的 `pkg/backtest/engine.go` 末尾追加一段**真前视**（第 i 根 bar 的决策偷看第 i+1 根）：
+
+```go
+// mutation probe：模拟「第 i 根 bar 的决策偷看第 i+1 根」
+func lookaheadProbeMutation(bars []domain.OHLCV, i int) domain.OHLCV { return bars[i+1] }
+```
+
+## 2. 改坏后的失败证据
+
+```
+$ go test ./internal/repoguard -run TestNoFutureAccess -v
+=== RUN   TestNoFutureAccess
+    no_future_access_test.go:151: 前视静态守卫：扫描 98 个文件 / 1014 个函数/方法/闭包，命中 3 处
+    no_future_access_test.go:169: FA-1 前视命中：pkg/backtest/engine.go:2571（函数 lookaheadProbeMutation）
+            FA-1 bars[i+1]
+--- FAIL: TestNoFutureAccess (0.05s)
+FAIL	tellurion/internal/repoguard	0.120s
+FAIL
+exit code: 1（非 0，守卫真的红了）
+```
+
+## 3. 还原与哈希
+
+| 时点 | 文件 | SHA256 |
+|---|---|---|
+| 改动前 | `pkg/backtest/engine.go` | `7DE8ED8C17210A9A32653161589654AC0B6D0B45B614ECBF2E641B6C63800FBD` |
+| `git checkout --` 还原后 | `pkg/backtest/engine.go` | `7DE8ED8C17210A9A32653161589654AC0B6D0B45B614ECBF2E641B6C63800FBD` |
+
+两处 SHA256 **逐字节一致**（byte-identical）：还原是 `git checkout -- pkg/backtest/engine.go`，
+没有手工改字，前后同一份内容。
+
+## 4. 复绿
+
+```
+$ go test ./internal/repoguard -run TestNoFutureAccess
+ok  	tellurion/internal/repoguard	0.100s
+exit code: 0（复绿）
+```
+
+## 5. 白名单裁决（2 条，均写明理由与复核条件）
+
+- `pkg/strategy/checkpoint.go:isDateBoundary` —— 读 `bars[i+1].Date` 只用于判日界（最后一根或次日首根），
+  取的是日期不是行情，不参与信号/估值；断点只按日期分界，改判据会破坏续跑等价性。
+  复核条件：该函数改为取价/取量或参与收益计算。
+- `pkg/backtest/wasm_symbol_scope.go:isShardDateBoundary` —— 同上（分片版本的同名判定）。
+  复核条件：读的字段从 `Date` 扩到价格/成交量。
+
+白名单是自净的：条目一旦不再命中，`TestNoFutureAccess` 会把它报成「陈旧豁免」并要求删掉，
+所以它不会被用来把守卫调成永远绿。
