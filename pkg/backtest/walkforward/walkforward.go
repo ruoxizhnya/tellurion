@@ -78,6 +78,11 @@ type WalkForwardRequest struct {
 	// （零值，历史窗口切分不变）；传了就按 PurgeEmbargoSpec.Validate 严格判，
 	// 且算出的折不满足隔离带时整份报告拒绝产出（泄漏 ⇒ 结果作废）。
 	PurgeEmbargo *PurgeEmbargoSpec `json:"purge_embargo,omitempty"`
+
+	// TestWindowLock 是锁定后的测试窗计划（V-27.P3）。nil = 未锁定；
+	// 传了就按「同一份交易日历重算窗口」校验，参数或折边界任何一处被改都
+	// 拒绝本次运行——锁定之后改参再挑一份好看的结果，正是它要挡住的事。
+	TestWindowLock *OOSLock `json:"test_window_lock,omitempty"`
 }
 
 // RunWalkForward runs a rolling-origin segmented backtest for a strategy
@@ -121,9 +126,9 @@ func (wf *WalkForwardEngine) RunWalkForward(ctx context.Context, req WalkForward
 	if params.StepDays <= 0 {
 		return nil, fmt.Errorf("step_days must be positive")
 	}
-	if params.MinTrainDays <= 0 {
-		params.MinTrainDays = params.TrainDays / 2
-	}
+	// 默认值口径与锁定校验共用 normalizeWindowParams：否则「锁定用原始参数、
+	// 校验用补过默认值的参数」会把同一份口径误判成改参。
+	params = normalizeWindowParams(params)
 
 	startDate, err := time.Parse("2006-01-02", req.StartDate)
 	if err != nil {
@@ -163,6 +168,13 @@ func (wf *WalkForwardEngine) RunWalkForward(ctx context.Context, req WalkForward
 	}
 	if err := checkFoldLeakageByDate(windows); err != nil {
 		return nil, err
+	}
+
+	// V-27.P3：锁定的测试窗必须与本次重算的窗口一致；不一致即拒绝运行。
+	if req.TestWindowLock != nil {
+		if err := req.TestWindowLock.Verify(tradingDays, params, gap); err != nil {
+			return nil, err
+		}
 	}
 
 	wf.logger.Info().
