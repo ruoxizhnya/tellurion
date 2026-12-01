@@ -695,6 +695,11 @@ func allMigrationStatements() []string {
 	// 在此之前接管态只活在进程内，重启即归零；状态行 CHECK 强制 trip/release 留痕，
 	// 事件表的触发器拒绝 UPDATE/DELETE（无痕解除在库层就过不去）。
 	migrations = append(migrations, BreakerTakeoverSchemaDDL...)
+	// Migration 079（V2.0 W5 / I-V35.P3）：换手预算的日度记账面。
+	// 日账按 (账户, 交易日) 冻结当日权益与口径；成交明细只增（fill_ref 幂等 +
+	// 触发器拒改），已用额度由 SUM(notional) 现算 —— 重启后额度从库读回，
+	// 不归零。见 pkg/storage/turnover_ledger.go 与 pkg/turnover/ledger.go。
+	migrations = append(migrations, TurnoverBudgetLedgerSchemaDDL...)
 	return migrations
 }
 

@@ -103,7 +103,7 @@ var (
 	v2IdenticalPattern  = regexp.MustCompile(`(?i)byte-identical|逐字节|一字不差|identical`)
 )
 
-// v2DesignEIDs 是设计 §3 验收矩阵登记的全部 E-ID（154 条）。
+// v2DesignEIDs 是设计 §3 验收矩阵登记的全部 E-ID（与设计同批维护）。
 // 来源：tellurion-docs/docs/design/v2-0-implementation-design.md §3「验收矩阵」（2026-12-01 抽取）。
 // 设计新增/删除 E-ID 时三仓同步改这一行：门禁用它挡「自造编号」与拼错（R-G）。
 const v2DesignEIDs = `E-V01-1 E-V01-2 E-V01-3 E-V02-1 E-V02-2 E-V02-3 E-V03-1 E-V03-2 E-V03-3
@@ -117,7 +117,7 @@ E-V21-3 E-V22-1 E-V22-2 E-V22-3 E-V22-4 E-V22-5 E-V23-1 E-V23-2 E-V23-3 E-V24-1
 E-V24-2 E-V24-3 E-V24-4 E-V25-1 E-V25-2 E-V25-3 E-V26-1 E-V26-2 E-V26-3 E-V27-1
 E-V27-2 E-V27-3 E-V28-1 E-V28-2 E-V28-3 E-V29-1 E-V29-2 E-V29-3 E-V30-1 E-V30-2
 E-V30-3 E-V31-1 E-V31-2 E-V31-3 E-V31-4 E-V32-1 E-V32-2 E-V32-3 E-V32-4 E-V33-1
-E-V33-2 E-V33-3 E-V33-4 E-V33-5 E-V34-1 E-V34-2 E-V34-3 E-V35-1 E-V35-2 E-V35-3
+E-V33-2 E-V33-3 E-V33-4 E-V33-5 E-V34-1 E-V34-2 E-V34-3 E-V35-1 E-V35-2 E-V35-3 E-V35-4
 E-V36-1 E-V36-2 E-V36-3 E-V36-4 E-V37-1 E-V37-2 E-V37-3 E-V38-1 E-V38-2 E-V38-3
 E-V39-1 E-V39-2 E-V39-3 E-V39-4 E-V39-5 E-V40-1 E-V40-2 E-V40-3 E-V40-4 E-V41-1
 E-V41-2 E-V41-3 E-V42-1 E-V42-2 E-V42-3 E-V42-4 E-V42-5 E-V42-6 E-V43-1 E-V43-2 E-V43-3

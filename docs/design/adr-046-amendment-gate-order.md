@@ -128,6 +128,9 @@
 | 「已进 provenance」不得冒充接线 | `pkg/backtest/TestClipProvenanceHasNoProductionWriter` | 把 `NewClipProvenance`/`RequireComparable` 接进生产代码 ⇒ 红，并逼同批落库 + 改台账 |
 | 未评估不得被算成已评估 | `cmd/analysis/TestCountGateAssessments` | 空 status/词表外状态 ⇒ 报错且两计数都为 0（`evaluated=6` 与 `verdict=not_adjudicated` 并存的自相矛盾响应不可能出现） |
 | 换手未开账 ≠ 无约束 | `pkg/risk/TestTurnoverBudgetMustBeOpened` | 不预开账直接 `Firewall.Admit` ⇒ 必须以 `GateTurnover` 拒绝；把「未开账 ⇒ 拒绝」改成跳过 ⇒ 红 |
+| 换手日账面重启不归零 | `pkg/storage/TestTurnoverLedgerRestartRestoresUsed` | 关池重连后已用额度必须仍是已用值；把 `LoadDay` 的已用折成 0 ⇒ 红（归零等于额度凭空恢复） |
+| 跨日按交易日重置 | `pkg/storage/TestTurnoverLedgerCrossDayResetsByTradingCalendar` | 新交易日是一行新账（`used=0`），旧账保留；把读面改成跨日累计 ⇒ 红；日历不含当日仍能开账 ⇒ 红 |
+| 读不到账不得当 0 | `pkg/storage/TestTurnoverLedgerUnopenedDayIsRefused` | 未开账必须 `ErrDayNotOpened`；把 `ErrNoRows` 回落成零值 + `nil` ⇒ 红 |
 | **「零风控」事实的自醒判据** | `e2e/v2/TestManualOrderChain_RealStack`（真实栈：201 + `verdict=not_adjudicated` + `evaluated=0`）；`TestManualOrderChainStillUnadjudicated_AssertionIsLive`（无栈也能验判据本身） | 去掉 verdict 断言、或把期望改成 `adjudicated` ⇒ 后者必红；栈上哪天接上真判的门 ⇒ 前者红并点名要改 P0 单与台账 |
 
 无栈时的姿态照 `e2e/tests`：打印「未验证」并 skip；`E2E_REQUIRE_STACK=1` 时改为失败（包括「201 但没有 `risk_chain`」＝部署镜像早于接线）。这条用例存在的意义不是证明现在对，而是等「零风控」被改好时逼人同步台账。
@@ -152,7 +155,7 @@
 | 新鲜度 | 不能 | 无预测；参考价端口不带时戳 | 中：端口加 as-of + 行情生产者 |
 | 熔断 | 不能 | 生产链从未 `Observe`，也没有持久化接管标志 | 中大：观测生产者 + 持久化 |
 | 冷静期 | 不能 | 没有任何地方 `Trigger` | 中：定义触发事件并接线 |
-| 换手 V-35 | 不能 | 无日度记账面（`Reset`/`Consume` 生产未调用） | 中：按交易日开账 + 记账点 |
+| 换手 V-35 | 记账面已落，门仍不能判 | 缺**记账点与接线**：`pkg/turnover`（源 + 读面）+ Migration 079 已落，但生产链没有开账/成交后记账的调用点，换手门仍拿不到当日已用额度 | 小：一单接线（已单列，避免与 `pkg/risk` 并行改动撞车） |
 
 **三条实现纪律：**
 
@@ -162,9 +165,29 @@
 
 **判据**：`pkg/risk` 的 `TestBoundsValidationSplitByGate`、`TestManualOrderBoundsFromPolicy`、`TestOrderTargetWeightFailClosed`、`TestManualOrderLeverageIsStructuralFact`；`cmd/analysis` 的 `TestManualOrderRequestHasNoLeverageField`；`e2e/v2` 的 `TestManualOrderChainAdjudicated_AssertionIsLive`（门数一变即红）。**预期红已同步**：真栈用例由 `not_adjudicated` 改为 `adjudicated` + `evaluated==1`。
 
-## 11. 修订记录
+## 11. 换手预算的日度记账面（2026-12-01 落地，E-V35-4）
 
+**缺陷现场**：`risk.TurnoverBudget` 在生产链路里从未 `Reset` 也从未 `Consume`，所以换手门对真实下单一律「未初始化」而拒。缺的不是接线，是**账**：没有任何地方回答「这个账户、这个交易日已经成交了多少」。本单只交付**源 + 存储 + 读面 + 判据**，不往订单链接线（`pkg/risk/order_chain.go` 不动，四路并行改动仍在 `pkg/risk`）。
+
+**四个必答项（裁决与理由）**：
+
+1. **交易日历从哪来：已有，不新建。** core 的 `public.trading_calendar` 已随 SVC-CORE-DATA-RETIRE 退役（owner = 数据服务），core 侧既有取数口是 `marketdata.Provider.GetTradingDays(ctx,start,end)`（装配点 `cmd/analysis/setup.go` 的 `dataAdapter.GetTradingDays`）。`pkg/turnover` 只声明窄接口 `TradingCalendar`，由装配层注入现有取数口 —— 不建第二份日历，也不拿「工作日」冒充交易日。
+   **日历不含当日 ⇒ 拒开账**（`ErrTradeDateNotOnCalendar`）。取数口只返回窗口内**存在**的交易日，因此「当日休市」与「日历还没同步到当日」在它上面长得一样；两种都必须拒 —— 后者若放行，会用一个本不该存在的交易日开出一份新额度。日历**取数失败**同样拒绝，不把故障当休市。
+2. **记账粒度：成交（fill）级、账户作用域、只增。** 不是订单意图：订单会撤、会部分成交，而换手是**已成交名义额**。幂等键 `(账户, 交易日, fill_ref)`，回执/重试重复上报同一笔成交只计一次；成交明细表有触发器拒 UPDATE/DELETE，外键保证「没开账的日期记不进去」。
+3. **重启恢复：从库读，不由内存重建。** 日账行 `(account_id, trade_date)` 冻结当日 `equity` 与 `daily_fraction`；已用额度 = `SUM(fills.notional)` **现算**，不维护可被覆盖的 used 列（累计列在并发/重试下会丢更新）。重启后读回同一 `used`、同一 `equity`、同一口径；**同日重开只在三者完全一致时幂等**，否则 `ErrDayAlreadyOpened` —— 允许改写等于允许「重启时拿一份新权益把当日额度变大」。
+4. **读不到账：拒绝（fail-closed），且区分两种失败。** 未开账 ⇒ `ErrDayNotOpened`；查询失败 ⇒ 包装错误上抛。理由两条：① 与 `TurnoverBudget` 自身「未初始化 ⇒ 拒绝、无预算 ≠ 无约束」同一条纪律；② 与「读不到 ≠ 没有」一致 —— 未开账是**没记**，不是**用了 0**；放行等于「数据库抖一下就静默摘掉当天唯一的换手约束」。
+
+**边界（如实写清，不粉饰）**：
+
+- **记账源不替闸门裁决**：成交发生后才记账，拒绝入账只会让一笔真实换手在重启后消失（少记比多记更危险）。所以超限的成交**照记**，由读面如实给出（`Used > Limit`、`Remaining() == 0`、`Exhausted()`），由闸门在**下单前**拒绝下一笔。
+- **在途委托不预留额度**：恢复口径是**已成交**；重启时未成交的委托不会占额度。要预留就得引入委托生命周期，另立单。
+- **本单不接线**：`pkg/risk` 的换手门仍未被 `Reset`/`Consume`，手工单该门仍不适用；接线另立一单（已登记 `CORE-V2-W5-V42-TURNOVER-WIRING`）。
+
+**落点**：`pkg/turnover/ledger.go`（源 + 类型 + 端口 + 读面 + 失败语义）、`pkg/storage/turnover_ledger.go`（Migration 079 + PG 实现）。判据：`go test ./pkg/storage -run TestTurnover -count=1`（真库，DSN 见 `pkg/testenv`）与 `go test ./pkg/turnover -count=1`；破坏验证见 `reports/v2/E-V35-4/mutation.log`。
+
+## 12. 修订记录
 - 2026-12-01 初版：两类闸门、单点、顺序版本化、适用集第三态、P0 前置单。
 - 2026-12-01 补：总体结论（`adjudicated/rejected/not_adjudicated`）必须与逐门明细并列 —— 六道空着不等于通过；P0 单措辞改为「唯一生产订单入口目前零风控」，重开条件以实盘/仿真通道开启前的硬门禁为首；新增 §6「`CheckOrder` 拦得住/拦不住」。
 - 2026-12-01 订正（独立复核 Q2/Q3-1/Q5）：① 撤掉「门序已进 run provenance」的断言 —— 14 列冻结 + 零生产写入点，改为类型/守卫层 + 台账 `CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE`；② 换手「未开账 ⇒ 拒绝」补 `TestTurnoverBudgetMustBeOpened`（不预开账直接走 `Admit`），e2e helper 不再遮住该依赖；③ 逐门计数改为穷举三态，空/未知状态报错而不是计入已评估。
 - 2026-12-01 接线：手工单硬边界门（V-33）由「不适用」转为真判 —— `verdict` 从 `not_adjudicated` 变为 `adjudicated`、`evaluated=1`。依据：输入腿已在场（权重上限/版本来自 `CheckOrder` 同一份 Policy，目标权重由同一 `PortfolioReader` 折出）。同时把 `Bounds.Validate` 按门拆成 `ValidateWeightLeverage`/`ValidateParticipation`（参与率只在流动性门适用时要求），杠杆 1 定为结构性事实并配守卫，P0 单收窄为「剩余五道」。详见 §10。
+- 2026-12-01 记账面：换手预算的日度记账面落 `pkg/turnover` + Migration 079（日账 + 只增成交明细），回答交易日历来源、记账粒度、重启恢复与读不到账的处置（见 §11）。**只交源/存储/读面/判据，不接线**：换手门仍未被 `Reset`/`Consume`，接线另立 `CORE-V2-W5-V42-TURNOVER-WIRING`。

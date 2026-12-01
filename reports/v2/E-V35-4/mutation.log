@@ -1,0 +1,105 @@
+# E-V35-4 · 换手预算日度记账面（core 腿）破坏验证
+
+任务单 `CORE-V2-W5-V42-TURNOVER-LEDGER`（`docs/TASKS.md`）；设计 `I-V35.P3` / 验收 `E-V35-4`。
+
+**纪律**：四条改坏全部在独立 worktree（`git worktree add %TEMP%\tellurion-turnover-wt HEAD`
++ 拷入本单文件）里做，主工作树只承载还原后的内容。真库 = 专用库
+`tellurion_turnover_test`（`127.0.0.1:5432`），**不碰** `:15432` / `:55432`。
+
+改坏与还原的对象两处：
+- `pkg/storage/turnover_ledger.go`：改坏前（= 还原后）sha256
+  `7b233a823c1005550e41e16ff6009411f26a2dbbdcd6bc000a54fa566f2ef76a`，
+  `git hash-object` = `a2f5cf3f086d670e263a008c609230ccc9b23696`；
+- `pkg/turnover/ledger.go`：改坏前（= 还原后）sha256
+  `0f788ff351d091924bc82dc01d35f910aa3556b2021b233cbd213619156dcfae`，
+  `git hash-object` = `658b54ea98c8fca8bc3ec026e47d04e448b9536c`。
+
+---
+
+## M1 重启后额度归零（要求③：归零必须红）
+
+改动：`LoadDay` 返回前插入 `state.Used = 0`（即「重启后从 0 起算」）。
+
+```
+$ TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnoverLedgerRestartRestoresUsed -count=1
+--- FAIL: TestTurnoverLedgerRestartRestoresUsed (0.08s)
+    turnover_ledger_test.go:181:
+        Error: Max difference between 42500 and 0 allowed is 1e-09, but difference was 42500
+        Messages: 重启后已用额度必须从存储恢复；归零等于当日额度凭空恢复
+FAIL	tellurion/pkg/storage	0.142s
+exit 1
+```
+
+**还原**：从主工作树拷回 `pkg/storage/turnover_ledger.go`；
+sha256 = `7b233a823c1005550e41e16ff6009411f26a2dbbdcd6bc000a54fa566f2ef76a`（改坏前同值），
+`git hash-object` = `a2f5cf3f086d670e263a008c609230ccc9b23696` —— **逐字节一致**。
+
+## M2 跨日不重置（要求②：跨日累计必须红）
+
+改动：`LoadDay` 的求和子查询去掉 `AND f.trade_date = d.trade_date`，
+即把「当日已用」变成「该账户历史累计」。
+
+```
+$ TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnoverLedgerCrossDayResetsByTradingCalendar -count=1
+--- FAIL: TestTurnoverLedgerCrossDayResetsByTradingCalendar (0.07s)
+    turnover_ledger_test.go:216:
+        Error: Max difference between 0 and 50000 allowed is 1e-09, but difference was -50000
+        Messages: 新交易日已用额度必须从 0 开始
+FAIL	tellurion/pkg/storage	0.132s
+exit 1
+```
+
+**还原**：同 M1；sha256 与 `git hash-object` 均与改坏前同值 —— **逐字节一致**。
+
+## M3 读不到当 0 用（要求④：回落成零值必须红）
+
+改动：`LoadDay` 的 `pgx.ErrNoRows` 分支由「返回 `ErrDayNotOpened`」改成
+`return DayState{Day: key}, nil`（读不到即当作 0 已用、放行）。
+
+```
+$ TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnoverLedgerUnopenedDayIsRefused -count=1
+--- FAIL: TestTurnoverLedgerUnopenedDayIsRefused (0.20s)
+    turnover_ledger_test.go:244:
+        Error: Expected error with "turnover: 当日换手账未开 —— 读不到账不等于额度为 0，拒绝放行" in chain but got nil.
+        Messages: 未开账必须返回 ErrDayNotOpened，不得返回零值 + nil
+FAIL	tellurion/pkg/storage	0.361s
+exit 1
+```
+
+**还原**：同 M1；sha256 = `7b233a823c1005550e41e16ff6009411f26a2dbbdcd6bc000a54fa566f2ef76a`，
+`git hash-object` = `a2f5cf3f086d670e263a008c609230ccc9b23696` —— **逐字节一致**。
+
+## M4 摘掉日历裁决（加固腿：非交易日也能开账必须红）
+
+改动：`pkg/turnover` 的 `Source.Open` 摘掉 `requireTradingDay` 调用
+（不再问日历，任何自然日都能开账）。
+
+```
+$ TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnoverLedgerCrossDayResetsByTradingCalendar -count=1
+--- FAIL: TestTurnoverLedgerCrossDayResetsByTradingCalendar (0.09s)
+    turnover_ledger_test.go:230:
+        Error: Expected error with "turnover: 交易日历不含该日期 —— 拒绝开账（无法区分「当日休市」与「日历未覆盖当日」，两者都不放行）" in chain but got nil.
+        Messages: 日历不含当日必须拒开账（不能默认放行、也不能拿自然日当交易日）
+FAIL	tellurion/pkg/storage	0.156s
+exit 1
+```
+
+**还原**：从主工作树拷回 `pkg/turnover/ledger.go`；sha256 =
+`0f788ff351d091924bc82dc01d35f910aa3556b2021b233cbd213619156dcfae`（改坏前同值），
+`git hash-object` = `658b54ea98c8fca8bc3ec026e47d04e448b9536c` —— **逐字节一致**。
+
+---
+
+## 复绿（四条还原后同一次运行）
+
+```
+$ TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnover -count=1
+ok  	tellurion/pkg/storage	0.774s
+exit 0
+$ go test ./pkg/turnover -count=1
+ok  	tellurion/pkg/turnover	0.049s
+exit 0
+$ go test ./internal/repoguard -count=1
+ok  	tellurion/internal/repoguard	2.187s
+exit 0
+```

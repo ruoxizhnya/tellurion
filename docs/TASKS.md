@@ -97,6 +97,25 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **破坏验证（三条真做真还原，还原后四包全绿）**：① 写入口放宽成「空即放行」⇒ `TestSaveBacktestResultRequiresGateOrder` 红；② 摘掉 `requireRecomputable` 调用 ⇒ `TestSaveBacktestResultRejectsIncomparableRecompute` 两条子用例红（`An error is expected but got nil`）；③ 存量行回落成当前版本（storage 读面与 `mapToJobRecord` 各改一次）⇒ `TestBacktestResultLegacyRowIsUnrecorded` 与 `TestGateOrderPersistence_LegacyRowIsUnrecorded` / `_TaskFaceIsUnrecorded` 红。证据：`reports/v2/E-V42-6/mutation.log`（设计 §3 的 `E-V42-6` = 门序身份接线自证；`E-V42-5` 是生产端清单，不属本条）。
   - **未做/边界**：`NewClipProvenance` 仍无生产调用点（它需要边界 + 规则版本，结果面写入点拿不到）；本单只让**可比性**判定进生产，不伪造 provenance 构造。`quant.run_provenance` 十四个列一字未动。
 
+### CORE-V2-W5-V42-TURNOVER-LEDGER · 换手预算的日度记账面（源 + 存储 + 读面 + 判据）[P0] ✅ 2026-12-01
+
+> 档 5（v2 门禁）· 来源：2026-12-01 上级裁决「`TurnoverBudget` 生产里从未 `Reset` 也从未 `Consume`，换手门在真实下单一律『未初始化』而拒——它不是没接线，是没有记账源」· 关联：`CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` ② 的换手一行（本单补的正是它的「触发源」，但**不接线**）
+
+- **① 目标**：给换手预算一个**日度记账面**：按交易日开账、成交后记账、跨日重置、重启后从存储恢复当日已用额度；只交「源 + 存储 + 读面 + 判据」，不接订单链。
+- **② 上下文（施工前实测）**：`risk.TurnoverBudget` 的 `Reset`/`Consume`/`ClipToBudget` 全仓无生产调用点，换手门对真实下单必然以「未初始化」拒绝；core 的 `public.trading_calendar` 已随 SVC-CORE-DATA-RETIRE 退役（owner = 数据服务），core 侧既有日历取数口是 `marketdata.Provider.GetTradingDays`（装配点 `cmd/analysis/setup.go`）；没有账户级日度换手表。
+- **③ 要求（已按此施工）**：① 按交易日开账，交易日必须由**日历**裁决（不是自然日）；② 成交后记账，粒度 = 成交（不是订单意图），重复上报不重复计；③ 重启后当日已用额度必须从存储读回，**不得归零**；④ 读不到账必须拒绝，且与「用了 0」区分；⑤ 三条判据必须能红（归零 / 跨日不重置 / 读不到当 0）。
+- **④ 约束与非目标**：**不碰 `pkg/risk/order_chain.go`，也不改 `pkg/risk` 任何文件**（四路并行改动正在那片）；不做闸门裁决（账本只记事实）；不建第二份交易日历；不引入在途委托额度预留。
+- **⑤ 验收（可机械执行）**：`TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnover -count=1`、`go test ./pkg/turnover -count=1`；把「重启后已用归零」「跨日按累计」「读不到当 0 用」任一放回去 ⇒ 对应用例红（破坏验证见施工记录）。
+- **⑥ 边界**：记账源不裁决「超限即拒」—— 成交已发生，超限照记并由读面如实给出，闸门在下单前拒绝下一笔；恢复口径是**已成交**，重启时未成交委托不占额度（要预留需引入委托生命周期，另立单）；接线另立 `CORE-V2-W5-V42-TURNOVER-WIRING`。
+- **施工记录（2026-12-01）**：
+  - **交易日历（已有，不新建）**：`pkg/turnover.TradingCalendar` 是窄接口（只含 `GetTradingDays(ctx,start,end)`），`marketdata.Provider` / `DataAdapter` 结构化满足，装配层零改动即可注入。**日历不含当日 ⇒ 拒开账**：取数口只返回窗口内存在的交易日，「当日休市」与「日历未同步到当日」在它上面无法区分，两者都拒绝（后者若放行会开出一份本不该存在的额度）；日历取数失败同样拒不。
+  - **记账粒度 = 成交**：`quant.turnover_budget_fills` 只增（触发器拒 UPDATE/DELETE），`fill_ref` 是幂等键（回执/重试只计一次），外键指回日账（没开账记不进去）。
+  - **重启恢复**：已用额度 = `SUM(notional)` 现算，不维护可被覆盖的 used 列；日账行 `(account_id, trade_date)` 冻结当日 `equity` 与 `daily_fraction`，同日重开只在两者完全一致时幂等，否则 `ErrDayAlreadyOpened` —— 允许改写等于允许「重启时用新权益把额度变大」。
+  - **读不到 = 拒绝**：未开账 `ErrDayNotOpened`、查询失败单独包装；理由与 `TurnoverBudget`「未初始化 ⇒ 拒绝、无预算 ≠ 无约束」同源，也与「读不到 ≠ 没有」一致。
+  - **判据与真库口径**：真库腿跑在专用库 `tellurion_turnover_test`（宿主 PG 16.15 `127.0.0.1:5432`，一次性建库 + 全量迁移），不碰 `tellurion-next` 活栈（`127.0.0.1:15432`）与 `:55432`。
+  - **破坏验证（独立 worktree，四条改坏全红、逐字节还原后复绿）**：① `LoadDay` 把已用归零 ⇒ `TestTurnoverLedgerRestartRestoresUsed` 红（42500 vs 0）；② 求和跨日累计 ⇒ `TestTurnoverLedgerCrossDayResetsByTradingCalendar` 红（0 vs 50000）；③ `ErrNoRows` 回落成零值 + nil ⇒ `TestTurnoverLedgerUnopenedDayIsRefused` 红；④ 摘掉日历裁决 ⇒ 跨日用例的「非交易日拒开账」腿红。证据：`reports/v2/E-V35-4/mutation.log`。
+  - **未做/边界**：换手门仍未 `Reset`/`Consume`（接线另立）；在途委托不预留额度；账本不裁决超限。
+
 ### CORE-E2E-STACK-PRECONDITIONS · e2e 两条环境红的判定、订正与「未验证」口径 [P2] ✅ 2026-12-01
 
 > 来源：2026-12-01 上级「要判定不要变绿」+ 同日收紧「别留一个看起来绿了但什么都没证明的用例」· 对象：`e2e/tests/integration_test.go`
