@@ -9,13 +9,16 @@ package risk
 //
 // ─── 三个必答项（2026-12-01 裁决）────────────────────────────────────
 //
-//	① 多旧算陈旧 —— `MaxTradingAge`。**不给默认值**：零值不是「用默认」，是配置错，
-//	   `Validate` 直接拒。理由与本金/滑点同源：默认值一旦存在，就没人再想「这条链路
-//	   该用多旧的数据」。推荐值只写在注释里（见 `MaxTradingAge`）。
-//	② 按交易日还是按墙钟 —— **交易时钟**。只累计 `[asOf, decision]` 与「交易日 × 交易时段」
-//	   的交集：午休、隔夜、周末、节假日一律**不加龄**。
-//	③ 非交易时段怎么算 —— 不流动。周五收盘价到周六上午的交易龄是 **0**（那已经是最近
-//	   可得的价格），而不是 18 小时；同一份价到周一 10:00 才累计 1 小时。
+//	① 多旧算陈旧 —— **两条上界，同时满足才算新鲜**：
+//	     `MaxTradingAge`（交易龄）+ `MaxWallAge`（墙钟龄）。**都不给默认值**：零值不是
+//	     「用默认」，是配置错，`Validate` 直接拒。理由与本金/滑点同源：默认值一旦存在，
+//	     就没人再想「这条链路该用多旧的数据」。
+//	② 按交易日还是按墙钟 —— **两个都判，各拦一类**。交易时钟拦「盘中拿了个上午的价」；
+//	   墙钟拦「跨休市拿了个节前的价」。只判前者会把「节前收盘价在节后开市那一刻」判成
+//	   新鲜（那时交易龄恰为 0，因为休市期间不流动）—— 那正是这道门要防的事。
+//	③ 非交易时段怎么算 —— 对**交易龄**不流动：周五收盘价到周六上午交易龄是 0（那已经
+//	   是最近可得的价格），到周一 10:00 才是 1 小时。但**墙钟照走**，于是「长假前的价」
+//	   由 `MaxWallAge` 兜住，不会被「交易龄 0」洗成新鲜。
 //
 // ─── 时戳来源与冲突仲裁 ────────────────────────────────────────────
 //
@@ -104,7 +107,26 @@ type SessionFreshnessConfig struct {
 	// 推荐值（按策略频率给，写进装配处的配置注释，不写进代码）：
 	//   - 单日策略 / 盘中决策：30 交易分钟；
 	//   - 日线策略：1 个交易日（4 交易小时）。
+	//
+	// 它**不是**唯一的陈旧判据：休市期间交易时钟不流动，节前收盘价在节后开市那一刻
+	// 交易龄恰为 0。那一档由 `MaxWallAge` 兜住，见 `Check`。
 	MaxTradingAge time.Duration
+	// MaxWallAge 是允许的最大**墙钟龄**（`decision - asOf` 的真实时长，不看开不开市）。
+	//
+	// 为什么必须有第二条：交易时钟只累计开市时间，于是「节前收盘价在节后开市那一刻」
+	// 的交易龄是 0 —— 按交易龄判它最「新鲜」，而这正是本门要拦的东西。墙钟龄不看
+	// 交易所开不开门：过了多久就是多久，于是「长假/停牌期间根本没有新价」不再被洗成新鲜。
+	//
+	// 两条都必填、都不给默认值；同一份价必须**同时**满足 `交易龄 ≤ MaxTradingAge`
+	// 与 `墙钟龄 ≤ MaxWallAge` 才算新鲜。
+	//
+	// 推荐值（写进装配处配置，不写进代码）：
+	//   - 日线：`MaxTradingAge: 4h` + `MaxWallAge: 72h`。72h 不是拍的：周五 15:00 收盘价到
+	//     周一 09:30 开盘已经 66.5 小时，上界若小于它，**每个周一开盘都会被判陈旧**
+	//     （那是「拦周一」而不是「拦陈旧」）。3 天容得下常规周末，容不下「周末 + 额外休市日」
+	//     与国庆/春节这类长假 —— 后者正是要拦的。
+	//   - 单日策略：`MaxTradingAge: 30m` + `MaxWallAge: 8h`（隔夜即陈旧）。
+	MaxWallAge time.Duration
 	// Calendar 是交易日历取数口（必填）。
 	Calendar TradingCalendar
 	// Sessions 是交易时段（必填，通常用 `DefaultSessions()`）。
@@ -119,6 +141,11 @@ func (c SessionFreshnessConfig) Validate() error {
 		return fmt.Errorf(
 			"risk: 新鲜度阈值 MaxTradingAge 必须为正，得到 %v —— 0 不是「用默认」而是没配（默认值一存在，就没人再问「这条链路该用多旧的数据」）",
 			c.MaxTradingAge)
+	}
+	if c.MaxWallAge <= 0 {
+		return fmt.Errorf(
+			"risk: 墙钟上界 MaxWallAge 必须为正，得到 %v —— 只判交易龄会放过「节前收盘价在节后开市」这类输入（那一刻交易龄恰为 0），这条上界不是可选项",
+			c.MaxWallAge)
 	}
 	if c.Calendar == nil {
 		return fmt.Errorf("risk: 新鲜度判据需要交易日历 —— 缺日历只能按墙钟计龄，周末/隔夜会把新鲜价判成陈旧")
@@ -160,6 +187,9 @@ func (c SessionFreshnessConfig) sessions() []Session {
 //
 // 未来时戳同样拒绝（前视泄漏不是「更新鲜」）。窗口内的非交易日**不加龄**：周末与节假日
 // 没有价格可以更新，把这段时间算成「陈旧」等于惩罚休市。
+//
+// **它只算交易龄，本身不构成新鲜判定**：休市期间不流动 ⇒ 节前收盘价在节后开市那一刻
+// 交易龄是 0。判据入口是 `Check`（同时比墙钟龄 `MaxWallAge`）。
 func (c SessionFreshnessConfig) TradingAge(ctx context.Context, asOf, decision time.Time) (time.Duration, error) {
 	if err := c.Validate(); err != nil {
 		return 0, err
@@ -217,7 +247,11 @@ func (c SessionFreshnessConfig) TradingAge(ctx context.Context, asOf, decision t
 	return age, nil
 }
 
-// Check 是新鲜度的**唯一判据入口**：先校验这份价可判，再算交易龄，最后比阈值。
+// Check 是新鲜度的**唯一判据入口**：先校验这份价可判，再算交易龄比阈值，最后比墙钟龄。
+//
+// 两条上界缺一不可（`MaxTradingAge` 拦「盘中拿了上午的价」，`MaxWallAge` 拦「跨休市
+// 拿了节前的价」）。顺序刻意如此：时戳缺失/未来时不进入计龄 —— 「不可判」不该被任何
+// 后续步骤改写成「新鲜」或「过期」（那是两种截然不同的结论，且都能被读面当成硬事实）。
 //
 // 顺序刻意如此：时戳缺失/未来时不进入计龄 —— 「不可判」不该被任何后续步骤改写成
 // 「新鲜」或「过期」（那是两种截然不同的结论，且都能被读面当成硬事实）。
@@ -234,6 +268,14 @@ func (c SessionFreshnessConfig) Check(ctx context.Context, q ReferenceQuote, dec
 			"risk: 参考价过期（来源 %q，as-of %s，决策 %s，交易时钟已过 %s > 上限 %s）—— 拒绝执行（V-42.P4 输入新鲜度，E-V42-7）",
 			q.Source, q.AsOf.In(c.Location).Format(time.RFC3339), decision.In(c.Location).Format(time.RFC3339),
 			age, c.MaxTradingAge)
+	}
+	// 墙钟腿：休市期间交易时钟不流动，所以「节前的价」只能由这一条抓到。
+	// 两条都满足才算新鲜 —— 交易龄小不等于新鲜（长假后第一笔就是这种形状）。
+	if wall := decision.In(c.Location).Sub(q.AsOf.In(c.Location)); wall > c.MaxWallAge {
+		return fmt.Errorf(
+			"risk: 参考价墙钟过期（来源 %q，as-of %s，决策 %s，墙钟已过 %s > 上限 %s）—— 跨休市仍然算龄，交易龄小不等于新鲜，拒绝执行（V-42.P4 输入新鲜度，E-V42-7）",
+			q.Source, q.AsOf.In(c.Location).Format(time.RFC3339), decision.In(c.Location).Format(time.RFC3339),
+			wall, c.MaxWallAge)
 	}
 	return nil
 }

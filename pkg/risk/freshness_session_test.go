@@ -99,6 +99,38 @@ func TestSessionFreshnessStaleIsRejected(t *testing.T) {
 	require.NoError(t, cfg.Check(context.Background(), stale, mkt(2026, 12, 5, 10, 0)))
 }
 
+// TestSessionFreshnessWallClockCatchesHolidayPrice 钉住墙钟上界的存在理由：
+// 「节前收盘价在节后开市那一刻」交易龄恰为 0 —— 只判交易龄会把它判成新鲜，而它正是
+// 这道门要拦的。反过来，上界也不能误杀常规周末（否则每个周一开盘都陈旧）。
+func TestSessionFreshnessWallClockCatchesHolidayPrice(t *testing.T) {
+	t.Parallel()
+
+	fridayClose := ReferenceQuote{Price: 10, AsOf: mkt(2026, 12, 4, 15, 0), Source: SourceMarketBar}
+
+	// 常规周末：周五 15:00 → 周一 09:30，交易龄 0、墙钟 66.5h ≤ 72h ⇒ 新鲜。
+	weekend := sessionConfig(&fakeCalendar{days: []time.Time{day(2026, 12, 4), day(2026, 12, 7)}}, 4*time.Hour)
+	require.NoError(t, weekend.Check(context.Background(), fridayClose, mkt(2026, 12, 7, 9, 30)),
+		"常规周末必须放行，否则每个周一开盘都会被判陈旧")
+
+	// 周末 + 1 个额外休市日（12-07 不在日历）：日历只说 12-08 开市，交易龄仍是 0，
+	// 但墙钟已是 90.5h > 72h ⇒ 节前收盘价必须判陈旧。
+	holiday := sessionConfig(&fakeCalendar{days: []time.Time{day(2026, 12, 4), day(2026, 12, 8)}}, 4*time.Hour)
+	decision := mkt(2026, 12, 8, 9, 30)
+
+	age, err := holiday.TradingAge(context.Background(), fridayClose.AsOf, decision)
+	require.NoError(t, err)
+	require.Zero(t, age, "前提：休市期间交易时钟不流动，所以交易龄确实是 0")
+
+	err = holiday.Check(context.Background(), fridayClose, decision)
+	require.Error(t, err, "交易龄 0 不等于新鲜：节前收盘价在节后开市必须判陈旧")
+	assert.Contains(t, err.Error(), "墙钟")
+	assert.Contains(t, err.Error(), "90h30m0s", "错误必须点名实际墙钟龄")
+
+	// 开市后的新价两条都满足 ⇒ 放行。
+	freshAfterOpen := ReferenceQuote{Price: 10, AsOf: mkt(2026, 12, 8, 9, 50), Source: SourceRealtimeQuote}
+	require.NoError(t, holiday.Check(context.Background(), freshAfterOpen, mkt(2026, 12, 8, 10, 0)))
+}
+
 func TestSessionFreshnessRejectsMissingAsOf(t *testing.T) {
 	t.Parallel()
 
@@ -178,6 +210,15 @@ func TestSessionFreshnessConfigValidation(t *testing.T) {
 		assert.Contains(t, err.Error(), "MaxTradingAge")
 	})
 
+	t.Run("墙钟阈值为零同样是配置错", func(t *testing.T) {
+		t.Parallel()
+		cfg := valid
+		cfg.MaxWallAge = 0
+		err := cfg.Validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "MaxWallAge", "只判交易龄会放过「节前价在节后开市」，这条上界不可省")
+	})
+
 	t.Run("缺日历/缺时区/缺时段都拒绝装配", func(t *testing.T) {
 		t.Parallel()
 		noCal := valid
@@ -217,10 +258,14 @@ func mkt(y int, m time.Month, d, h, min int) time.Time {
 	return time.Date(y, m, d, h, min, 0, 0, MarketLocation())
 }
 
-// sessionConfig 用默认时段 + 市场时区装配一份判据配置（只替换日历与阈值）。
+// sessionConfig 用默认时段 + 市场时区装配一份判据配置（只替换日历与交易龄阈值）。
+//
+// 墙钟上界给 72h（日线推荐值：容得下常规周末 66.5h、容不下长假）。要用别的墙钟上界的
+// 用例直接改字段 —— 它同样必填，这里不给「零值也行」的口子。
 func sessionConfig(calendar TradingCalendar, maxTradingAge time.Duration) SessionFreshnessConfig {
 	return SessionFreshnessConfig{
 		MaxTradingAge: maxTradingAge,
+		MaxWallAge:    72 * time.Hour,
 		Calendar:      calendar,
 		Sessions:      DefaultSessions(),
 		Location:      MarketLocation(),
