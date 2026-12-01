@@ -1399,6 +1399,196 @@ paths:
   # ============================================================
   # Factor (QT-50 coarse action: registration)
   # ============================================================
+  /api/champion/freeze:
+    get:
+      tags: [Champion]
+      summary: V1 freeze state and freeze/unfreeze audit (read-only)
+      description: |
+        I-V44.P6 / E-V44-3 的只读读面：每次请求从持久事件日志重放，不缓存。
+        回答「是否冻结、谁冻的、何时、为什么」以及冻结/解冻审计。
+
+        `frozen: false` 是「日志判定未冻结」；**读不到状态**一律 503，且 code
+        可区分：`freeze_chain_broken`（哈希链断裂）、`freeze_store_unavailable`
+        （日志不可读或未接线）、`freeze_state_undecidable`（日志不自洽：无审计
+        解冻 / 解冻先于冻结）。
+
+        503 时**不得**返回 `frozen: false` 或空对象：那会把「不知道」当成「安全」。
+      operationId: getChampionFreezeState
+      responses:
+        '200':
+          description: Freeze state replayed from the append-only log
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [frozen, explain, events]
+                properties:
+                  frozen:
+                    type: boolean
+                  strategy_id:
+                    type: string
+                  identity_hash:
+                    type: string
+                  since:
+                    type: string
+                    format: date-time
+                  actor:
+                    type: string
+                  reason:
+                    type: string
+                  reference:
+                    type: string
+                  unfrozen_at:
+                    type: string
+                    format: date-time
+                  unfrozen_actor:
+                    type: string
+                  unfreeze_reference:
+                    type: string
+                  explain:
+                    type: string
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind:
+                          type: string
+                          enum: [freeze, unfreeze]
+                        strategy_id:
+                          type: string
+                        identity_hash:
+                          type: string
+                        actor:
+                          type: string
+                        reason:
+                          type: string
+                        reference:
+                          type: string
+                        at:
+                          type: string
+                          format: date-time
+        '503':
+          description: |
+            冻结状态不可判定。`code` ∈ {`freeze_chain_broken`,
+            `freeze_store_unavailable`, `freeze_state_undecidable`}。
+            不得以 200 + `frozen: false` 顶替。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+
+  /api/champion/strategies/{strategy}/stage:
+    get:
+      tags: [Champion]
+      summary: Current stage of a strategy (projected from the registry)
+      description: |
+        I-V43.P1 的只读投影：阶段归 strategy 登记面，core 不发明第二份阶段状态。
+        登记面未接线时返回 503 `stage_source_unavailable`，**不返回空阶段**。
+      operationId: getChampionStrategyStage
+      parameters:
+        - name: strategy
+          in: path
+          required: true
+          schema:
+            type: string
+            example: builtin:momentum@v1
+      responses:
+        '200':
+          description: Current stage
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [strategy_id, stage, source]
+                properties:
+                  strategy_id:
+                    type: string
+                  stage:
+                    type: string
+                    enum: [draft, shadow, production]
+                  source:
+                    type: string
+                    enum: [registry]
+        '503':
+          description: 阶段来源未接线或不可读（`stage_source_unavailable`）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+
+  /api/champion/strategies/{strategy}/transitions/{to}:
+    get:
+      tags: [Champion]
+      summary: Evaluate a stage transition with the stage gate (read-only)
+      description: |
+        I-V43.P1 的读面：从登记面的当前阶段到目标阶段，由 `StageGate.Evaluate`
+        判定。`missing` / `rejections` **原样带出**闸门结论（网关不重新解释）。
+
+        `allowed: false` 是正常判定（200），不是错误；目标阶段不在阶段表内才是
+        400 `invalid_stage`。跳级（如 draft→production）与回退跳级（如
+        production→draft）都会被拒并点名被跳过的中间阶段。
+      operationId: getChampionStrategyTransition
+      parameters:
+        - name: strategy
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: to
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [draft, shadow, production]
+      responses:
+        '200':
+          description: Gate decision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [strategy_id, from, to, direction, allowed, missing, rejections]
+                properties:
+                  strategy_id:
+                    type: string
+                  from:
+                    type: string
+                  to:
+                    type: string
+                  direction:
+                    type: string
+                    enum: [promote, demote, none]
+                  allowed:
+                    type: boolean
+                  missing:
+                    type: array
+                    items:
+                      type: string
+                  rejections:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code:
+                          type: string
+                        detail:
+                          type: string
+        '400':
+          description: 目标阶段不在阶段表内（`invalid_stage`）
+        '503':
+          description: 阶段来源未接线或不可读（`stage_source_unavailable`）
+
   /api/factor/registrations:
     get:
       tags: [Factor]

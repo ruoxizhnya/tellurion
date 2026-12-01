@@ -1,0 +1,274 @@
+package main
+
+// I-V43.P1 / I-V44.P6 读面判据。
+//
+// 每条用例钉一个失败面：
+//  1. 正常读 200：冻结状态与冻结审计可查；阶段与闸门判定（missing/rejections）原样带出；
+//  2. 链条断 ⇒ 503 + `freeze_chain_broken`，且响应里**没有** `frozen` 字段；
+//  3. 日志不可读 ⇒ 503 + `freeze_store_unavailable`；
+//  4. 日志不自洽（无审计解冻）⇒ 503 + `freeze_state_undecidable`；
+//  5. 「未冻结」（200 + frozen:false）与「读不到状态」（503 + code）不同形；
+//  6. 未接线（nil freeze / nil stages）⇒ 503，不返回空对象；
+//  7. 目标阶段不在阶段表内 ⇒ 400 `invalid_stage`。
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/rs/zerolog"
+
+	"tellurion/internal/champion"
+)
+
+// championFakeStore 是只读判据用的冻结日志替身（可注入任意读错误）。
+type championFakeStore struct {
+	events []champion.FreezeEvent
+	err    error
+}
+
+func (s *championFakeStore) Events(context.Context) ([]champion.FreezeEvent, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return append([]champion.FreezeEvent(nil), s.events...), nil
+}
+
+func (s *championFakeStore) Append(_ context.Context, event champion.FreezeEvent) error {
+	s.events = append(s.events, event)
+	return nil
+}
+
+// championFakeStages 是阶段来源替身。
+type championFakeStages struct {
+	snapshot ChampionStageSnapshot
+	err      error
+}
+
+func (s *championFakeStages) Snapshot(context.Context, string) (ChampionStageSnapshot, error) {
+	if s.err != nil {
+		return ChampionStageSnapshot{}, s.err
+	}
+	return s.snapshot, nil
+}
+
+func championTestIdentity() champion.Identity {
+	return champion.Identity{
+		StrategyRef:         "builtin:momentum@v1",
+		VersionHash:         "sha256:" + strings.Repeat("a", 64),
+		RunSpecHash:         "sha256:" + strings.Repeat("b", 64),
+		DatasetSnapshotHash: "sha256:" + strings.Repeat("c", 64),
+		DataVersion:         "2026-12-01",
+		Comparison:          champion.Comparison{StartDate: "2025-01-01", EndDate: "2026-06-30"},
+	}
+}
+
+func championTestEvidence(identity champion.Identity) (champion.StageRequest, *champion.OOSConclusion) {
+	shadow := &champion.ShadowComparison{
+		ReportRef:            "evidence:E-V43-1/shadow-001",
+		Completed:            true,
+		Basis:                champion.ShadowBasisOutOfSample,
+		BaselineVersionHash:  "sha256:" + strings.Repeat("d", 64),
+		CandidateVersionHash: identity.VersionHash,
+		MetricsTotal:         5,
+	}
+	oos := &champion.OOSConclusion{
+		ReportRef:            "evidence:E-V43-1/oos-001",
+		Completed:            true,
+		Passed:               true,
+		Basis:                champion.ShadowBasisOutOfSample,
+		CandidateVersionHash: identity.VersionHash,
+	}
+	return champion.StageRequest{Identity: identity, Shadow: shadow, OOS: oos}, oos
+}
+
+// newChampionTestRouter 挂载待测路由（gin 测试模式）。
+func newChampionTestRouter(freeze *champion.V1Freeze, stages ChampionStageSource) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	NewChampionHandler(freeze, stages, zerolog.Nop()).RegisterRoutes(router)
+	return router
+}
+
+func championDoGet(t *testing.T, router *gin.Engine, path string) (int, map[string]any, string) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	router.ServeHTTP(w, req)
+	var body map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	return w.Code, body, w.Body.String()
+}
+
+func TestChampionHandlers(t *testing.T) {
+	identity := championTestIdentity()
+	freezeTime := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	frozenStore := &championFakeStore{events: []champion.FreezeEvent{{
+		Kind:         champion.FreezeEventFreeze,
+		StrategyID:   identity.StrategyRef,
+		IdentityHash: "sha256:" + strings.Repeat("a", 64),
+		Actor:        "risk-owner@ops",
+		Reason:       "V1 五要素验收完成，冻结为唯一权威",
+		Reference:    "evidence:E-V44-3/freeze-001",
+		At:           freezeTime,
+	}}}
+
+	openFreeze := func(t *testing.T) *champion.V1Freeze {
+		t.Helper()
+		v1Freeze, err := champion.NewV1Freeze(frozenStore)
+		if err != nil {
+			t.Fatalf("NewV1Freeze: %v", err)
+		}
+		return v1Freeze
+	}
+
+	t.Run("正常读 200：冻结状态与审计可查", func(t *testing.T) {
+		router := newChampionTestRouter(openFreeze(t), nil)
+		status, body, raw := championDoGet(t, router, "/api/champion/freeze")
+		if status != http.StatusOK {
+			t.Fatalf("应 200，实际 %d body=%s", status, raw)
+		}
+		if body["frozen"] != true {
+			t.Fatalf("frozen 应为 true，实际 %v", body["frozen"])
+		}
+		if body["actor"] != "risk-owner@ops" || body["reason"] != "V1 五要素验收完成，冻结为唯一权威" {
+			t.Fatalf("读面必须回答谁冻的、为什么：%s", raw)
+		}
+		if !strings.Contains(body["explain"].(string), "冻结") {
+			t.Fatalf("explain 必须自解释：%v", body["explain"])
+		}
+		events, _ := body["events"].([]any)
+		if len(events) != 1 {
+			t.Fatalf("events 应带出 1 条冻结审计，实际 %d", len(events))
+		}
+	})
+
+	t.Run("阶段与闸门判定原样带出", func(t *testing.T) {
+		evidence, _ := championTestEvidence(identity)
+		stages := &championFakeStages{snapshot: ChampionStageSnapshot{Stage: champion.StageShadow, Evidence: evidence}}
+		router := newChampionTestRouter(openFreeze(t), stages)
+
+		status, body, raw := championDoGet(t, router, "/api/champion/strategies/"+identity.StrategyRef+"/stage")
+		if status != http.StatusOK || body["stage"] != "shadow" {
+			t.Fatalf("阶段读面应 200 + shadow，实际 %d %s", status, raw)
+		}
+
+		status, body, raw = championDoGet(t, router,
+			"/api/champion/strategies/"+identity.StrategyRef+"/transitions/production")
+		if status != http.StatusOK || body["allowed"] != true {
+			t.Fatalf("证据齐全的 shadow→production 应放行，实际 %d %s", status, raw)
+		}
+
+		// 缺 OOS：missing 必须原样带出，且仍 200（这是判定，不是错误）。
+		evidenceNoOOS := evidence
+		evidenceNoOOS.OOS = nil
+		router = newChampionTestRouter(openFreeze(t),
+			&championFakeStages{snapshot: ChampionStageSnapshot{Stage: champion.StageShadow, Evidence: evidenceNoOOS}})
+		status, body, raw = championDoGet(t, router,
+			"/api/champion/strategies/"+identity.StrategyRef+"/transitions/production")
+		if status != http.StatusOK || body["allowed"] != false {
+			t.Fatalf("缺 OOS 应 200 + allowed=false，实际 %d %s", status, raw)
+		}
+		missing, _ := body["missing"].([]any)
+		if len(missing) != 1 || missing[0] != "oos_conclusion" {
+			t.Fatalf("missing 必须原样带出 oos_conclusion，实际 %v", body["missing"])
+		}
+
+		// 跳级：rejections 原样带出 skip_level。
+		router = newChampionTestRouter(openFreeze(t),
+			&championFakeStages{snapshot: ChampionStageSnapshot{Stage: champion.StageDraft, Evidence: evidence}})
+		_, body, raw = championDoGet(t, router,
+			"/api/champion/strategies/"+identity.StrategyRef+"/transitions/production")
+		rejections, _ := body["rejections"].([]any)
+		if len(rejections) == 0 {
+			t.Fatalf("跳级必须带出 rejections：%s", raw)
+		}
+		first, _ := rejections[0].(map[string]any)
+		if first["code"] != champion.RejectSkipLevel {
+			t.Fatalf("拒绝码应为 skip_level，实际 %v", first["code"])
+		}
+	})
+
+	t.Run("链条断：503 且 code 可分", func(t *testing.T) {
+		broken := &championFakeStore{err: champion.ErrFreezeChainBroken}
+		v1Freeze, err := champion.NewV1Freeze(broken)
+		if err != nil {
+			t.Fatalf("NewV1Freeze: %v", err)
+		}
+		status, body, raw := championDoGet(t, newChampionTestRouter(v1Freeze, nil), "/api/champion/freeze")
+		if status != http.StatusServiceUnavailable {
+			t.Fatalf("链断必须 503，实际 %d body=%s", status, raw)
+		}
+		if body["code"] != championCodeFreezeChainBroken {
+			t.Fatalf("code 应为 %s，实际 %v", championCodeFreezeChainBroken, body["code"])
+		}
+		if _, ok := body["frozen"]; ok {
+			t.Fatalf("503 不得返回 frozen 字段（不得折叠成未冻结）：%s", raw)
+		}
+	})
+
+	t.Run("日志不可读与不自洽：503 且 code 不同", func(t *testing.T) {
+		unreadable, err := champion.NewV1Freeze(&championFakeStore{err: champion.ErrFreezeStoreMissing})
+		if err != nil {
+			t.Fatalf("NewV1Freeze: %v", err)
+		}
+		status, body, raw := championDoGet(t, newChampionTestRouter(unreadable, nil), "/api/champion/freeze")
+		if status != http.StatusServiceUnavailable || body["code"] != championCodeFreezeStoreUnavailable {
+			t.Fatalf("日志不可读应 503 + %s，实际 %d %s", championCodeFreezeStoreUnavailable, status, raw)
+		}
+
+		undecidable, err := champion.NewV1Freeze(&championFakeStore{err: champion.ErrFreezeInvalid})
+		if err != nil {
+			t.Fatalf("NewV1Freeze: %v", err)
+		}
+		status, body, raw = championDoGet(t, newChampionTestRouter(undecidable, nil), "/api/champion/freeze")
+		if status != http.StatusServiceUnavailable || body["code"] != championCodeFreezeStateUndecidable {
+			t.Fatalf("日志不自洽应 503 + %s，实际 %d %s", championCodeFreezeStateUndecidable, status, raw)
+		}
+	})
+
+	t.Run("未冻结与读不到状态不同形", func(t *testing.T) {
+		empty, err := champion.NewV1Freeze(&championFakeStore{})
+		if err != nil {
+			t.Fatalf("NewV1Freeze: %v", err)
+		}
+		status, body, raw := championDoGet(t, newChampionTestRouter(empty, nil), "/api/champion/freeze")
+		if status != http.StatusOK || body["frozen"] != false {
+			t.Fatalf("空日志应 200 + frozen:false，实际 %d %s", status, raw)
+		}
+		if _, ok := body["code"]; ok {
+			t.Fatalf("200 响应不得带错误 code：%s", raw)
+		}
+	})
+
+	t.Run("未接线：503 不返回空对象", func(t *testing.T) {
+		status, body, raw := championDoGet(t, newChampionTestRouter(nil, nil), "/api/champion/freeze")
+		if status != http.StatusServiceUnavailable || body["code"] != championCodeFreezeStoreUnavailable {
+			t.Fatalf("未接线冻结日志应 503 + %s，实际 %d %s", championCodeFreezeStoreUnavailable, status, raw)
+		}
+
+		status, body, raw = championDoGet(t, newChampionTestRouter(nil, nil),
+			"/api/champion/strategies/"+identity.StrategyRef+"/stage")
+		if status != http.StatusServiceUnavailable || body["code"] != championCodeStageSourceUnavailable {
+			t.Fatalf("未接线阶段来源应 503 + %s，实际 %d %s", championCodeStageSourceUnavailable, status, raw)
+		}
+		if _, ok := body["stage"]; ok {
+			t.Fatalf("503 不得返回空阶段：%s", raw)
+		}
+	})
+
+	t.Run("目标阶段非法：400", func(t *testing.T) {
+		evidence, _ := championTestEvidence(identity)
+		stages := &championFakeStages{snapshot: ChampionStageSnapshot{Stage: champion.StageShadow, Evidence: evidence}}
+		status, body, raw := championDoGet(t, newChampionTestRouter(openFreeze(t), stages),
+			"/api/champion/strategies/"+identity.StrategyRef+"/transitions/beta")
+		if status != http.StatusBadRequest || body["code"] != championCodeInvalidStage {
+			t.Fatalf("非法目标阶段应 400 + %s，实际 %d %s", championCodeInvalidStage, status, raw)
+		}
+	})
+}

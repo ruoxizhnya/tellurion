@@ -11,6 +11,7 @@ import (
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
 	"github.com/spf13/viper"
 	"tellurion/cmd/analysis/wiring"
+	"tellurion/internal/champion"
 	"tellurion/internal/factoranalytics"
 	"tellurion/internal/listingseed"
 	"tellurion/pkg/backtest"
@@ -466,6 +467,16 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 		}
 	}
 	NewFactorAnalyticsHandler(factorAnalyticsStoreImpl, factorComputer, factorLedger, deps.Logger).RegisterRoutes(router)
+	// I-V43.P1 / I-V44.P6：阶段与 V1 冻结的只读面。冻结状态每次请求从库重放
+	// （不缓存）；阶段来源归 strategy 登记面，本仓只做投影 —— 未接线时路由
+	// 照常注册、请求时 503，不返回「未冻结」或空阶段。
+	var championFreeze *champion.V1Freeze
+	if deps.Store != nil && deps.Store.DB() != nil {
+		if freezeStore, err := champion.NewPGFreezeStore(deps.Store.DB()); err == nil {
+			championFreeze, _ = champion.NewV1Freeze(freezeStore)
+		}
+	}
+	NewChampionHandler(championFreeze, nil, deps.Logger).RegisterRoutes(router)
 	// SVC-CORE-DATA-RETIRE（2026-11-08）：QT-67 的交易日历 / 上市窗口只读端点
 	// 读 trading_calendar / stocks，两表已随数据面退役；该读面回归数据服务的
 	// 已登记路由（G3 逐条处置），本进程不再注册。
