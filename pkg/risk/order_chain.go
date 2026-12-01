@@ -1,4 +1,4 @@
-﻿package risk
+package risk
 
 // V-42.P4 / I-V42.P4：闸门链的**唯一执行入口**。
 //
@@ -33,6 +33,12 @@ type OrderChainConfig struct {
 	Cooldown              CooldownConfig
 	Breaker               BreakerConfig
 	TurnoverDailyFraction float64
+	// Presets 覆盖某来源的**默认适用集**（不传即用 `PresetFor` 的默认声明）。
+	//
+	// 为什么需要它：适用集必须与「本链真的装了什么」一致 —— 接管态读面没接线时，
+	// 熔断门对某来源只能报 not_evaluated；接线了才配改成适用。默认集只是其中一种
+	// 装配形态，装配层据此显式声明，而不是让 `Evaluate` 猜。
+	Presets []GatePreset
 }
 
 // OrderChain 是闸门链的执行器（状态机：冷静期 / 熔断 / 换手预算）。
@@ -44,6 +50,7 @@ type OrderChain struct {
 	budget    *TurnoverBudget
 
 	configured map[Gate]bool
+	presets    map[OrderSource]GatePreset
 }
 
 // NewOrderChain 装配闸门链：配了的门做配置校验，配错即失败。
@@ -111,6 +118,15 @@ func NewOrderChain(cfg OrderChainConfig) (*OrderChain, error) {
 			}
 			chain.configured[GateLiquidity] = true
 		}
+	}
+	for _, preset := range cfg.Presets {
+		if err := preset.Validate(); err != nil {
+			return nil, err
+		}
+		if chain.presets == nil {
+			chain.presets = map[OrderSource]GatePreset{}
+		}
+		chain.presets[preset.Source] = preset
 	}
 	return chain, nil
 }
@@ -247,7 +263,7 @@ func (c *OrderChain) Evaluate(req OrderChainRequest) (OrderChainDecision, error)
 	if c == nil {
 		return OrderChainDecision{}, errors.New("risk: 闸门链未装配 —— 缺闸门不等于放行")
 	}
-	preset, err := PresetFor(req.Source)
+	preset, err := c.presetFor(req.Source)
 	if err != nil {
 		return OrderChainDecision{}, err
 	}
@@ -260,6 +276,11 @@ func (c *OrderChain) Evaluate(req OrderChainRequest) (OrderChainDecision, error)
 				"risk: 来源 %s 声明 %s 闸门适用，但链上没有它的配置 —— 声明了适用就不许拿「没配置」当跳过",
 				req.Source, step.Gate)
 		}
+	}
+	// 声明「只裁决接管态」却没挂读面：这不是「查过且 clear」，是没接线（装配错误）。
+	if c.breaker != nil && c.breaker.Config().TakeoverOnly && !c.breaker.HasTakeoverStore() {
+		return OrderChainDecision{}, fmt.Errorf(
+			"risk: 熔断门声明只裁决接管态，但未挂接管态读面 —— 没接线不等于查过（装配错误，不是业务拒绝）")
 	}
 
 	decision := OrderChainDecision{
@@ -282,25 +303,25 @@ func (c *OrderChain) Evaluate(req OrderChainRequest) (OrderChainDecision, error)
 			})
 			continue
 		}
-		reject, runErr := c.runGate(step.Gate, req, &state, &clipDone)
+		outcome, runErr := c.runGate(step.Gate, req, &state, &clipDone)
 		if runErr != nil {
 			return OrderChainDecision{}, runErr
 		}
-		if reject != "" {
+		if outcome.status == GateStatusReject {
 			decision.Allowed = false
 			decision.Gate = step.Gate
-			decision.Reason = reject
+			decision.Reason = outcome.reason
 			// 否决类不产出权重；裁剪类拒绝同样不返回「半个可执行结果」。
 			decision.Clip = ClipResult{}
 			decision.Gates = append(decision.Gates, GateAssessment{
 				Gate: step.Gate, Class: step.Class, Position: step.Position,
-				Status: GateStatusReject, Reason: reject,
+				Status: GateStatusReject, Reason: outcome.reason,
 			})
 			return decision, nil
 		}
 		decision.Gates = append(decision.Gates, GateAssessment{
 			Gate: step.Gate, Class: step.Class, Position: step.Position,
-			Status: GateStatusPass,
+			Status: outcome.status, Reason: outcome.reason,
 		})
 	}
 
@@ -343,56 +364,91 @@ func (c *OrderChain) EvaluateClip(req ClipRequest, budget *TurnoverBudget) (Clip
 	return state.result(c.bounds), nil
 }
 
-// runGate 执行一道门；返回非空 reject 表示业务拒绝，error 表示装配/内部错误。
-func (c *OrderChain) runGate(gate Gate, req OrderChainRequest, state *clipState, clipDone *bool) (string, error) {
+// gateResult 是一道门在本次裁决里的三态结论（pass / reject / not_evaluated）。
+//
+// 为什么要能就地返回 `not_evaluated`：有些门「适用」但只能判一半（例如只裁决接管态
+// 的熔断门）。判了一半就报 pass，等于把「查过了」冒充成「判过了」。
+type gateResult struct {
+	status GateStatus
+	reason string
+}
+
+// runGate 执行一道门；error 表示装配/内部错误（调用方 503），不是业务拒绝。
+func (c *OrderChain) runGate(gate Gate, req OrderChainRequest, state *clipState, clipDone *bool) (gateResult, error) {
 	switch gate {
 	case GateFreshness:
 		if err := c.freshness.Check(req.Freshness); err != nil {
-			return err.Error(), nil
+			return gateResult{status: GateStatusReject, reason: err.Error()}, nil
 		}
 	case GateBreaker:
 		if err := c.breaker.CheckOpen(); err != nil {
-			return err.Error(), nil
+			return gateResult{status: GateStatusReject, reason: err.Error()}, nil
+		}
+		if c.breaker.Config().TakeoverOnly {
+			// 只核查了接管态：查过的部分不得记 pass（2026-12-01 裁决）。
+			return gateResult{
+				status: GateStatusNotEvaluated,
+				reason: c.breaker.TakeoverUnadjudicatedReason(),
+			}, nil
 		}
 	case GateCooldown:
 		key, err := c.cooldown.Key(req.Symbol, req.Strategy)
 		if err != nil {
-			return err.Error(), nil
+			return gateResult{status: GateStatusReject, reason: err.Error()}, nil
 		}
 		if err := c.cooldown.CheckOpen(key); err != nil {
-			return err.Error(), nil
+			return gateResult{status: GateStatusReject, reason: err.Error()}, nil
 		}
 	case GateTurnover:
 		if !c.budgetInitialized() {
-			return "risk: 换手预算未初始化（缺当日权益）—— 无预算不等于无约束（V-35.P3）", nil
+			return gateResult{
+				status: GateStatusReject,
+				reason: "risk: 换手预算未初始化（缺当日权益）—— 无预算不等于无约束（V-35.P3）",
+			}, nil
 		}
 		state.budget = c.budget
 		if err := state.applyTurnover(); err != nil {
-			return clipFailureReason(err)
+			return splitClipFailure(err)
 		}
-		return "", nil
 	case GateBounds:
 		reason, err := state.applyBounds(c.bounds)
 		if err != nil {
-			return clipFailureReason(err)
+			return splitClipFailure(err)
 		}
-		if reason == "" {
-			*clipDone = true
+		if reason != "" {
+			return gateResult{status: GateStatusReject, reason: reason}, nil
 		}
-		return reason, nil
+		*clipDone = true
 	case GateLiquidity:
 		reason, err := state.applyLiquidity(c.bounds)
 		if err != nil {
-			return clipFailureReason(err)
+			return splitClipFailure(err)
 		}
-		if reason == "" {
-			*clipDone = true
+		if reason != "" {
+			return gateResult{status: GateStatusReject, reason: reason}, nil
 		}
-		return reason, nil
+		*clipDone = true
 	default:
-		return "", fmt.Errorf("risk: 未知闸门 %q —— 认不出的门不得跳过得过", gate)
+		return gateResult{}, fmt.Errorf("risk: 未知闸门 %q —— 认不出的门不得跳过得过", gate)
 	}
-	return "", nil
+	return gateResult{status: GateStatusPass}, nil
+}
+
+// splitClipFailure 把裁剪门的失败折成「业务拒绝」，装配/内部错误原样上抛。
+func splitClipFailure(err error) (gateResult, error) {
+	reason, internal := clipFailureReason(err)
+	if internal != nil {
+		return gateResult{}, internal
+	}
+	return gateResult{status: GateStatusReject, reason: reason}, nil
+}
+
+// presetFor 返回本链对某来源生效的适用集：装配期显式声明的优先，否则用默认声明。
+func (c *OrderChain) presetFor(source OrderSource) (GatePreset, error) {
+	if preset, ok := c.presets[source]; ok {
+		return preset, nil
+	}
+	return PresetFor(source)
 }
 
 // budgetInitialized 报告换手预算是否已按日开账。

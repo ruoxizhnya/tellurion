@@ -66,7 +66,7 @@
 「走到」不等于「每道门对每一类订单都适用」。链按订单来源声明适用集（`risk.GatePreset`），声明写在调用点：
 
 - `SourceStrategyRun`：六道门全适用（`StrategyRunPreset()`）。
-- `SourceManualOrder`（HTTP `/api/execution/orders`）：**硬边界（V-33）适用**（2026-12-01 接线），其余五道落第三态 `not_evaluated` 并逐条写原因（`ManualOrderPreset()`）。
+- `SourceManualOrder`（HTTP `/api/execution/orders`）：**硬边界（V-33）适用**（2026-12-01 接线）；**熔断（V-36）适用但只裁决接管态**（2026-12-01 接线，读面在时用 `ManualOrderPresetWithBreakerTakeover()`，不在时退回 `ManualOrderPreset()`）；其余四道落第三态 `not_evaluated` 并逐条写原因。
 
 三条语义：
 
@@ -84,7 +84,7 @@
 
 理由：一个 201 加六个 `not_evaluated`，读起来仍然像「过了」。空必须被显式说成空，不能让调用方从六个字段自己推。
 
-**当前事实（2026-12-01 接线后）**：`POST /api/execution/orders` 是唯一的生产订单入口，`verdict` 现为 `adjudicated`、`evaluated=1`（硬边界），其余五道 `not_evaluated`。判定依据与逐门缺口见 §11。P0 前置单 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` 收窄为「剩余五道的触发源/取数口」，重开条件以实盘/仿真通道开启前的硬门禁为首。
+**当前事实（2026-12-01 接线后）**：`POST /api/execution/orders` 是唯一的生产订单入口，`verdict` 为 `adjudicated`、`evaluated=1`（硬边界）、`not_evaluated=4`；熔断门已适用但**只核查了接管态**（阈值触发无权益观测生产者 ⇒ 不可判），故仍记 `not_evaluated` 并在 reason 里两半都写明 —— 查过一半不得冒充判过。判定依据与逐门缺口见 §10 / §12。P0 前置单 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` 收窄为「剩余四道的触发源/取数口」，重开条件以实盘/仿真通道开启前的硬门禁为首。
 
 ## 6. `CheckOrder` 不是这条链的一环（能拦什么、拦不住什么）
 
@@ -131,9 +131,9 @@
 | 换手日账面重启不归零 | `pkg/storage/TestTurnoverLedgerRestartRestoresUsed` | 关池重连后已用额度必须仍是已用值；把 `LoadDay` 的已用折成 0 ⇒ 红（归零等于额度凭空恢复） |
 | 跨日按交易日重置 | `pkg/storage/TestTurnoverLedgerCrossDayResetsByTradingCalendar` | 新交易日是一行新账（`used=0`），旧账保留；把读面改成跨日累计 ⇒ 红；日历不含当日仍能开账 ⇒ 红 |
 | 读不到账不得当 0 | `pkg/storage/TestTurnoverLedgerUnopenedDayIsRefused` | 未开账必须 `ErrDayNotOpened`；把 `ErrNoRows` 回落成零值 + `nil` ⇒ 红 |
-| **「零风控」事实的自醒判据** | `e2e/v2/TestManualOrderChain_RealStack`（真实栈：201 + `verdict=not_adjudicated` + `evaluated=0`）；`TestManualOrderChainStillUnadjudicated_AssertionIsLive`（无栈也能验判据本身） | 去掉 verdict 断言、或把期望改成 `adjudicated` ⇒ 后者必红；栈上哪天接上真判的门 ⇒ 前者红并点名要改 P0 单与台账 |
+| **「几道门在判、判到什么程度」的自醒判据** | `e2e/v2/TestManualOrderChain_RealStack`（真实栈：201 + `verdict=adjudicated` + `evaluated=1` + `not_evaluated=4` + 熔断行成对写明「接管态/阈值触发」）；`TestManualOrderChainAdjudicated_AssertionIsLive`（无栈也能验判据本身） | 熔断门退回「不适用」、clear 记 pass、reason 只写一半、明细缺 breaker 行 ⇒ 各自红；栈上哪天又接上一道真判的门 ⇒ `evaluated` 变、红并点名要改 P0 单与 golden |
 
-无栈时的姿态照 `e2e/tests`：打印「未验证」并 skip；`E2E_REQUIRE_STACK=1` 时改为失败（包括「201 但没有 `risk_chain`」＝部署镜像早于接线）。这条用例存在的意义不是证明现在对，而是等「零风控」被改好时逼人同步台账。
+无栈时的姿态照 `e2e/tests`：打印「未验证」并 skip；`E2E_REQUIRE_STACK=1` 时改为失败（包括「201 但没有 `risk_chain`」＝部署镜像早于接线）。这条用例存在的意义不是证明现在对，而是等「又接上一道门 / 熔断从只查一半变成真判」时逼人同步台账。
 
 破坏验证在隔离副本上做，逐字节还原（文件 SHA256 前后一致）。
 
@@ -152,8 +152,8 @@
 |---|---|---|---|
 | 硬边界 V-33 | **能**（本次接入） | 权重上限与版本来自 `CheckOrder` 同一份 `Policy`；目标权重由 `quantity × 参考价 / 权益` 折出 | 小：一次接线 |
 | 流动性 V-34 | 不能 | 无 ADT 取数口；`ComputeADT` 在 `pkg/backtest`，core 不直查 ohlcv | 大：新建取数端口 |
-| 新鲜度 | 取数口与判据已落（`E-V42-7`），门仍不能判 | 参考价端口已补 as-of（`risk.ReferenceQuote`）+ 交易时钟判据（`SessionFreshnessConfig`），但**生产源仍无可判时戳**：持仓行无时间字段、`GetLatestPrice` 只给 float、分析栈没有 `GetLatestQuote`、`VisibleAt` 依赖取数路径声明 | 中→小：端口与判据已就位，只差行情面提供带时戳的快照；接进闸门链见 `CORE-V2-W5-V42-FRESHNESS-WIRING` |
-| 熔断 | 不能 | 生产链从未 `Observe`，也没有持久化接管标志 | 中大：观测生产者 + 持久化 |
+| 新鲜度 | 取数口与判据已落（`E-V42-7`），门仍不能判 | 参考价端口已补 as-of（`risk.ReferenceQuote`）+ **两条上界**的新鲜度判据（`SessionFreshnessConfig`：交易龄 `MaxTradingAge` 拦「盘中的旧价」，墙钟龄 `MaxWallAge` 拦「跨休市的节前价」），但**生产源仍无可判时戳**：持仓行无时间字段、`GetLatestPrice` 只给 float、分析栈没有 `GetLatestQuote`、`VisibleAt` 依赖取数路径声明 | 中→小：端口与判据已就位，只差行情面提供带时戳的快照；接进闸门链见 `CORE-V2-W5-V42-FRESHNESS-WIRING` |
+| 熔断 | **部分能**（2026-12-01 接上接管态，只裁决接管态） | 接管态读面（`quant.risk_breaker_state` + `ReadTakeover`）已在；仍缺**权益观测生产者**，故阈值触发不可判 ⇒ clear 记 `not_evaluated`，active/不可读才 reject | 小：一次接线（观测生产者另立） |
 | 冷静期 | 不能 | 没有任何地方 `Trigger` | 中：定义触发事件并接线 |
 | 换手 V-35 | 记账面已落，门仍不能判 | 缺**记账点与接线**：`pkg/turnover`（源 + 读面）+ Migration 079 已落，但生产链没有开账/成交后记账的调用点，换手门仍拿不到当日已用额度 | 小：一单接线（已单列，避免与 `pkg/risk` 并行改动撞车） |
 
@@ -185,7 +185,38 @@
 
 **落点**：`pkg/turnover/ledger.go`（源 + 类型 + 端口 + 读面 + 失败语义）、`pkg/storage/turnover_ledger.go`（Migration 079 + PG 实现）。判据：`go test ./pkg/storage -run TestTurnover -count=1`（真库，DSN 见 `pkg/testenv`）与 `go test ./pkg/turnover -count=1`；破坏验证见 `reports/v2/E-V35-4/mutation.log`。
 
-## 12. 修订记录
+## 12. 手工单接入熔断接管态（2026-12-01 裁决与判定）
+
+**问题**：熔断门要判的是「该不该熔断」。它的两个条件是**接管态**（账户此刻是否已被接管，持久化真相 `quant.risk_breaker_state`）与**阈值触发**（回撤/日亏是否越限，需要权益观测生产者）。后者生产里没有 —— 所以这道门最多只能判一半。
+
+**裁决（2026-12-01 上级）**：半个判断不能算通过。
+
+| 事实 | 门的结论 | reason 写什么 |
+|---|---|---|
+| 接管态 `active` | `reject`（硬否决） | 接管中 + 触发原因，只允许减仓/平仓 |
+| 接管态**读不到** | `reject` | 未知 ≠ 未接管（不折成 clear） |
+| 接管态 `clear` | **`not_evaluated`** | 「接管态已核查为 clear；阈值触发因无权益观测生产者为不可判」 |
+
+因此 `evaluated` **仍然只有硬边界那一项**、`not_evaluated` 由 5 变 4。这是诚实的代价，不为数字好看把它算成 pass。
+
+**装配口径**：
+
+- `OrderChainConfig.Breaker = BreakerConfig{TakeoverOnly: true}`；`CheckOpen` 在该模式下只裁决接管态，不再要求阈值登记（阈值触发归上游 `Observe`，本链不冒充判过）。
+- 读面在装配期挂上并按启动时加载（`AttachTakeoverStore` + `LoadTakeover`）；**声明 `TakeoverOnly` 却没挂读面 ⇒ `Evaluate` 返回装配错误（503）**，不是「查过且 clear」。
+- 适用集整套切换：读面在 ⇒ `ManualOrderPresetWithBreakerTakeover()`（熔断 + 边界）；读面不在（无 PG 的最小装配）⇒ `ManualOrderPreset()`（只有边界，熔断仍 `not_evaluated` 并点名 P0 单）。适用集由装配层显式声明（`OrderChainConfig.Presets`），不由运行期猜。
+- **顺序没变**：不新增门、不调换位置，`gate-order-v1` 与 hash 保持不变（golden 未动）。变的是「这道门判到什么程度」，不是「链长什么样」。
+
+**判据（改坏必须红）**：
+
+| 判据 | 用例 | 破坏方式 |
+|---|---|---|
+| clear 不得记 pass | `pkg/risk/TestManualOrderBreakerTakeoverGate/接管态 clear` | 把 `not_evaluated` 改成 `pass` ⇒ 红 |
+| 读失败不得折成 clear | 同上 `/接管态读不到` | 把 `unknown` 折成 clear ⇒ 红 |
+| 没挂读面不得报查过 | 同上 `/声明只裁决接管态却没挂读面` | 去掉装配错误 ⇒ 红 |
+| 适用集只多熔断一道 | `pkg/risk/TestManualOrderPresetWithBreakerTakeover` | 删门/改顺序/留重复原因 ⇒ 红 |
+| 事实自醒 | `e2e/v2/TestManualOrderChainAdjudicated_AssertionIsLive`（无栈可验）+ `_RealStack` | 熔断门退回不适用、clear 记 pass、reason 只写一半、明细缺 breaker 行 ⇒ 各自红 |
+
+## 13. 修订记录
 - 2026-12-01 初版：两类闸门、单点、顺序版本化、适用集第三态、P0 前置单。
 - 2026-12-01 补：总体结论（`adjudicated/rejected/not_adjudicated`）必须与逐门明细并列 —— 六道空着不等于通过；P0 单措辞改为「唯一生产订单入口目前零风控」，重开条件以实盘/仿真通道开启前的硬门禁为首；新增 §6「`CheckOrder` 拦得住/拦不住」。
 - 2026-12-01 订正（独立复核 Q2/Q3-1/Q5）：① 撤掉「门序已进 run provenance」的断言 —— 14 列冻结 + 零生产写入点，改为类型/守卫层 + 台账 `CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE`；② 换手「未开账 ⇒ 拒绝」补 `TestTurnoverBudgetMustBeOpened`（不预开账直接走 `Admit`），e2e helper 不再遮住该依赖；③ 逐门计数改为穷举三态，空/未知状态报错而不是计入已评估。

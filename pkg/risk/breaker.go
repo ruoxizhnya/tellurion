@@ -39,13 +39,21 @@ type BreakerConfig struct {
 	DisableMaxLoss bool
 	// DisableDailyLoss 是「故意关闭日亏熔断」的显式开关（与 DailyLossLimit 互斥）。
 	DisableDailyLoss bool
+	// TakeoverOnly 声明本链的熔断门**只裁决接管态**，不判阈值是否超限。
+	//
+	// 用途（2026-12-01 手工单接线）：接管态已是持久化真相（`quant.risk_breaker_state`），
+	// 而阈值触发要上游权益观测生产者（今天没有）。此时本门能回答的是「账户现在是否
+	// 处于接管态」——active ⇒ 拒、读不到 ⇒ 拒、clear ⇒ 通过，且**通过只代表「未接管」，
+	// 不代表「今天亏得不多」**。把这句话写进配置、启动日志与逐门 reason，避免 pass 被
+	// 读成「熔断判过了」。
+	TakeoverOnly bool
 }
 
 // HasAnyDimension 报告本配置是否声明了至少一个维度（登记值或显式关闭）。
 //
 // 全零值 = 本链没有熔断门；这不等于「熔断通过」，装配层据此决定是否装配这道门。
 func (c BreakerConfig) HasAnyDimension() bool {
-	return c.MaxDrawdown != nil || c.DailyLossLimit != nil || c.DisableMaxLoss || c.DisableDailyLoss
+	return c.TakeoverOnly || c.MaxDrawdown != nil || c.DailyLossLimit != nil || c.DisableMaxLoss || c.DisableDailyLoss
 }
 
 // MissingThresholds 返回**未登记且未显式关闭**的维度（冻结顺序）。
@@ -237,6 +245,9 @@ func (s *BreakerState) Drawdown() float64 { return s.lastDrawdown }
 //   - 不可判（阈值未登记 / 接管状态不可读）⇒ **拒绝**并点明缺什么。
 //
 // 不可判不是「没超限」：缺一个维度就整道门不能报通过。
+//
+// `TakeoverOnly` 时只裁决接管态（active / unknown / clear），不再要求阈值登记：
+// 阈值触发归上游 `Observe`，本链不冒充判过。
 func (s *BreakerState) CheckOpen() error {
 	if s == nil {
 		return fmt.Errorf("risk: 熔断状态机未装配 —— 缺闸门不等于放行")
@@ -247,11 +258,24 @@ func (s *BreakerState) CheckOpen() error {
 	if s.tripped {
 		return fmt.Errorf("risk: 熔断接管中（%s）—— 只允许减仓/平仓，禁止新开仓/加仓", s.trippedBy)
 	}
+	if s.cfg.TakeoverOnly {
+		return nil
+	}
 	if missing := s.cfg.MissingThresholds(); len(missing) > 0 {
 		return fmt.Errorf("risk: 熔断不可判（阈值未登记：%s）—— 不可判不等于未超限，拒绝新开仓/加仓",
 			strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+// TakeoverUnadjudicatedReason 是 `TakeoverOnly` 模式下「查过但没判完」的原因。
+//
+// 为什么 `clear` 只能算 `not_evaluated`：本门要判的是「该不该熔断」，而阈值触发
+// 必须有权益观测生产者。接管态只是其中一个**必要**条件 —— 查过一半就报 `pass`，
+// 等于把「有没有被接管」冒充成「熔断门判过了」。状态上必须分得开。
+func (s *BreakerState) TakeoverUnadjudicatedReason() string {
+	return "接管态已核查为 clear（持久化真相 quant.risk_breaker_state）；" +
+		"阈值触发因无权益观测生产者为不可判 —— 查过的部分不等于整道门判过"
 }
 
 // Release 显式解除接管，必须给出理由（审计留痕）。

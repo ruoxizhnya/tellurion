@@ -542,10 +542,11 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 	// 不留「没闸门就直接报送」的旁路。
 	// V-42.P4：闸门链从 HTTP 入口被真的走到（顺序单点在 pkg/risk）。
 	//
-	// 2026-12-01 起手工单的硬边界门（V-33）**真判**：它的输入腿已在场 —— 单票权重
-	// 上限与版本来自 `CheckOrder` 同一份限额（`ManualOrderBounds`），目标权重由
-	// handler 用 `quantity × 参考价 / 权益` 从同一个 `PortfolioReader` 折出。
-	// 其余五道（新鲜度/熔断/冷静期/换手/流动性）仍缺生产者或取数口，逐门报
+	// 2026-12-01 起手工单的硬边界门（V-33）与熔断门（V-36，**只裁决接管态**）真判：
+	// 前者输入腿是 `CheckOrder` 同一份限额（`ManualOrderBounds`），后者是持久化接管态
+	// （`quant.risk_breaker_state` + 读面）。接管态读面未接线（无 PG）的装配下，熔断门
+	// 仍报 `not_evaluated` —— 两套适用集按「本链真的装了什么」选，不在运行期猜。
+	// 其余四道（新鲜度/冷静期/换手/流动性）仍缺生产者或取数口，逐门报
 	// `not_evaluated`，不补默认值。台账：CORE-V2-W5-V42-MANUAL-ORDER-SOURCES。
 	var orderChain *risk.OrderChain
 	stdGate, gateOK := deps.RiskGate.(*risk.StandardRiskEngine)
@@ -565,13 +566,42 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 			// 拿不到权重上限或版本 ⇒ 不许装配这道门（宁可起不来，也不要悄悄判不了）。
 			deps.Logger.Fatal().Err(boundsErr).Msg("manual-order bounds assembly failed")
 		}
-		chain, chainErr := risk.NewOrderChain(risk.OrderChainConfig{Bounds: manualBounds})
+		chainCfg := risk.OrderChainConfig{Bounds: manualBounds}
+		breakerWired := false
+		if deps.Store != nil {
+			// 接管态是持久化真相：熔断门只裁决它（阈值触发归上游 Observe，生产暂无
+			// 权益观测生产者）。读不到状态 ⇒ CheckOpen 拒绝，不当成「未接管」。
+			chainCfg.Breaker = risk.BreakerConfig{TakeoverOnly: true}
+			chainCfg.Presets = []risk.GatePreset{risk.ManualOrderPresetWithBreakerTakeover()}
+			breakerWired = true
+		}
+		chain, chainErr := risk.NewOrderChain(chainCfg)
 		if chainErr != nil {
 			deps.Logger.Fatal().Err(chainErr).Msg("order gate chain assembly failed")
+		}
+		if breakerWired {
+			store := wiring.NewBreakerTakeoverStore(deps.Store)
+			if attachErr := chain.Breaker().AttachTakeoverStore(store, risk.TakeoverScopeDefault); attachErr != nil {
+				// 挂不上就别把门声明成适用 —— 否则运行期会以装配错误拒掉每一笔单。
+				deps.Logger.Fatal().Err(attachErr).Msg("manual-order breaker takeover assembly failed")
+			}
+			if loadErr := chain.Breaker().LoadTakeover(context.Background()); loadErr != nil {
+				// 读不到不阻止启动（门以 unknown 拒绝并点名），但必须响亮。
+				deps.Logger.Error().Err(loadErr).Str("breaker_takeover_status", string(risk.TakeoverUnknown)).
+					Msg("manual-order breaker takeover unreadable — gate rejects until readable (unknown 不等于未接管)")
+			} else {
+				view := chain.Breaker().Takeover()
+				deps.Logger.Info().Str("breaker_takeover_status", string(view.Status)).
+					Str("scope", view.Scope).
+					Msg("manual-order breaker gate wired: takeover state restored (V-36.P3); thresholds are judged by upstream Observe, not here")
+			}
 		}
 		orderChain = chain
 
 		manualPreset := risk.ManualOrderPreset()
+		if breakerWired {
+			manualPreset = risk.ManualOrderPresetWithBreakerTakeover()
+		}
 		deps.Logger.Info().
 			Str("gate_order_version", risk.GateOrderVersion).
 			Str("gate_order_hash", risk.GateOrderHash()).
@@ -579,10 +609,11 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 			Str("bounds_hash", manualBounds.VersionHash()).
 			Float64("max_position_weight", manualBounds.MaxPositionWeight).
 			Float64("max_leverage", manualBounds.MaxLeverage).
+			Bool("breaker_takeover_wired", breakerWired).
 			Int("gates_evaluated", len(manualPreset.Applicable)).
 			Int("gates_not_evaluated", len(manualPreset.NotEvaluated)).
 			Str("pending_prerequisite", "CORE-V2-W5-V42-MANUAL-ORDER-SOURCES").
-			Msg("order gate chain wired for manual orders (bounds adjudicated; fresh/breaker/cooldown/turnover/liquidity report not_evaluated, never pass)")
+			Msg("order gate chain wired for manual orders (bounds adjudicated; breaker adjudicates takeover state only when wired; remaining gates report not_evaluated, never pass)")
 	}
 	NewExecutionHandler(deps.ExecutionTrader, deps.Logger, deps.EmergencyToken,
 		WithExecutionAuth(deps.AuthSvc), WithExecutionRiskGate(deps.RiskGate),

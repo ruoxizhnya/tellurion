@@ -2,11 +2,13 @@ package v2
 
 // V-42.P4 的**会自己叫醒人的判据**：手工单在真实栈上被哪几道门判过。
 //
-// 2026-12-01 起的事实：硬边界门（V-33）真判（`verdict=adjudicated`、`evaluated=1`），
-// 其余五道缺触发源或取数口，逐门 `not_evaluated`。
+// 2026-12-01 起的事实：硬边界门（V-33）真判（`verdict=adjudicated`、`evaluated=1`）；
+// 熔断门（V-36）已适用但**只裁决接管态** —— 接管态 clear 仍记 `not_evaluated`
+// （阈值触发因无权益观测生产者为不可判），active/不可读才 reject。其余四道
+// （新鲜度/冷静期/换手/流动性）缺生产者或取数口，逐门 `not_evaluated`。
 //
-// 这条用例的作用**不是**证明系统正确，而是钉住「今天到底几道门在判」：
-//   - 有人再接通一道门（或摘掉边界门）⇒ `evaluated` 变化 ⇒ 立刻红，
+// 这条用例的作用**不是**证明系统正确，而是钉住「今天到底几道门在判、判到什么程度」：
+//   - 有人再接通一道门（或摘掉熔断接线、或把接管态 clear 记成 pass）⇒ 本条立刻红，
 //     逼着人把 P0 单 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES`、ADR 与 golden 一起改；
 //   - 否则「风控悄悄变了、台账还写着旧事实」不会有人发现。
 //
@@ -32,14 +34,25 @@ import (
 // orderChainProbe 是 `/api/execution/orders` 响应里与本判据相关的部分。
 //
 // 只解需要的字段：链路结论缺了（老镜像）会被判成「未接线」，而不是「通过」。
+// gateProbe 是逐门明细里的一行（只解本判据要用的字段）。
+type gateProbe struct {
+	Gate   string `json:"gate"`
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
+// riskChainProbe 是 `risk_chain` 里本判据要用的部分。
+type riskChainProbe struct {
+	Preset       string      `json:"preset"`
+	Verdict      string      `json:"verdict"`
+	Summary      string      `json:"summary"`
+	Evaluated    int         `json:"evaluated"`
+	NotEvaluated int         `json:"not_evaluated"`
+	Gates        []gateProbe `json:"gates"`
+}
+
 type orderChainProbe struct {
-	RiskChain *struct {
-		Preset       string `json:"preset"`
-		Verdict      string `json:"verdict"`
-		Summary      string `json:"summary"`
-		Evaluated    int    `json:"evaluated"`
-		NotEvaluated int    `json:"not_evaluated"`
-	} `json:"risk_chain"`
+	RiskChain *riskChainProbe `json:"risk_chain"`
 }
 
 // checkManualOrderChainAdjudicatedByBounds 是判据本体（纯函数，便于无栈也能验它自己）。
@@ -60,9 +73,42 @@ func checkManualOrderChainAdjudicatedByBounds(resp orderChainProbe) error {
 	if resp.RiskChain.Evaluated != 1 {
 		return fmt.Errorf(
 			"真判的门数变了：evaluated=%d（今天应为 1 —— 只有硬边界）。\n"+
+				"熔断门的接管态核查**不算** evaluated：查过一半不得冒充判过（2026-12-01 裁决）。\n"+
 				"有人接上了新的闸门（或被摘掉一道）：请同步 P0 单 "+
 				"CORE-V2-W5-V42-MANUAL-ORDER-SOURCES、ADR 与 golden，再改本条判据。",
 			resp.RiskChain.Evaluated)
+	}
+	if resp.RiskChain.NotEvaluated != 4 {
+		return fmt.Errorf(
+			"未评估的门数变了：not_evaluated=%d（今天应为 4 —— 新鲜度/冷静期/换手/流动性）。\n"+
+				"熔断门在接管态读面接线的装配下是「适用但只查到一半」⇒ 仍记 not_evaluated；"+
+				"若它退回「不适用」，说明接线被摘了；若又少一道，说明有人新接了一道门。\n"+
+				"两种情况都要同步 P0 单、ADR 与 golden，不许只改这条断言。",
+			resp.RiskChain.NotEvaluated)
+	}
+	breaker := findGate(resp.RiskChain.Gates, "breaker")
+	if breaker == nil {
+		return errors.New("逐门明细里没有 breaker 行 —— 熔断门被整道摘掉了（摘门不得静默）")
+	}
+	if breaker.Status != "not_evaluated" {
+		return fmt.Errorf(
+			"熔断门的状态变了：%q。接管态 clear 只能记 not_evaluated（阈值触发因无权益观测生产者不可判）；"+
+				"记成 pass 等于把「查过」冒充成「判过」。reason=%s", breaker.Status, breaker.Reason)
+	}
+	if !strings.Contains(breaker.Reason, "接管态") || !strings.Contains(breaker.Reason, "阈值触发") {
+		return fmt.Errorf(
+			"熔断门的 reason 没有同时写清「查过的部分（接管态）」与「没查的部分（阈值触发）」：%q\n"+
+				"两句都缺一不可 —— 只写一半会让读者以为整道门都判过了。", breaker.Reason)
+	}
+	return nil
+}
+
+// findGate 返回逐门明细里的某道门（找不到返回 nil）。
+func findGate(gates []gateProbe, name string) *gateProbe {
+	for i := range gates {
+		if gates[i].Gate == name {
+			return &gates[i]
+		}
 	}
 	return nil
 }
@@ -71,25 +117,64 @@ func checkManualOrderChainAdjudicatedByBounds(resp orderChainProbe) error {
 func TestManualOrderChainAdjudicated_AssertionIsLive(t *testing.T) {
 	t.Parallel()
 
-	today := orderChainProbe{}
-	today.RiskChain = &struct {
-		Preset       string `json:"preset"`
-		Verdict      string `json:"verdict"`
-		Summary      string `json:"summary"`
-		Evaluated    int    `json:"evaluated"`
-		NotEvaluated int    `json:"not_evaluated"`
-	}{Preset: "manual_order", Verdict: "adjudicated", Evaluated: 1, NotEvaluated: 5}
+	today := orderChainProbe{RiskChain: &riskChainProbe{
+		Preset: "manual_order", Verdict: "adjudicated", Evaluated: 1, NotEvaluated: 4,
+		Gates: []gateProbe{
+			{Gate: "breaker", Status: "not_evaluated",
+				Reason: "接管态已核查为 clear（持久化真相 quant.risk_breaker_state）；阈值触发因无权益观测生产者为不可判"},
+			{Gate: "bounds", Status: "pass"},
+		},
+	}}
 	require.NoError(t, checkManualOrderChainAdjudicatedByBounds(today),
-		"今天的真实形态（硬边界一道真判）必须是绿的")
+		"今天的真实形态（硬边界真判 + 熔断只核查接管态）必须是绿的")
+
+	// 下面每个子用例都从「今天的真实形态」拷一份出来改坏一处。
+	mutate := func(edit func(*riskChainProbe)) orderChainProbe {
+		chain := *today.RiskChain
+		chain.Gates = append([]gateProbe(nil), today.RiskChain.Gates...)
+		edit(&chain)
+		return orderChainProbe{RiskChain: &chain}
+	}
 
 	t.Run("又接上一道真判的门 ⇒ 必须红（逼着改台账与 golden）", func(t *testing.T) {
-		more := orderChainProbe{}
-		more.RiskChain = today.RiskChain
-		more.RiskChain.Evaluated = 2
-		more.RiskChain.NotEvaluated = 4
+		more := mutate(func(c *riskChainProbe) { c.Evaluated = 2; c.NotEvaluated = 3 })
 		err := checkManualOrderChainAdjudicatedByBounds(more)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "CORE-V2-W5-V42-MANUAL-ORDER-SOURCES")
+	})
+
+	t.Run("熔断门退回「不适用」⇒ 必须红（接线被摘了没人发现）", func(t *testing.T) {
+		back := mutate(func(c *riskChainProbe) {
+			c.NotEvaluated = 5
+			c.Gates[0] = gateProbe{Gate: "breaker", Status: "not_evaluated",
+				Reason: "手工单路径没有权益曲线观测生产者（P0 单）"}
+		})
+		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(back),
+			"接管态读面接线后熔断门必须「适用但只查到一半」，退回不适用即红")
+	})
+
+	t.Run("熔断门把 clear 记成 pass ⇒ 必须红（查过一半冒充判过）", func(t *testing.T) {
+		// 只改熔断门的状态，计数保持今天的值 —— 这样红的原因只能是「记成 pass」。
+		lie := mutate(func(c *riskChainProbe) {
+			c.Gates[0] = gateProbe{Gate: "breaker", Status: "pass", Reason: "接管态 clear"}
+		})
+		err := checkManualOrderChainAdjudicatedByBounds(lie)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "pass", "必须点名「记成 pass」这件事")
+	})
+
+	t.Run("熔断门 reason 只写一半 ⇒ 必须红", func(t *testing.T) {
+		half := mutate(func(c *riskChainProbe) {
+			c.Gates[0] = gateProbe{Gate: "breaker", Status: "not_evaluated", Reason: "接管态已核查为 clear"}
+		})
+		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(half))
+	})
+
+	t.Run("逐门明细里没有 breaker 行 ⇒ 必须红（摘门不得静默）", func(t *testing.T) {
+		gone := mutate(func(c *riskChainProbe) {
+			c.Gates = []gateProbe{{Gate: "bounds", Status: "pass"}}
+		})
+		assert.Error(t, checkManualOrderChainAdjudicatedByBounds(gone))
 	})
 
 	t.Run("退回零风控（not_adjudicated）⇒ 红（边界门被摘掉）", func(t *testing.T) {

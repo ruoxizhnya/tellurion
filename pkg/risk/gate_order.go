@@ -239,6 +239,32 @@ func ManualOrderPreset() GatePreset {
 	}
 }
 
+// ManualOrderPresetWithBreakerTakeover 是手工单在**接管态读面已接线**时的适用集：
+// 硬边界（V-33） + 熔断（V-36，只裁决接管态）。
+//
+// 「只裁决接管态」是刻意的窄化（见 `BreakerConfig.TakeoverOnly`）：熔断门能回答
+// 「账户现在是否处于接管态」（持久化真相），不能回答「今天亏得是否超过阈值」
+// （那要上游权益观测生产者）。所以它通过时 reason 会写明这条边界，报告不得把
+// `pass` 读成「亏损未超限」。
+//
+// 默认的 `ManualOrderPreset()` 保持不变：读面没接线时熔断门必须报 `not_evaluated`，
+// 两套适用集由装配层按「本链真的装了什么」选择，不由运行期猜。
+func ManualOrderPresetWithBreakerTakeover() GatePreset {
+	preset := ManualOrderPreset()
+	var breakerStep, boundsStep GateStep
+	for _, step := range GateOrderSteps() {
+		switch step.Gate {
+		case GateBreaker:
+			breakerStep = step
+		case GateBounds:
+			boundsStep = step
+		}
+	}
+	preset.Applicable = []GateStep{breakerStep, boundsStep}
+	delete(preset.NotEvaluated, GateBreaker)
+	return preset
+}
+
 // PresetFor 按来源返回适用集；未知来源返回错误（认不出的来源不得默认全适用）。
 func PresetFor(source OrderSource) (GatePreset, error) {
 	switch source {

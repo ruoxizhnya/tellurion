@@ -118,6 +118,14 @@ func (s *BreakerState) AttachTakeoverStore(store TakeoverStore, scope string) er
 	return nil
 }
 
+// HasTakeoverStore 报告接管态读面是否已挂上。
+//
+// `TakeoverOnly` 的熔断门靠它自证「查过」：没挂读面却声明只裁决接管态，
+// 等于把「没接线」说成「查过且 clear」。
+func (s *BreakerState) HasTakeoverStore() bool {
+	return s != nil && s.takeoverStore != nil
+}
+
 // LoadTakeover 从持久化存储恢复接管态（启动时调用）。
 //
 // 语义：
