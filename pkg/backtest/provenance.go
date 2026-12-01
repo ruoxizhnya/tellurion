@@ -165,8 +165,9 @@ func (e *Engine) provenanceSink() RunProvenanceWriter {
 //
 // 为什么走 context 而不是 BacktestRequest 字段：BacktestRequest 是四契约之一，
 // 字段集冻结（D7）。身份只存在于「`strategy_ref` 非空且已过 promote 闸」的
-// 路径上；内置策略路径没有它，provenance 保持既有口径（无 artifact_hash、
-// version_hash = 插件 loader git hash）。入口把身份放进 ctx，引擎写
+// 路径上；内置 / 插件策略路径没有它，`version_hash` 由
+// `resolveStrategyVersionHash` 从代码载体本身取（commit 或可执行文件摘要），
+// `artifact_hash` 保持空（builtin 无独立字节码）。入口把身份放进 ctx，引擎写
 // provenance 时原样记账 —— 这样 N7-5 要求的两个 hash 才落得下来。
 type StrategyAssetIdentity struct {
 	// RefInput 是调用方原始引用（`id` 或 `id@hash`），逐字记，不做规范化。
@@ -436,14 +437,19 @@ func (e *Engine) buildRunProvenance(
 		AdjustmentBasis: adjustmentBasis,
 	}.Hash()
 
-	// 内置策略的载体是编译进二进制的 Go 代码：没有 wasm / 插件字节码，
-	// 也就没有 artifact_hash（N7：执行真相为空 = 无独立字节码可锁定）。
-	// version_hash 用插件 loader 的 git hash（内置策略拿不到，留空）。
+	// artifact_hash：内置策略的载体是编译进二进制的 Go 代码，没有 wasm / 插件
+	// 字节码，也就没有独立 artifact（N7；contracts 明写 builtin 的 artifact_hash
+	// 合法为空，ADR-0006 同口径）。这里保持空 —— 拿可执行文件去冒充「策略产物」
+	// 会让内容寻址的这一列不再可信。
 	//
-	// 过闸的资产路径（identity != nil）以资产服务签发的坐标为准：两个 hash
-	// 都取自 resolve 的返回值，不再拿 git hash 冒充版本身份。
+	// version_hash：必须有可核的来源，不允许留空凑数（E-V44-3）。
+	// 过闸的资产路径（identity != nil）以资产服务签发的坐标为准：两个 hash 都
+	// 取自 resolve 的返回值。其余路径（内置策略 / 插件策略）走
+	// `resolveStrategyVersionHash`：插件用插件文件自身的 git 指纹，编译进二进制
+	// 的策略用「干净 commit 或可执行文件摘要」折成的代码身份（见
+	// strategy_source_identity.go）。拿不到来源 ⇒ run 失败，不写空值。
 	artifactHash := ""
-	versionHash := lookupStrategyGitHash(params.StrategyName)
+	versionHash := ""
 	refInput := contracts.StrategyRef{ID: params.StrategyName}.String()
 	manifestHash := ""
 	if identity != nil {
@@ -462,6 +468,12 @@ func (e *Engine) buildRunProvenance(
 			}
 			manifestHash = h
 		}
+	} else {
+		resolved, err := resolveStrategyVersionHashForProvenance(params.StrategyName)
+		if err != nil {
+			return nil, contracts.RunSpecInput{}, fmt.Errorf("run provenance: strategy version_hash: %w", err)
+		}
+		versionHash = resolved
 	}
 
 	slippage, costModel := e.effectiveExecutionCost()
@@ -844,6 +856,10 @@ const (
 const (
 	engineVersionDevel   = "devel"
 	engineVersionUnknown = "unknown"
+	// engineVersionDirtySuffix 是「工作树有未提交改动」的后缀。带它的标签仍指向
+	// 一个真实 commit，但不是「被执行的字节」的同义词 —— 见
+	// `cleanBuildCommit`（策略代码身份宁可退回可执行文件摘要，也不冒充该 commit）。
+	engineVersionDirtySuffix = "-dirty"
 )
 
 // ErrDegenerateEngineVersion 表示 engine_version 退化到无法反查构建。
@@ -906,7 +922,7 @@ func engineVersionWithSource() (version, source string) {
 	}
 	if rev != "" {
 		if dirty {
-			return rev + "-dirty", EngineVersionSourceVCS
+			return rev + engineVersionDirtySuffix, EngineVersionSourceVCS
 		}
 		return rev, EngineVersionSourceVCS
 	}
