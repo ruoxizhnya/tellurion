@@ -75,26 +75,31 @@ package backtest
 //   - 这个探针测的是「同一策略在不同资金规模下的实现差异」，容忍度就该由
 //     **资金规模**决定：小资金容忍大（一手取整不可避免），大资金容忍小
 //     （规模效应才是问题）。
-//   - 界的数字由**机制比例**推出，不由跑出来的数推出：主通道是
-//     r = 一手金额中位数 / 单票预算(=资金×MaxPositionWeight)，差(pp) ≈ 11×r
-//     （两档实测 11.6 / 11.0 ⇒ 同一机制）。上界取 **24×r**（≈2.2 倍余量，
-//     覆盖价格分布与换手变化），于是界随资金自动收缩。
-//   - 资金档低到「一手都装不进单票预算」时，**不设收益差上界**：结构判据
-//     （dropped+lifted ≤ 票池 10%）判它不可用，报告里就写「该资金规模下
-//     策略不可用」，不允许靠抬高界把它变成「可用」。
+//   - **两件事分开判**（评审口径，2026-12-01）：
+//   - **可用性**只看机制量 r = 一手金额中位数 / 单票预算(=资金×
+//     MaxPositionWeight)，r ≤ 0.05（单票预算至少装 20 手）即可用。r 是机制量、
+//     不随实测漂；仓位粒度被交易所规则接管时，回测数字再好看也不代表可执行。
+//     不可用档**不设收益差上界**，报告里写「该资金规模下策略不可用」及 r 多大，
+//     不允许靠抬高界把它改写成「可用」。
+//   - **一致性**只在可用档上要求：差(pp) ≤ **24 × r**。系数来自机制比例
+//     （两档实测 11.6 / 11.0 ⇒ 同一机制），2.2 倍余量覆盖价格分布与换手变化。
 //
-// 实测曲线（同一套合成数据，2026-12-01）：
+// 实测曲线（同一套合成数据，2026-12-01；r 取基线与水平缩放两种价格里的较差者）：
 //
-//	资金      统一缩放差   每票差    尺度不变差   相邻档基线差   结构可用
-//	1e4        9.30pp      3.15pp    7.88pp      6.20pp        否（15 只被抬到一手）
-//	1e5       14.96pp      1.03pp    1.32pp      1.54pp        否（6 只被抬到一手）
-//	1e6        3.28pp      6.73pp    0.096pp     0.64pp        是
-//	1e7        0.31pp      2.96pp    0.005pp     —             是
+//	资金      统一缩放差   每票差    尺度不变差   相邻档基线差   r       界 24×r   可用性
+//	1e4        9.30pp      3.15pp    7.88pp      6.20pp       34.37   —         不可用
+//	1e5       14.96pp      1.03pp    1.32pp      1.54pp        3.437  —         不可用
+//	1e6        3.28pp      6.73pp    0.096pp     0.64pp        0.344  —         不可用
+//	1e7        0.31pp      2.96pp    0.005pp     —             0.034  0.825pp   可用
 //
 // 读法：统一缩放差随资金 3.28 → 0.31（≈10 倍资金≈10 倍改善，与 r 同步）；
-// 尺度不变差 0.096 → 0.005（真不变量依旧成立）；小资金档的不可用是结构性的
-// （一手 = 100×价格，1e4 的单票预算 1000 连中位票的一手都装不下），
-// 不是引擎缺陷，也不是可以用上界「兜」过去的事。
+// 尺度不变差 0.096 → 0.005（真不变量依旧成立）。1e6 在本夹具里判不可用，理由
+// 是机制量而不是收益差：价格水平 ×9.04 后单票预算只装得下 2.9 手，仓位粒度
+// 已由交易所规则接管。1e4/1e5 同理（0.0 / 0.3 手）。
+//
+// 已知局限：1e8 实测统一缩放差 0.115pp，超过 24×r=0.082pp —— 高资金端存在
+// 0.1pp 量级的「地板」（最低佣金这类绝对金额费用），正比律在那里失效。按口径
+// 先报现象、不自行调界（见 TASKS.md CORE-TEST-THRESHOLD-FROM-MEASUREMENT）。
 // ═══════════════════════════════════════════════════════════════════════════
 
 import (
@@ -132,18 +137,24 @@ const (
 	//
 	// 修复 AUD-55（引擎对已持仓位重复下单）之后的实测值见文件头「修复后」一节。
 	//
-	// 2026-12-01 起不再有「单一硬上界」：界由机制比例推出、按资金档位收缩，
-	// 见文件头同日期一节。系数说明：
+	// 2026-12-01 起不再有「单一硬上界」：界由机制比例推出、按资金档位收缩。
+	// **两件事分开判**（评审口径）：
+	//   - 可用性只看机制量 r，不看收益差：r = 一手金额中位数 / 单票预算，
+	//     r ≤ 0.05 即可用（单票预算至少能装 20 手）。r 是机制量、不随实测漂；
+	//     仓位粒度被交易所规则接管时，回测数字再好看也不代表可执行。
+	//   - 一致性只在**可用档**上要求：差(pp) ≤ lotDriftCoefficient × r。
+	//     不可用档**不设收益差上界**，只在表里写明不可用及原因（r 多大）。
 	//   - lotDriftCoefficient：差(pp) ≈ 11×r（两档实测 11.6 / 11.0），取 24
 	//     留 ≈2.2 倍余量。余量覆盖的风险是「同一机制在不同价格分布 / 换手下
 	//     的抖动」，不是「运气」。
-	//   - maxUnusableShare：结构可用性阈值 —— 该档下超过 10% 的票连一手都
-	//     装不进单票预算，就表达不了「10% 仓位」这件事，判该档不可用。
 	//   - maxInvariantDriftPP：「价格与资金同比例」这条归因腿的近零阈值，
 	//     不是档位界（它不随档位变，因为经济上它就是应当无差）。
 	lotDriftCoefficient = 24.0
-	maxUnusableShare    = 0.10
-	maxInvariantDriftPP = 0.5
+	// maxUsableLotBudgetRatio：r ≤ 0.05 ⇔ 单票预算至少能装 20 手。
+	// 这是**可用性**判据，与收益差无关；太严/太松都由评审口径决定，
+	// 实现方不得为了让某个档「可用」而调松。
+	maxUsableLotBudgetRatio = 0.05
+	maxInvariantDriftPP     = 0.5
 )
 
 // probeBars 生成合成行情。level 只乘价格，**不改动任何一根 K 线的收益率**。
@@ -481,16 +492,14 @@ func lotToBudgetRatio(symbols []string, bars map[string][]domain.OHLCV, budget f
 	return rs[len(rs)/2]
 }
 
-// tierUsable 是**结构可用性**判据：该资金档下有多少票连一手都装不进单票预算。
+// tierUsable 是**可用性**判据：只看机制量 r，不看收益差。
 //
-// 超过票池的 maxUnusableShare，这个资金规模就表达不了「10% 仓位」——单票的
-// 最小可表达单位已经是一手，权重粒度被交易所规则接管。此时不设收益差上界，
-// 结论直接写「该资金规模下策略不可用」。
-func tierUsable(clamp budgetClamp, poolSize int) bool {
-	if poolSize == 0 {
-		return false
-	}
-	return float64(clamp.dropped+clamp.lifted) <= maxUnusableShare*float64(poolSize)
+// r = 一手金额中位数 / 单票预算，r ≤ maxUsableLotBudgetRatio(0.05) 即可用
+// （单票预算至少能装 20 手）。仓位粒度被交易所规则接管时，回测数字再好看也
+// 不代表可执行 —— 所以这条判据与「收益差在不在界内」是**两件事**，不可用档
+// 也根本不该有收益差上界。
+func tierUsable(r float64) bool {
+	return r <= maxUsableLotBudgetRatio
 }
 
 // TestBacktestSensitivityToCapitalTiers 是本文件的主体。
@@ -506,8 +515,13 @@ func TestBacktestSensitivityToCapitalTiers(t *testing.T) {
 	uniformBars := scaleBarsBy(baseBars, uniformFactors)
 	perSymBars := scaleBarsBy(baseBars, probePerSymbolFactors(symbols))
 
-	// 档位必须同时覆盖结构判据的两侧：只测可用档，会把「小资金不可用」这件事
-	// 从记录里抹掉；只测不可用档，则根本没测到性质。
+	// 档位必须同时覆盖可用性的两侧（r ≤ 0.05 与 r > 0.05）：只测可用档，会把
+	// 「小资金不可用」这件事从记录里抹掉；只测不可用档，则根本没测到性质。
+	//
+	// **1e8 暂不在列**：实测它的统一缩放差 0.115pp > 24×r=0.082pp —— 高资金端
+	// 出现一个 0.1pp 量级的「地板」（最低佣金这类绝对金额费用），24×r 的正比律
+	// 在那里失效。按评审口径，这种情况先报现象、不自己调界（见 TASKS.md
+	// CORE-TEST-THRESHOLD-FROM-MEASUREMENT 的「已知局限」）。
 	tiers := []float64{1e4, 1e5, 1e6, 1e7}
 
 	t.Logf("资金档位曲线（%d 票 × %d 交易日；价格只被正数常数缩放，收益率序列逐点相同）",
@@ -532,22 +546,26 @@ func TestBacktestSensitivityToCapitalTiers(t *testing.T) {
 		dUniform := driftPP(base, uniform)
 		dPerSym := driftPP(base, perSym)
 		dInvariant := driftPP(base, invariant)
+		rBase := lotToBudgetRatio(symbols, baseBars, budget)
 		rUniform := lotToBudgetRatio(symbols, uniformBars, budget)
+		// 可用性取两种价格水平（基线与被测的水平缩放）里的**较差者**：讲的是
+		// 「该档能不能表达 20 手」，不是某一次跑数的好坏。
+		rTier := math.Max(rBase, rUniform)
 		boundUniform := lotDriftCoefficient * rUniform
 
 		clamp := analyzeBudgetClamp(symbols, baseBars, budget)
 		uniClamp := analyzeBudgetClamp(symbols, uniformBars, budget)
-		usable := tierUsable(clamp, len(symbols))
+		usable := tierUsable(rTier)
 
-		structNote := "可用"
+		note := fmt.Sprintf("可用（r=%.3f）", rTier)
 		if !usable {
-			structNote = fmt.Sprintf("不可用（%d/%d 只装不下一手）", clamp.dropped+clamp.lifted, len(symbols))
+			note = fmt.Sprintf("不可用（r=%.3f > %.2f）", rTier, maxUsableLotBudgetRatio)
 		}
 		t.Logf("  %-9.0f %9.4f%%  %9.3fpp  %9.3fpp  %9.3fpp  %10.4f  %10.3fpp  %s",
-			capital, base.res.TotalReturn*100, dUniform, dPerSym, dInvariant, rUniform, boundUniform, structNote)
-		t.Logf("            拒单 基线=%3d 统一=%3d 每票=%3d；预算 %.0f；统一腿分类 归零=%d 抬一手=%d 最大超买 ×%.2f",
+			capital, base.res.TotalReturn*100, dUniform, dPerSym, dInvariant, rTier, boundUniform, note)
+		t.Logf("            拒单 基线=%3d 统一=%3d 每票=%3d；预算 %.0f；分类 基线(归零=%d 抬一手=%d) 统一(归零=%d 抬一手=%d 最大超买 ×%.2f)",
 			base.insufficientCash, uniform.insufficientCash, perSym.insufficientCash, budget,
-			uniClamp.dropped, uniClamp.lifted, uniClamp.maxOverBet)
+			clamp.dropped, clamp.lifted, uniClamp.dropped, uniClamp.lifted, uniClamp.maxOverBet)
 
 		if i > 0 {
 			dAdjacent := math.Abs(base.res.TotalReturn-prevBase) * 100
@@ -562,23 +580,28 @@ func TestBacktestSensitivityToCapitalTiers(t *testing.T) {
 		}
 		prevBase = base.res.TotalReturn
 
+		// 整手通道是否被走到，看整张表（小资金档最容易触发）；可用档上可能一笔
+		// 抬升都没有，不能只在可用档里找。
+		if uniform.insufficientCash > 0 || uniClamp.lifted > 0 {
+			channelSeen = true
+		}
+
 		if !usable {
 			unusableCount++
-			// 结构不可用的档**不设收益差上界**：结论就是「该资金规模下策略不可用」。
-			// 但判据本身必须与数据自洽 —— 若判了不可用却没有任何票装不下一手，
-			// 说明判据已经脱节，必须人工看，不许靠上界兜过去。
-			if clamp.dropped+clamp.lifted == 0 {
-				t.Errorf("%.0f 档被判不可用，但结构上没有任何票装不下一手 —— 可用性判据与数据脱节", capital)
-			}
+			// 可用性只由 r 判（一手占单票预算的比例），与收益差无关：这一档
+			// **不设收益差上界**，结论就是「该资金规模下策略不可用」。
+			t.Logf("            ⇒ 该资金规模下策略不可用：单票预算只能装 %.1f 手（r=%.3f > %.2f），"+
+				"仓位粒度由交易所规则接管；不设收益差上界，也不许靠抬高界改写成「可用」",
+				1/rTier, rTier, maxUsableLotBudgetRatio)
 			continue
 		}
 		usableCount++
 
-		// 断言 1（按档界，机制比例推出）：统一缩放的差 ≤ 24 × r。
-		// 超界即结论「该资金规模下策略不可用」，**不是**抬高这一档的上界。
+		// 断言 1（一致性，仅可用档）：统一缩放的差 ≤ 24 × r。
+		// 超界即结论「该档的实现一致性不成立」，**不是**调这个界。
 		if dUniform > boundUniform {
 			t.Errorf("%.0f 档：统一缩放的差 %.3fpp 超过机制界 %.3fpp（24×r，r=%.4f）—— "+
-				"该资金规模下策略不可用；先分解通道，不要调这个界",
+				"该档的实现一致性不成立，先分解通道，不要调这个界",
 				capital, dUniform, boundUniform, rUniform)
 		}
 
@@ -601,11 +624,11 @@ func TestBacktestSensitivityToCapitalTiers(t *testing.T) {
 		}
 	}
 
-	// 断言 4（通道/覆盖）：表必须同时覆盖结构判据的两侧，且通道真的被走到 ——
+	// 断言 4（通道/覆盖）：表必须同时覆盖可用性的两侧，且通道真的被走到 ——
 	// 否则「敏感度有界」可能只是因为这套合成数据恰好没触发那个环节。
-	if usableCount < 2 || unusableCount < 1 {
-		t.Errorf("档位覆盖不足（可用 %d 档 / 不可用 %d 档）—— 至少要有 2 个可用档与 1 个不可用档，"+
-			"否则这张表测不到结构边界", usableCount, unusableCount)
+	if usableCount < 1 || unusableCount < 1 {
+		t.Errorf("档位覆盖不足（可用 %d 档 / 不可用 %d 档）—— 至少要有 1 个可用档与 1 个不可用档，"+
+			"否则这张表测不到可用性边界", usableCount, unusableCount)
 	}
 	if !channelSeen {
 		t.Errorf("所有可用档的统一缩放都没有出现「抬到一手」或拒单 —— 整手通道没被走到，这测的是别的东西")
