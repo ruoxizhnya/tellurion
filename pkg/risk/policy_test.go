@@ -1,4 +1,4 @@
-package risk
+﻿package risk
 
 import (
 	"encoding/json"
@@ -225,4 +225,63 @@ func TestParseSnapshotHash(t *testing.T) {
 	require.Error(t, ParseSnapshotHash(strings.Repeat("a", 63)), "长度不足")
 	require.Error(t, ParseSnapshotHash(strings.Repeat("A", 64)), "大写不合法（与 risk DDL CHECK 同口径）")
 	require.Error(t, ParseSnapshotHash(strings.Repeat("g", 64)), "非 hex")
+}
+
+// ── V-33.P2 / ADR-046 D5：parameter_bounds 读侧（contracts v0.13.0） ──
+//
+// 三态语义必须在 core 侧可判定：缺键 / null = 未登记（读得到键名），
+// 写 0 = 拒绝（0 是「关掉熔断」，不是「没登记」），本仓不补默认常数。
+
+const parameterBoundsJSON = `{"max_position_weight":0.10,"max_leverage":1,` +
+	`"stop_loss_min":0.02,"stop_loss_max":0.10,"industry_exposure_cap":0.30,` +
+	`"style_exposure_cap":0.30,"daily_turnover_cap":0.20,"bounds_version":"pb-2026-11"}`
+
+func boundsRules(t *testing.T, params string) []contractsrisk.SnapshotRule {
+	t.Helper()
+	rules := fourRules(contractsrisk.ScopeGlobal)
+	return append(rules, rule("rs-bounds", contractsrisk.RuleTypeParameterBounds, withParams(params), withScope(contractsrisk.ScopeGlobal)))
+}
+
+func TestPolicyFromSnapshot_ParameterBoundsUnregisteredThresholds(t *testing.T) {
+	p, err := PolicyFromSnapshot(snapshotJSON(t, boundsRules(t, parameterBoundsJSON)))
+	require.NoError(t, err)
+	require.NotNil(t, p.ParameterBounds, "下发了这一族就必须解析出来")
+	assert.Equal(t, "pb-2026-11", p.ParameterBounds.BoundsVersion)
+	assert.Equal(t,
+		[]string{"max_drawdown_limit", "daily_loss_limit", "consecutive_loss_limit"},
+		p.MissingCircuitThresholds(),
+		"缺键 / null 一律是「未登记」，按契约的冻结顺序报出键名")
+	assert.Zero(t, p.ParameterBounds.MaxDrawdownLimit != nil, "未登记不等于 0：指针必须保持 nil")
+}
+
+func TestPolicyFromSnapshot_ParameterBoundsNullIsUnregistered(t *testing.T) {
+	params := strings.TrimSuffix(parameterBoundsJSON, "}") +
+		`,"max_drawdown_limit":0.20,"daily_loss_limit":null}`
+	p, err := PolicyFromSnapshot(snapshotJSON(t, boundsRules(t, params)))
+	require.NoError(t, err, "null 是「未登记」的合法写法，不是畸形")
+	require.NotNil(t, p.ParameterBounds.MaxDrawdownLimit)
+	assert.Equal(t, 0.20, *p.ParameterBounds.MaxDrawdownLimit)
+	assert.Nil(t, p.ParameterBounds.DailyLossLimit)
+	assert.Equal(t, []string{"daily_loss_limit", "consecutive_loss_limit"}, p.MissingCircuitThresholds())
+}
+
+func TestPolicyFromSnapshot_ParameterBoundsRejectsZeroThreshold(t *testing.T) {
+	params := strings.TrimSuffix(parameterBoundsJSON, "}") + `,"max_drawdown_limit":0}`
+	_, err := PolicyFromSnapshot(snapshotJSON(t, boundsRules(t, params)))
+	require.Error(t, err, "写 0 = 关掉熔断，必须拒收（不得静默当成未登记）")
+	assert.Contains(t, err.Error(), "max_drawdown_limit")
+}
+
+func TestPolicyFromSnapshot_ParameterBoundsRejectsUnknownKey(t *testing.T) {
+	params := strings.TrimSuffix(parameterBoundsJSON, "}") + `,"max_drawdown_limits":0.2}`
+	_, err := PolicyFromSnapshot(snapshotJSON(t, boundsRules(t, params)))
+	require.Error(t, err, "拼错的键必须拒收：忽略它等于让那条边界静默失效")
+	assert.Contains(t, err.Error(), "max_drawdown_limits")
+}
+
+func TestPolicyFromSnapshot_ParameterBoundsAbsentIsNil(t *testing.T) {
+	p, err := PolicyFromSnapshot(snapshotJSON(t, fourRules(contractsrisk.ScopeGlobal)))
+	require.NoError(t, err)
+	assert.Nil(t, p.ParameterBounds, "没下发这一族 = 未启用，不得凭空造一份边界")
+	assert.Nil(t, p.MissingCircuitThresholds())
 }

@@ -40,12 +40,10 @@ func registerWalkForwardRoutes(
 
 // walkForwardRequestPayload 是本端点**线上形状**的请求体。
 //
-// 为什么不直接绑 backtest.WalkForwardRequest：它的 WalkForwardParams 是
-// contracts 的 domain.WalkForwardParams，**没有 json tag**。encoding/json 只做
-// 大小写不敏感匹配，不认识下划线 ⇒ 客户端按 openapi（前端/agent 都是这么发）
-// 传 {"train_days":60,...} 会被静默忽略、按默认 250/60/60 跑。这里显式声明一次
-// 线上字段名，让「请求里写的窗口参数」真的生效（否则锁记录的也是默认值，
-// 改参检测形同虚设）。
+// contracts v0.13.0 起 `domain.WalkForwardParams` 自带 snake_case json tag，
+// 这里直接用它，不再维护一份平行 DTO —— 平 DTO 与契约字段漂移过一次
+// （契约加字段、DTO 没跟），那次的症状是「请求里写了、跑起来没生效」。
+// 与 openapi / 前端 / agent 的线上口径由契约的 tag 保证。
 type walkForwardRequestPayload struct {
 	Strategy          string                        `json:"strategy" binding:"required"`
 	StockPool         []string                      `json:"stock_pool" binding:"required"`
@@ -54,17 +52,9 @@ type walkForwardRequestPayload struct {
 	InitialCapital    float64                       `json:"initial_capital"`
 	RiskFreeRate      float64                       `json:"risk_free_rate"`
 	StrategyParams    map[string]any                `json:"strategy_params,omitempty"`
-	WalkForwardParams walkForwardParamsPayload      `json:"walk_forward_params"`
+	WalkForwardParams domain.WalkForwardParams      `json:"walk_forward_params"`
 	PurgeEmbargo      *walkforward.PurgeEmbargoSpec `json:"purge_embargo,omitempty"`
 	TestWindowLock    *walkforward.OOSLock          `json:"test_window_lock,omitempty"`
-}
-
-// walkForwardParamsPayload 用 snake_case 对齐 openapi / 前端 / agent 的线上口径。
-type walkForwardParamsPayload struct {
-	TrainDays    int `json:"train_days"`
-	TestDays     int `json:"test_days"`
-	StepDays     int `json:"step_days"`
-	MinTrainDays int `json:"min_train_days"`
 }
 
 // engineRequest 转成引擎请求。
@@ -77,7 +67,7 @@ func (p walkForwardRequestPayload) engineRequest() backtest.WalkForwardRequest {
 		InitialCapital:    p.InitialCapital,
 		RiskFreeRate:      p.RiskFreeRate,
 		StrategyParams:    p.StrategyParams,
-		WalkForwardParams: domain.WalkForwardParams(p.WalkForwardParams),
+		WalkForwardParams: p.WalkForwardParams,
 		PurgeEmbargo:      p.PurgeEmbargo,
 		TestWindowLock:    p.TestWindowLock,
 	}

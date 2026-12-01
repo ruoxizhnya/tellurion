@@ -41,6 +41,13 @@ type Policy struct {
 	// Overnight 是 `overnight_budget` 可选族（V-32.P4/P5 / ADR-046 D1）。
 	// nil = 本部署未启用隔夜预算；非 nil 时缺数据按 conservative_default 降仓。
 	Overnight *OvernightPolicy
+	// ParameterBounds 是 `parameter_bounds` 可选族（V-33.P2 / ADR-046 D1）。
+	//
+	// nil = 本部署没有下发这一族。非 nil 时由 contracts 的严格解码 + `Validate`
+	// 保底：写 0 的熔断阈值在装配期就被拒（0 是「关掉熔断」，不是「未登记」）；
+	// 缺键 / `null` 解成 nil 指针，用 `MissingCircuitThresholds` 判定「未登记」——
+	// 本仓不补默认常数（ADR-046 D5：默认值归消费方，且必须告警）。
+	ParameterBounds *contractsrisk.ParameterBounds
 }
 
 // DefaultRiskManagerConfig 是未接入 risk 服务时的出厂值（原 config 默认值）。
@@ -136,6 +143,7 @@ func PolicyFromSnapshot(data []byte) (Policy, error) {
 		regime     regimeParams
 		blacklist  *BlacklistPolicy
 		overnight  *OvernightPolicy
+		bounds     *contractsrisk.ParameterBounds
 		seen       = map[contractsrisk.RuleType]bool{}
 	)
 	for _, r := range snap.Rules {
@@ -162,6 +170,14 @@ func PolicyFromSnapshot(data []byte) (Policy, error) {
 			blacklist, err = parseBlacklistPolicy(r)
 		case contractsrisk.RuleTypeOvernightBudget:
 			overnight, err = parseOvernightPolicy(r.Params)
+		case contractsrisk.RuleTypeParameterBounds:
+			// 薄转发：解码与取值域归 contracts（`ParseParameterBounds` 已含
+			// DisallowUnknownFields + Validate）。本仓不写第二份解码，也不补默认值。
+			var parsed contractsrisk.ParameterBounds
+			parsed, err = contractsrisk.ParseParameterBounds(r.Params)
+			if err == nil {
+				bounds = &parsed
+			}
 		default:
 			// Snapshot.Verify 已拒未知类型；这里只是防御式穷尽。
 			err = fmt.Errorf("unknown rule type %q", r.Type)
@@ -200,16 +216,30 @@ func PolicyFromSnapshot(data []byte) (Policy, error) {
 			SlowMAPeriod:        regime.SlowMAPeriod,
 			RegimeVolLookback:   regime.VolLookback,
 		},
-		Source:        "risk_snapshot",
-		RiskRulesHash: snap.RiskRulesHash,
-		Scope:         scope,
-		Blacklist:     blacklist,
-		Overnight:     overnight,
+		Source:          "risk_snapshot",
+		RiskRulesHash:   snap.RiskRulesHash,
+		Scope:           scope,
+		Blacklist:       blacklist,
+		Overnight:       overnight,
+		ParameterBounds: bounds,
 	}
 	if err := p.Validate(); err != nil {
 		return Policy{}, err
 	}
 	return p, nil
+}
+
+// MissingCircuitThresholds 返回 `parameter_bounds` 里**未登记**的熔断阈值键名
+// （按 contracts 的冻结顺序），全部登记或未下发本族时返回 nil。
+//
+// 薄转发 contracts 的同名方法：键名、顺序、三态语义都归契约，本仓只做暴露。
+// 读面拿它区分「阈值缺失」与「阈值为 0」——后者在装配期就被 `Validate` 拒了，
+// 所以这里返回的键名一定意味着「快照里没写这个键 / 写的是 null」。
+func (p Policy) MissingCircuitThresholds() []string {
+	if p.ParameterBounds == nil {
+		return nil
+	}
+	return p.ParameterBounds.MissingCircuitThresholds()
 }
 
 // Validate 是装配期的最小自洽检查：只挡「明显不可能正确」的取值。

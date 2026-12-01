@@ -20,28 +20,28 @@ package risk
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	contractsrisk "github.com/ruoxizhnya/tellurion-contracts/risk"
 )
 
-// DomainBlacklistListHash 是名单内容 hash 的域标签。与风控快照 hash 一样，
-// 它是内容寻址的域分隔前缀；改它 = 已登记的 `list_version_hash` 全部作废。
-const DomainBlacklistListHash = "tellurion.risk_blacklist_list.v1"
+// DomainBlacklistListHash 是名单内容 hash 的域标签，转自 contracts。
+//
+// 保留这个名字只是为了 core 内的既有引用不炸；**值的唯一真相在 contracts**
+// （`risk.DomainBlacklistListHash`）。两份实现并发存在就是静默不一致的温床：
+// 任一侧改了编码口径，生产者与消费者会各算出一个「自洽」的 hash，而错配
+// 只在某次真实拒单时才暴露。这里只剩转发。
+const DomainBlacklistListHash = contractsrisk.DomainBlacklistListHash
 
-// 名单条目状态（与 tellurion-risk `internal/rule/blacklist.go` 同词表）。
+// 名单条目状态（转自 contracts 的同一份冻结词表）。
 const (
 	// BlacklistStatusActive 生效中：仍可能拦截。
-	BlacklistStatusActive = "active"
+	BlacklistStatusActive = contractsrisk.BlacklistStatusActive
 	// BlacklistStatusRemoved 已移除：复核/申诉后的显式状态，不再拦截。
-	BlacklistStatusRemoved = "removed"
+	BlacklistStatusRemoved = contractsrisk.BlacklistStatusRemoved
 )
 
 // BlacklistSourcePolicyFailClosed 是名单源失败时唯一允许的策略（ADR-046 D4）。
@@ -105,64 +105,31 @@ func (l BlacklistList) BlockingEntry(symbol string, at time.Time) (BlacklistEntr
 
 // Hash 由名单内容派生 `list_version_hash`（64 位小写 hex）。
 //
-// 编码口径（生产者与消费者必须一致）：
-//   - 条目按 symbol 升序（升序消除书写顺序差异，内容相同必同 hash）；
-//   - 每条按本结构体的固定字段序做 JSON 编码（时间统一折算 UTC）；
-//   - 用长度前缀帧拼接，避免字段值里的分隔符造成歧义。
-//
-// 列表内容畸形（缺 symbol/reason/source、缺有效期、时间倒序、未知状态、重复 symbol）
-// 一律返回错误：畸形名单不能被当成「没有名单」放过去。
+// **薄转发** contracts 的同名实现：编码口径（条目按 symbol 升序、固定字段序 JSON、
+// 长度前缀帧拼接、时间折算 UTC）与畸形拒绝（缺字段 / 未知状态 / 重复 symbol /
+// 时间倒序）全部住在契约层。core 只做类型映射，不再自己算一遍 —— 两份实现并发
+// 存在时，任一侧口径漂移都会让生产者与消费者各得到一个「自洽」的 hash，
+// 而错配要等到某次真实拒单才暴露。
 func (l BlacklistList) Hash() (string, error) {
-	entries := make([]BlacklistEntry, len(l.Entries))
-	copy(entries, l.Entries)
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Symbol < entries[j].Symbol })
-
-	var b strings.Builder
-	b.WriteString(DomainBlacklistListHash)
-	b.WriteByte('\n')
-	writeBlacklistField(&b, "entry_count", strconv.Itoa(len(entries)))
-	for i, e := range entries {
-		if e.Symbol == "" {
-			return "", fmt.Errorf("blacklist list %q: entry #%d has no symbol", l.ListID, i)
+	entries := make([]contractsrisk.BlacklistEntry, len(l.Entries))
+	for i, e := range l.Entries {
+		entries[i] = contractsrisk.BlacklistEntry{
+			Symbol:        e.Symbol,
+			Reason:        e.Reason,
+			Source:        e.Source,
+			AnnounceTime:  e.AnnounceTime,
+			EffectiveFrom: e.EffectiveFrom,
+			ExpiresAt:     e.ExpiresAt,
+			Severity:      e.Severity,
+			Reviewer:      e.Reviewer,
+			Status:        e.Status,
 		}
-		if strings.TrimSpace(e.Reason) == "" {
-			return "", fmt.Errorf("blacklist list %q: entry %s has no reason", l.ListID, e.Symbol)
-		}
-		if strings.TrimSpace(e.Source) == "" {
-			return "", fmt.Errorf("blacklist list %q: entry %s has no source", l.ListID, e.Symbol)
-		}
-		if e.AnnounceTime.IsZero() {
-			return "", fmt.Errorf("blacklist list %q: entry %s has no announce_time（无公告时间无法做 PIT 判定）", l.ListID, e.Symbol)
-		}
-		if e.EffectiveFrom.IsZero() || e.ExpiresAt.IsZero() {
-			return "", fmt.Errorf("blacklist list %q: entry %s has no validity window", l.ListID, e.Symbol)
-		}
-		if !e.ExpiresAt.After(e.EffectiveFrom) {
-			return "", fmt.Errorf("blacklist list %q: entry %s expires_at must be after effective_from", l.ListID, e.Symbol)
-		}
-		if e.Status != BlacklistStatusActive && e.Status != BlacklistStatusRemoved {
-			return "", fmt.Errorf("blacklist list %q: entry %s status %q is not active/removed", l.ListID, e.Symbol, e.Status)
-		}
-		if i > 0 && entries[i-1].Symbol == e.Symbol {
-			return "", fmt.Errorf("blacklist list %q: duplicate symbol %s", l.ListID, e.Symbol)
-		}
-		canonical := e
-		canonical.AnnounceTime = e.AnnounceTime.UTC()
-		canonical.EffectiveFrom = e.EffectiveFrom.UTC()
-		canonical.ExpiresAt = e.ExpiresAt.UTC()
-		raw, err := json.Marshal(canonical)
-		if err != nil {
-			return "", fmt.Errorf("blacklist list %q: entry %s cannot be canonicalised: %w", l.ListID, e.Symbol, err)
-		}
-		writeBlacklistField(&b, "entry", string(raw))
 	}
-	sum := sha256.Sum256([]byte(b.String()))
-	return hex.EncodeToString(sum[:]), nil
-}
-
-// writeBlacklistField 写一帧 `len(key):key=len(value):value\n`（与快照 hash 同构）。
-func writeBlacklistField(b *strings.Builder, key, value string) {
-	fmt.Fprintf(b, "%d:%s=%d:%s\n", len(key), key, len(value), value)
+	hash, err := contractsrisk.BlacklistList{ListID: l.ListID, Entries: entries}.Hash()
+	if err != nil {
+		return "", err
+	}
+	return hash, nil
 }
 
 // BlacklistReader 是按 `list_version_hash` 解析名单内容的依赖（装配期注入）。
