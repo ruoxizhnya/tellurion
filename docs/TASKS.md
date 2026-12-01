@@ -58,6 +58,11 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **④ 约束与非目标**：**不为凑「全绿」造默认值**（默认 ADT、默认熔断未触发、默认冷却未命中都属于把不可判洗成可判）；杠杆口径已作为**结构性事实**处理（本通道无融资字段，`risk.ManualOrderLeverage`），谁加融资字段必须同批接上这道门；不改 `CheckOrder` 的职责边界（ADR-046 §5.4）；不把 `pkg/backtest` 的 ADT 算法复制进 `pkg/risk`。
 - **⑤ 验收（重开后）**：`ManualOrderPreset()` 中每道「适用」门都有真实输入来源的文件/行号或守卫；`go test ./pkg/risk -run 'TestGatePresetGolden|TestOrderChain|TestManualOrderFreshness'`、`go test ./cmd/analysis -run 'TestExecution_(OrderChain|FreshnessGate)'` 与 `./e2e/v2 -run TestManualOrderChain` 同步更新并通过；把任一门的输入源摘掉 ⇒ 对应用例红。
 - **⑥ 边界**：触发源归属由各自的产出方决定（权益曲线归组合状态机，ADT 归 `pkg/backtest` 口径，时戳归行情面）；`pkg/risk` 只消费，不生产。
+- **部署期决策项：新鲜度阈值**（`risk.freshness.max_trading_age` / `max_wall_age`，2026-12-01 裁决）：
+  - **谁定**：部署方运维 / 风控主任，按本部署所服务策略的频率选定；必须**成对**给出（只配一半 ⇒ 服务拒绝启动，因为两条上界互补：只判交易龄会放过「节前收盘价在节后开市那一刻」，那时交易龄恰为 0）。
+  - **定了之后行为怎么变**：该门从「不适用（阈值未配置）」变成「适用」。若 as-of 生产者仍未落地，它会**稳定落在 `not_evaluated`**（持仓行 `broker_position` 无时戳 / 取数口无 as-of），`evaluated` 计数不变（仍为 1），响应里新鲜度行的 reason 从「阈值未配置」变成「不可判（缺 as-of）」。
+  - **依赖**：必须先有 **as-of 生产者**（带时戳的行情快照，或持仓行提供时戳）。**今天打开阈值不增加任何判断力** —— 只是把「没配」换成「配了但永远判不了」，读起来像接了，实际什么都没判。等生产者落地后，打开阈值是一行配置的事。
+  - 推荐值与推导（日线 4h/72h；**66.5h** 是「周五 15:00 收盘 → 周一 09:30 开盘」的墙钟下界，上界低于它每个周一都会被判陈旧）写在 `config/analysis-service.yaml` 的注释里，**不进代码默认值**。
 - **重开条件**：① 任一门出现**真实生产者**（例如权益曲线观测开始喂进生产风控、或行情面提供带时戳的快照）；或 ② 出现第一个生产 `Blend` 生产者（与 `CORE-V2-W5-V42-ROUTER-PROD-WIRING` 的重开条件②同源）；或 ③ 实盘通道开启前的门禁评审要求手工单必须逐门可评。三条任一成立即重开。
 
 ### CORE-V2-W5-V36-BREAKER-TAKEOVER · 熔断接管态持久化与读面（重启不解封、解除必留痕）[P0] ✅ 2026-12-01
@@ -139,6 +144,24 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **判据与真库口径**：真库腿跑在专用库 `tellurion_turnover_test`（宿主 PG 16.15 `127.0.0.1:5432`，一次性建库 + 全量迁移），不碰 `tellurion-next` 活栈（`127.0.0.1:15432`）与 `:55432`。
   - **破坏验证（独立 worktree，四条改坏全红、逐字节还原后复绿）**：① `LoadDay` 把已用归零 ⇒ `TestTurnoverLedgerRestartRestoresUsed` 红（42500 vs 0）；② 求和跨日累计 ⇒ `TestTurnoverLedgerCrossDayResetsByTradingCalendar` 红（0 vs 50000）；③ `ErrNoRows` 回落成零值 + nil ⇒ `TestTurnoverLedgerUnopenedDayIsRefused` 红；④ 摘掉日历裁决 ⇒ 跨日用例的「非交易日拒开账」腿红。证据：`reports/v2/E-V35-4/mutation.log`。
   - **未做/边界**：换手门仍未 `Reset`/`Consume`（接线另立）；在途委托不预留额度；账本不裁决超限。
+
+### CORE-V2-W5-V42-TURNOVER-RESTORE · 换手门接线的前置能力：预算侧回填 + 惰性开账 [P0] ✅ 2026-12-01
+
+> 档 5（v2 门禁）· 来源：2026-12-01 上级「换手门接线的前置能力，落点只在 `pkg/risk` + `pkg/turnover`，不要动 `order_chain.go` 的适用集」· 关联：`CORE-V2-W5-V42-TURNOVER-LEDGER`（账本已给读面，但没人把读面回填进预算、也没人给手工单开当日账）、`CORE-V2-W5-V42-TURNOVER-WIRING`（接线由另一路负责）
+
+- **① 目标**：补两件接线缺的入口 —— ① `risk.TurnoverBudget` 的「按账本回填已用」（重启不归零）；② 手工单路径的「按权益 + 交易日历惰性开账」（当日没开账就先开）。
+- **② 上下文（施工前实测）**：`TurnoverBudget` 只有 `Reset`（把 `used` 清 0）与 `Consume`，没有任何入口能把库里当日的 `SUM(notional)` 读回预算；`turnover.Source` 只有 `Open`（要求调用方先判「今天开过没有」），而手工单没有那个调用方 —— 于是当日永不开账、闸门只能一直以「未初始化」拒单。
+- **③ 要求（已按此施工）**：① `Restore` 回填已用；② `EnsureOpen` 惰性开账；③ 未开账/读不到 ⇒ 拒（无预算 ≠ 无约束）；④ 同日重开只在权益与日比例**完全一致**时幂等，否则拒；⑤ 内存已用与库内 `SUM(notional)` 不一致必须能红（真库判据）。
+- **④ 约束与非目标**：**`pkg/risk/order_chain.go` 一字不动**（适用集与接线归 `CORE-V2-W5-V42-TURNOVER-WIRING`）；不新建交易日历（仍用 `marketdata.Provider.GetTradingDays`）；不做闸门裁决；不给在途委托预留额度。
+- **⑤ 验收（可机械执行）**：`go test ./pkg/risk ./pkg/turnover -count=1`；`TEST_DATABASE_DSN=… go test ./pkg/storage -run TestTurnover -count=1`。把「回填归零」「异权益回填放行」「读账失败即开账」「摘掉日历裁决」「drift 不报」任一放回去 ⇒ 对应用例红（破坏验证见 `reports/v2/E-V35-4/mutation-restore.log`）。
+- **⑥ 边界**：`Restore` 不替调用方决定「超限要不要拒」——超限回填照收（与账本「超限照记」同口径），由 `Consume` 在下单前拒下一笔；`Reconcile` 只报告不一致，**不改写**任何一侧（改哪侧要人裁决）。
+- **施工记录（2026-12-01）**：
+  - **回填（`risk.TurnoverBudget.Restore`）**：入参是与 `turnover.DayState` 同口径的 `risk.LedgerDay`（`pkg/risk` 不 import `pkg/turnover`，由装配层搬字段，两侧错误哨兵因此不被打通）。四条纪律：未初始化时直接建立当日预算；同日且权益**逐位一致**才幂等，否则 `ErrTurnoverBudgetMismatch`；更早的交易日拒绝（额度不得倒回用掉的那天）；日比例与预算自身口径不一致同样拒绝（配置漂移与换权益一样会放大当日额度）。
+  - **核对（`risk.TurnoverBudget.Reconcile`）**：日/权益/比例/已用四项对照，已用差超过 1e-6 即 `ErrTurnoverBudgetDrift`（容差只吸收求和顺序尾差，一分钱也算不一致）；核对不改写任何一侧。
+  - **惰性开账（`turnover.Source.EnsureOpen`）**：先过日历（与 `Open` 同一条路，取数失败与「日历不含当日」都拒且不落库）→ 读账：已开账则核对权益/口径后原样读回（不重开，否则把已用清零）、`ErrDayNotOpened` 才落一次开账、读账的**其他**失败直接拒（不得当成「没开账」去开一份新额度）。
+  - **真库判据**：`pkg/storage` 三条 —— 回填后 `Used == SUM(notional)` 且 `Reconcile` 通过；内存多记（`Consume` 了没落库的成交）与库内多记（裸 SQL 记了成交、预算没记）各一条 drift 红；重启拿 120 万新权益建当日预算再回填 ⇒ `ErrTurnoverBudgetMismatch`（额度不被放大到 18 万）。真库口径同 E-V35-4：专用库 `tellurion_turnover_test`（宿主 PG `127.0.0.1:5432`），不碰 `:15432` / `:55432`。
+  - **破坏验证（独立 worktree，五条改坏全红、逐字节还原后复绿）**：① `Restore` 把已用写 0 ⇒ 真库回填用例红（42500 vs 0）；② 同日不再核对权益 ⇒ 新权益回填用例红（期望 error 得到 nil）；③ `EnsureOpen` 读账失败即开账 ⇒ `TestEnsureOpenFailsClosedOnLoadError` 红；④ 摘掉 `EnsureOpen` 的日历裁决 ⇒ 休市拒开账与日历故障两条红；⑤ `Reconcile` 容差放到无穷 ⇒ 真库「库内多记」用例红。证据：`reports/v2/E-V35-4/mutation-restore.log`。
+  - **未做/边界（如实登记）**：本单**不接线** —— 换手门仍未 `Reset`/`Consume`，手工单仍未适用该门；`EnsureOpen` 的权益来源（组合状态机）与日比例来源（策略参数）由接线单装配。
 
 ### CORE-E2E-STACK-PRECONDITIONS · e2e 两条环境红的判定、订正与「未验证」口径 [P2] ✅ 2026-12-01
 
