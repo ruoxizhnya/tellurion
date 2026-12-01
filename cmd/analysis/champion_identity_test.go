@@ -134,8 +134,9 @@ func TestIdentityClass_PresentFromRegistry(t *testing.T) {
 	require.Equal(t, []string{
 		"v1_elements.file_lake",
 		"v1_elements.wide_table",
+		"v1_elements.event_engine",
 		"v1_elements.oos_and_identity",
-	}, decision.MissingEvidenceNames(), "V1 只缺真实没有的那三项（事件引擎 / 风控两腿有证据）")
+	}, decision.MissingEvidenceNames(), "V1 只缺真实没有的四项（风控防火墙真栈有实际拒绝与读面）")
 }
 
 // TestIdentityClass_AbsentWhenNotRegistered：没登记就报缺席，不补半份。

@@ -219,6 +219,8 @@ type championEvidenceElement struct {
 	TestCommand string `json:"test_command,omitempty"`
 	// Missing 是缺席时缺什么（`absent` 时不得为空）。
 	Missing string `json:"missing,omitempty"`
+	// Note 是「有，但带保留」的说明（`present` 时可为空；有保留必须写）。
+	Note string `json:"note,omitempty"`
 }
 
 // identityClassOf 回答 `strategy_identity`：来源是因子登记面（`CatalogEntry`）。
@@ -285,6 +287,9 @@ const (
 	v1ElementRiskFirewall  = "risk_firewall"
 	v1ElementOOSAndID      = "oos_and_identity"
 	v1EvidenceFirewallFile = "reports/v2/E-V44-1/k3-authority-firewall.md"
+	// v1EvidenceRealStackFile 是五要素的**真栈实测**记录（2026-12-01，analysis 重建到 HEAD
+	// 后逐项探测）；登记面的状态以它为准，进程内测试不能再当 `present` 的唯一依据。
+	v1EvidenceRealStackFile = "reports/v2/E-V44-1/real-stack.md"
 )
 
 // v1Elements 是 V1 五要素**今天**的证据盘点（只读、不生成）。
@@ -302,35 +307,36 @@ func v1Elements() []championEvidenceElement {
 			Label:       "文件湖（Parquet 往返 + 身份，I-V44.P1）",
 			Status:      evidence.StatusAbsent,
 			TestCommand: "tellurion-data: go test ./internal/lake -v（不在本仓）",
-			Missing:     "core 仓没有文件湖证据：I-V44.P1 的落点是 tellurion-data 的 internal/lake，E-V44-1 的湖腿由 data 侧出报告；本仓 reports/v2/E-V44-1/ 只有 k3-authority-firewall.md（事件引擎 + 风控两腿）",
+			Missing:     "真栈不可达（" + v1EvidenceRealStackFile + " §2）：data-service 容器内无 parquet 文件、无 lake 目录（find / -name '*.parquet' 为空，/app 只有二进制），market schema 无 lake/parquet 表，core 数据集读面 502 dataset_snapshot_contract_invalid（data-service 响应缺 fallback）。I-V44.P1 的落点在 tellurion-data 的 internal/lake，不在本栈链路上",
 		},
 		{
 			Element:     v1ElementWideTable,
 			Label:       "宽表（hypertable 扩展 + EXPLAIN，I-V44.P2）",
 			Status:      evidence.StatusAbsent,
 			TestCommand: "tellurion-data: go test ./internal/timescale -v（不在本仓）",
-			Missing:     "core 仓没有宽表证据：I-V44.P2 的落点是 tellurion-data 的 internal/timescale，E-V44-1 的宽表腿由 data 侧出报告；本仓无该报告，也无 pg_extension/hypertables/EXPLAIN 的实测记录",
+			Missing:     "真栈不可达（" + v1EvidenceRealStackFile + " §3）：栈库 pg_extension 只有 plpgsql（无 timescaledb），data-service 显式 DATA_TIMESCALE_VERIFY=off；钉版本库 127.0.0.1:15433 有 timescaledb 2.17.2 与 verify.smoke_ticks，但不在本栈链路（analysis 连的是 15432 的 pg）。要可观测必须另起 data-service 指向 15433，超出「只动 analysis 一个容器」的约束",
 		},
 		{
 			Element:     v1ElementEventEngine,
 			Label:       "事件引擎（K1 两次 run 逐位一致，I-V44.P3）",
-			Status:      evidence.StatusPresent,
-			Refs:        []string{v1EvidenceFirewallFile + " §2"},
-			TestCommand: "go test ./e2e/v2 -run TestK3Authority -v",
+			Status:      evidence.StatusAbsent,
+			TestCommand: "go test ./e2e/v2 -run TestK3Authority -v（进程内，非真栈）",
+			Missing:     "真栈不可达（" + v1EvidenceRealStackFile + " §4）：kernel:\"event_kernel\" → 400 kernel not registered（registered kernels: [go]），真栈没有可执行事件内核；进程内 TestK3Authority 只证度量权威标签，不能当事件引擎的真栈证据。真栈可证的只是同一输入两次 run 逐位一致（确定性），不等于事件内核权威",
 		},
 		{
 			Element:     v1ElementRiskFirewall,
 			Label:       "风控防火墙（四闸门可失败用例，I-V44.P4）",
 			Status:      evidence.StatusPresent,
-			Refs:        []string{v1EvidenceFirewallFile + " §3"},
+			Refs:        []string{v1EvidenceRealStackFile + " §5", v1EvidenceFirewallFile + " §3"},
 			TestCommand: "go test ./e2e/v2 -run TestFirewallChain -v",
+			Note:        "真栈正面证据只到「链路装配并拒绝」：POST /api/execution/orders → 422 risk_rejected、GET /api/risk/breaker → 200 clear/persisted、GET /api/risk/metrics → 200。保留两点：① 订单在取价环节即被拒（今日非交易日、库内最新行情 2026-11-13），边界/流动性/冷静期/熔断四道门在真栈上未被评估；② run provenance 的 risk_rules_hash 为空串（内置限额），规则集身份未随 run 记录",
 		},
 		{
 			Element:     v1ElementOOSAndID,
 			Label:       "OOS + 身份（报告 + 门禁 + 冻结，I-V44.P5/P6）",
 			Status:      evidence.StatusAbsent,
-			TestCommand: "reports/v2/E-V44-2/oos.md + go test ./internal/champion -run TestV1Freeze（尚不存在）",
-			Missing:     "E-V44-2（reports/v2/E-V44-2/oos.md，OOS 报告）与 E-V44-3（身份冻结与复现）都不存在：reports/v2/ 下无 E-V44-2 / E-V44-3 目录，internal/champion 也还没有 TestV1Freeze",
+			TestCommand: "POST /api/walkforward（真栈）；reports/v2/E-V44-2/oos.md 与 E-V44-3 冻结报告尚不存在",
+			Missing:     "真栈机制可跑、产出为空（" + v1EvidenceRealStackFile + " §6）：walkforward 200 + oos_status=locked + oos_valid=true + 锁 digest cc6ad8fd…（改参 400 并逐字段点名，锁生效），但 3 票池 10 折全 0 成交；provenance 的 version_hash / risk_rules_hash 为空 ⇒ 身份只覆盖 run_spec 与数据集两维。E-V44-2 报告与 E-V44-3 冻结报告仍不在仓",
 		},
 	}
 }

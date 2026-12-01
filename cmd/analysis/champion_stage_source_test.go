@@ -151,9 +151,10 @@ func TestFactorStageSource_EvidenceClasses(t *testing.T) {
 		require.Nil(t, snapshot.Evidence.Shadow, "absent 不得补成 &ShadowComparison{}")
 		require.Nil(t, snapshot.Evidence.OOS, "absent 不得补成 &OOSConclusion{}")
 		require.Equal(t, champion.Identity{}, snapshot.Evidence.Identity, "身份缺席不得补半份")
-		// V1 是唯一允许有值的：事件引擎 / 风控两腿的证据（报告）确实存在。
-		require.NotEmpty(t, snapshot.Evidence.V1.EventEngine, "有证据的要素必须喂进闸门")
-		require.NotEmpty(t, snapshot.Evidence.V1.RiskFirewall)
+		// V1 是唯一允许有值的：风控防火墙真栈有实际拒绝与读面（报告坐标），
+		// 事件引擎真栈不可达（kernel 未注册）⇒ 不得喂进闸门。
+		require.NotEmpty(t, snapshot.Evidence.V1.RiskFirewall, "有证据的要素必须喂进闸门")
+		require.Empty(t, snapshot.Evidence.V1.EventEngine, "真栈不可达的要素不得被填上（kernel 未注册）")
 		require.Empty(t, snapshot.Evidence.V1.FileLake, "没有证据的要素不得被填上")
 		require.Empty(t, snapshot.Evidence.V1.WideTable)
 		require.Empty(t, snapshot.Evidence.V1.OOSAndIdentity)
@@ -322,7 +323,7 @@ func TestProductionStageSource_DoesNotFabricateEvidence(t *testing.T) {
 	require.False(t, decision.Allowed, "真实读面当前不可能放行：这是已知边界，不是缺陷的掩饰")
 
 	// 缺失清单必须逐类逐条：任何「合并成一句证据不足」都会让下面这条断言红。
-	// V1 只剩湖 / 宽表 / OOS+身份三项（事件引擎 + 风控两腿有真实证据，已喂进闸门）。
+	// V1 缺湖 / 宽表 / 事件内核 / OOS+身份四项（真栈实测；风控有实际拒绝与读面，已喂进闸门）。
 	require.Equal(t, []string{
 		"strategy_identity",
 		"shadow_comparison",
@@ -332,6 +333,7 @@ func TestProductionStageSource_DoesNotFabricateEvidence(t *testing.T) {
 		"reproducibility.data_version",
 		"v1_elements.file_lake",
 		"v1_elements.wide_table",
+		"v1_elements.event_engine",
 		"v1_elements.oos_and_identity",
 	}, decision.MissingEvidenceNames(), "缺证据必须逐类逐条点名")
 }
@@ -384,8 +386,9 @@ func TestProductionStageSource_RealEvidenceStopsAtIdentityV1(t *testing.T) {
 		"reproducibility.data_version",
 		"v1_elements.file_lake",
 		"v1_elements.wide_table",
+		"v1_elements.event_engine",
 		"v1_elements.oos_and_identity",
-	}, decision.MissingEvidenceNames(), "影子 / OOS 已能喂闸门：缺失清单里不该再出现它们")
+	}, decision.MissingEvidenceNames(), "影子 / OOS 已能喂闸门；V1 缺湖/宽表/事件内核/OOS 四项（真栈实测口径）")
 
 	for _, rejection := range decision.Rejections {
 		switch rejection.Code {

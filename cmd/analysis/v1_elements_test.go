@@ -27,10 +27,13 @@ func repoRelative(t *testing.T, rel string) string {
 func TestV1ElementsReport(t *testing.T) {
 	// 2026-12-01 实测：E-V44-1 只有事件引擎 + 风控两腿，湖/宽表归 data 仓，
 	// E-V44-2/3 不存在。状态写死在这里是**故意的** —— 它必须与证据同步改。
+	// 2026-12-01 真栈实测（reports/v2/E-V44-1/real-stack.md）：事件内核未注册
+	// （kernel event_kernel → 400），所以 event_engine 从 present 下调为 absent；
+	// 风控防火墙保留 present（真栈有实际拒绝与读面），但带「四道门未评估」的保留。
 	wantStatus := map[string]evidence.Status{
 		"file_lake":        evidence.StatusAbsent,
 		"wide_table":       evidence.StatusAbsent,
-		"event_engine":     evidence.StatusPresent,
+		"event_engine":     evidence.StatusAbsent,
 		"risk_firewall":    evidence.StatusPresent,
 		"oos_and_identity": evidence.StatusAbsent,
 	}
@@ -60,8 +63,15 @@ func TestV1ElementsReport(t *testing.T) {
 		case evidence.StatusAbsent:
 			require.NotEmpty(t, element.Missing, "absent 的 %s 必须写清缺什么", element.Element)
 			require.Empty(t, element.Refs, "absent 的 %s 不得带「看起来像证据」的坐标", element.Element)
+			// 缺席结论必须指到真栈实测记录：只写「没有」而不说查了什么，就是没做。
+			require.Contains(t, element.Missing, "reports/v2/E-V44-1/real-stack.md §",
+				"absent 的 %s 必须指向真栈实测章节（查了什么、为什么算没有）", element.Element)
 		}
 	}
+
+	// 真栈实测记录本身必须存在（absent 结论的坐标来源）。
+	_, err := os.Stat(repoRelative(t, "reports/v2/E-V44-1/real-stack.md"))
+	require.NoError(t, err, "五要素真栈实测报告不存在：登记面的状态就没有可复核的来源")
 
 	// 缺席项点名的缺件必须真的缺席：有人补了 E-V44-2/3，这里会红。
 	for _, dir := range []string{"reports/v2/E-V44-2", "reports/v2/E-V44-3"} {
@@ -75,9 +85,10 @@ func TestV1ElementsReport(t *testing.T) {
 func TestV1ElementsClassAggregates(t *testing.T) {
 	class := v1ElementsClassOf()
 	require.Equal(t, evidence.ClassV1Elements, class.Class)
-	require.Equal(t, evidence.StatusAbsent, class.Status, "五要素缺三项，聚合不得报 present")
-	require.Contains(t, class.Reason, "缺 3 项")
+	require.Equal(t, evidence.StatusAbsent, class.Status, "五要素缺四项，聚合不得报 present")
+	require.Contains(t, class.Reason, "缺 4 项")
 	require.Contains(t, class.Reason, "file_lake=absent")
-	require.Contains(t, class.Reason, "event_engine=present")
+	require.Contains(t, class.Reason, "event_engine=absent", "事件内核真栈未注册：不得在聚合里报成 present")
+	require.Contains(t, class.Reason, "risk_firewall=present")
 	require.Len(t, class.Elements, 5, "逐项结论必须随类一起带出，不能折叠成一句")
 }
