@@ -101,18 +101,19 @@ func fromLiveOrderResult(res *trading.OrderResult) *execution.OrderResult {
 		return nil
 	}
 	return &execution.OrderResult{
-		OrderID:     res.OrderID,
-		Symbol:      res.Symbol,
-		Direction:   res.Direction,
-		OrderType:   res.OrderType,
-		Quantity:    res.Quantity,
-		FilledQty:   res.FilledQty,
-		Price:       res.Price,
-		Status:      res.Status,
-		SubmittedAt: res.SubmittedAt,
-		Message:     res.Message,
-		FillPrice:   res.FillPrice,
-		Fee:         res.Fee,
+		OrderID:      res.OrderID,
+		Symbol:       res.Symbol,
+		Direction:    res.Direction,
+		OrderType:    res.OrderType,
+		Quantity:     res.Quantity,
+		FilledQty:    res.FilledQty,
+		Price:        res.Price,
+		Status:       res.Status,
+		SubmittedAt:  res.SubmittedAt,
+		Message:      res.Message,
+		FillPrice:    res.FillPrice,
+		Fee:          res.Fee,
+		ArrivalPrice: res.ArrivalPrice,
 	}
 }
 

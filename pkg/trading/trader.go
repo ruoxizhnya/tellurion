@@ -33,6 +33,8 @@ import (
 	"time"
 
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
+
+	"tellurion/pkg/ledger"
 )
 
 import "tellurion/pkg/domain"
@@ -164,6 +166,11 @@ type OrderResult struct {
 	// 多处当参考价消费，改语义会静默污染既有读数。加法是向后兼容的。
 	FillPrice float64 `json:"fill_price,omitempty"`
 	Fee       float64 `json:"fee,omitempty"`
+
+	// ArrivalPrice 是决策时点捕获的到达价（ADR-048 D5 / I-V17.P7），三态由
+	// `ledger.PriceObservation` 表达：captured 带值（可含来源/时戳）、
+	// uncovered 带原因。零值表示该实现没有捕获能力（不是「到达价为 0」）。
+	ArrivalPrice ledger.PriceObservation `json:"arrival_price,omitempty"`
 }
 
 // AccountInfo represents a snapshot of the trading account.

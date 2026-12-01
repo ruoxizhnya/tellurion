@@ -58,6 +58,13 @@ type OrderRequest struct {
 	Quantity  float64
 	// Price：限价单为限价；市价单必须为 0（与 trading.LiveTrader 约定一致）。
 	Price float64
+
+	// ArrivalPrice 是**决策时点**捕获的到达价（ADR-048 D5 / I-V17.P7）。
+	//
+	// 零值（State 为空）表示调用方没有捕获，由执行实现（brokerhttp）在自己的
+	// 捕获点补捕获；显式提供时必须是合法观测（captured 带值 / uncovered 带原因），
+	// 非法观测在编码上 wire 之前就被 `ledger.ErrArrivalPriceInvalid` 拒绝。
+	ArrivalPrice ledger.PriceObservation
 }
 
 // OrderResult 是执行端返回的订单状态与成交回报。

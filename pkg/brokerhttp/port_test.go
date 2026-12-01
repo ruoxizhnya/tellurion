@@ -42,7 +42,7 @@ type fakeBroker struct {
 	prices map[string]float64
 
 	// arrivalOnPlace 只在用例里用来模拟「通道自己回带了一个值」：真实 Mock 通道
-	// 只会逐字回带调用方传入的 arrival_price（core 下单面当前没有捕获源），
+	// 只会逐字回带调用方传入的 arrival_price（core 未装配行情源时 req 缺键），
 	// 所以 req 缺键时这里就是 nil。设了它才可复现「回带非法值」的分支。
 	arrivalOnPlace *float64
 

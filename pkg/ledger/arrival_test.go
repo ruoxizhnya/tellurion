@@ -140,3 +140,73 @@ func TestDecodeArrivalPrice(t *testing.T) {
 		}
 	})
 }
+
+// EncodeArrivalPrice 是 DecodeArrivalPrice 的反向（I-V17.P7 的写侧）：
+// captured → 指针（逐字透传），uncovered → nil（wire 缺键），非法观测在
+// 发请求前就被拒绝 —— 发出去再被通道拒单只会留下一张无到达价的真订单。
+func TestEncodeArrivalPrice(t *testing.T) {
+	at := time.Date(2026, 12, 1, 9, 31, 0, 0, time.UTC)
+
+	t.Run("captured：逐字编码成指针", func(t *testing.T) {
+		obs, err := CapturePriceAt(10.25, "realtime_l1", at)
+		require.NoError(t, err)
+
+		raw, err := EncodeArrivalPrice(obs)
+		require.NoError(t, err)
+		require.NotNil(t, raw)
+		assert.Equal(t, 10.25, *raw)
+	})
+
+	t.Run("uncovered：缺键（nil），不填 0", func(t *testing.T) {
+		raw, err := EncodeArrivalPrice(UncoveredPrice("决策时点无行情"))
+		require.NoError(t, err)
+		assert.Nil(t, raw, "未覆盖必须用缺键表达，不得编码成 0")
+	})
+
+	t.Run("非法观测：ErrArrivalPriceInvalid", func(t *testing.T) {
+		cases := []struct {
+			name string
+			obs  PriceObservation
+		}{
+			{"零值状态", PriceObservation{}},
+			{"captured 值为 0", PriceObservation{State: PriceCaptured, Value: 0}},
+			{"captured 负值", PriceObservation{State: PriceCaptured, Value: -1}},
+			{"captured 带未覆盖原因", PriceObservation{State: PriceCaptured, Value: 10, Reason: "矛盾"}},
+			{"uncovered 带值", PriceObservation{State: PriceUncovered, Value: 10, Reason: "矛盾"}},
+			{"uncovered 缺原因", PriceObservation{State: PriceUncovered}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				raw, err := EncodeArrivalPrice(tc.obs)
+				require.Error(t, err)
+				assert.Nil(t, raw)
+				assert.True(t, errors.Is(err, ErrArrivalPriceInvalid), "必须报 ErrArrivalPriceInvalid：%v", err)
+			})
+		}
+	})
+}
+
+// CapturePriceAt 强制「来源 + 时戳」：缺任一项不得标 captured。
+func TestCapturePriceAtRequiresProvenance(t *testing.T) {
+	at := time.Date(2026, 12, 1, 9, 31, 0, 0, time.UTC)
+
+	obs, err := CapturePriceAt(10.25, " realtime_l1 ", at)
+	require.NoError(t, err)
+	assert.Equal(t, "realtime_l1", obs.Source, "来源要去掉首尾空白后落库")
+	assert.Equal(t, at, obs.ObservedAt)
+
+	for _, tc := range []struct {
+		name   string
+		source string
+		at     time.Time
+	}{
+		{"缺来源", "  ", at},
+		{"缺时戳", "realtime_l1", time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := CapturePriceAt(10.25, tc.source, tc.at)
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, ErrEntryInvalid))
+		})
+	}
+}

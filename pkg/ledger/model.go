@@ -92,11 +92,46 @@ type PriceObservation struct {
 	Value float64 `json:"value,omitempty"`
 	// Reason 是未覆盖的原因（uncovered 时必填，如 "bar 缺失" / "盘前无报价"）。
 	Reason string `json:"reason,omitempty"`
+	// Source 是这次观测的行情来源（哪一路：feed / 适配器名）。
+	//
+	// I-V17.P7：到达价必须能回答「哪一路行情」，否则事后无法判断两个价格
+	// 是否可比。由 `CapturePriceAt` 强制写入；wire 回带的只有值，没有来源，
+	// 所以读侧解码出的 captured 可以没有来源（那不是捕获点）。
+	Source string `json:"source,omitempty"`
+	// ObservedAt 是**行情自身的时戳**（哪个时刻的价格），不是落账时刻。
+	ObservedAt time.Time `json:"observed_at,omitempty"`
 }
 
 // CapturePrice 构造一个已捕获的价格观测；非正数或非有限值拒绝。
+//
+// 不带来源/时戳：只用于「值可信、来源不可知」的场合（通道回带的到达价、
+// paper 回放的当根 bar）。决策时点捕获必须用 `CapturePriceAt`。
 func CapturePrice(value float64) (PriceObservation, error) {
 	obs := PriceObservation{State: PriceCaptured, Value: value}
+	if err := obs.Validate(); err != nil {
+		return PriceObservation{}, err
+	}
+	return obs, nil
+}
+
+// CapturePriceAt 构造一条**带来源与时戳**的决策时点价格观测（I-V17.P7）。
+//
+// 来源为空或时戳为零即拒绝：这种观测无法回答「哪一路行情、哪个时刻」，
+// 把它标成 captured 等于给 TCA 一个无法复核的数。调用方（捕获点）应把
+// 这类失败转成 uncovered + 原因，而不是伪造来源或时戳。
+func CapturePriceAt(value float64, source string, observedAt time.Time) (PriceObservation, error) {
+	obs := PriceObservation{
+		State:      PriceCaptured,
+		Value:      value,
+		Source:     strings.TrimSpace(source),
+		ObservedAt: observedAt,
+	}
+	if obs.Source == "" {
+		return PriceObservation{}, fmt.Errorf("%w: captured 价格必须带行情来源（否则无法归因到哪一路行情）", ErrEntryInvalid)
+	}
+	if obs.ObservedAt.IsZero() {
+		return PriceObservation{}, fmt.Errorf("%w: captured 价格必须带行情时戳（否则无法确定是哪个时刻的价）", ErrEntryInvalid)
+	}
 	if err := obs.Validate(); err != nil {
 		return PriceObservation{}, err
 	}

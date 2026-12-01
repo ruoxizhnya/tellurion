@@ -12,14 +12,16 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 
 	"tellurion/pkg/backtest/execution"
 	"tellurion/pkg/domain"
 	"tellurion/pkg/ledger"
+	"tellurion/pkg/trading"
 )
 
 func arrivalPricePtr(v float64) *float64 { return &v }
@@ -121,4 +123,133 @@ func TestBrokerHTTPPortFilledSubmitKeepsIllegalArrivalVisible(t *testing.T) {
 	assert.Contains(t, res.ArrivalPrice.Reason, "非法", "原因必须写明是回带非法值，便于 TCA 追")
 	assert.Contains(t, res.Message, "arrival_price invalid")
 	assert.Equal(t, 9.85, res.FillPrice, "成交价不受到达价解码失败影响")
+}
+
+// ─── 写侧：决策时点捕获 → wire（I-V17.P7 / E-V17-4） ──────────────────
+
+// stubArrivalSource 是可控的决策时点行情源。
+type stubArrivalSource struct {
+	name  string
+	quote trading.ArrivalQuote
+	err   error
+}
+
+func (s *stubArrivalSource) Name() string {
+	if s.name == "" {
+		return "realtime_l1"
+	}
+	return s.name
+}
+
+func (s *stubArrivalSource) ObserveArrival(context.Context, string, cdom.Direction) (trading.ArrivalQuote, error) {
+	return s.quote, s.err
+}
+
+// 捕获成功：wire 必须带上 arrival_price，结果里带来源与时戳。
+func TestBrokerHTTPPortSendsCapturedArrivalPrice(t *testing.T) {
+	at := time.Date(2026, 12, 1, 9, 31, 0, 0, time.UTC)
+	srv, fake := newFakeBroker(t, "service-token", nil)
+	port := newBrokerPortForTest(t, srv,
+		fixedClientOrderID("core-arrival-send"),
+		func(o *BrokerHTTPOptions) {
+			o.ArrivalSource = &stubArrivalSource{
+				quote: trading.ArrivalQuote{Price: 10.25, Source: "realtime_l1", ObservedAt: at},
+			}
+		})
+
+	res, err := port.SubmitOrder(context.Background(), execution.OrderRequest{
+		Symbol:    "600000.SH",
+		Direction: cdom.DirectionLong,
+		OrderType: domain.OrderTypeLimit,
+		Quantity:  100,
+		Price:     9.9,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+
+	reqs := fake.recordedRequests()
+	require.Len(t, reqs, 1)
+	require.NotNil(t, reqs[0].ArrivalPrice, "捕获成功必须把 arrival_price 放上 wire")
+	assert.Equal(t, 10.25, *reqs[0].ArrivalPrice, "到达价不得被委托价 9.9 顶替")
+
+	assert.True(t, res.ArrivalPrice.Known())
+	assert.Equal(t, 10.25, res.ArrivalPrice.Value)
+	assert.Equal(t, "realtime_l1", res.ArrivalPrice.Source, "结果必须能回答是哪一路行情")
+	assert.Equal(t, at, res.ArrivalPrice.ObservedAt, "结果必须能回答是哪个时刻")
+}
+
+// 捕获失败（未装配行情源）：wire 不得出现该键，结果 uncovered 且原因必填。
+func TestBrokerHTTPPortOmitsArrivalWhenUncaptured(t *testing.T) {
+	srv, fake := newFakeBroker(t, "service-token", nil)
+	port := newBrokerPortForTest(t, srv, fixedClientOrderID("core-arrival-nosrc"))
+
+	res, err := port.SubmitOrder(context.Background(), execution.OrderRequest{
+		Symbol:    "600000.SH",
+		Direction: cdom.DirectionLong,
+		OrderType: domain.OrderTypeLimit,
+		Quantity:  100,
+		Price:     9.9,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+
+	reqs := fake.recordedRequests()
+	require.Len(t, reqs, 1)
+	assert.Nil(t, reqs[0].ArrivalPrice, "未捕获必须用缺键表达，不得填 0")
+
+	assert.False(t, res.ArrivalPrice.Known())
+	assert.Equal(t, ledger.PriceUncovered, res.ArrivalPrice.State)
+	assert.Zero(t, res.ArrivalPrice.Value)
+	assert.Contains(t, res.ArrivalPrice.Reason, "未装配")
+	require.NoError(t, res.ArrivalPrice.Validate())
+}
+
+// 非法观测（captured 值为 0）：发请求前就拒绝，不得留下一张无到达价的真订单。
+func TestBrokerHTTPPortRejectsInvalidArrivalBeforeWire(t *testing.T) {
+	srv, fake := newFakeBroker(t, "service-token", nil)
+	port := newBrokerPortForTest(t, srv, fixedClientOrderID("core-arrival-invalid"))
+
+	_, err := port.SubmitOrder(context.Background(), execution.OrderRequest{
+		Symbol:    "600000.SH",
+		Direction: cdom.DirectionLong,
+		OrderType: domain.OrderTypeLimit,
+		Quantity:  100,
+		Price:     9.9,
+		// captured 但值为 0：不是「到达价为零」，是脏数据。
+		ArrivalPrice: ledger.PriceObservation{State: ledger.PriceCaptured, Value: 0},
+	})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ledger.ErrArrivalPriceInvalid), "非法到达价必须是 ErrArrivalPriceInvalid：%v", err)
+	assert.Zero(t, fake.postCount(), "非法到达价不得发到通道")
+}
+
+// 调用方已捕获：逐字沿用，不被通道侧捕获点覆盖。
+func TestBrokerHTTPPortForwardsCallerCapturedArrival(t *testing.T) {
+	at := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	caller, err := ledger.CapturePriceAt(10.5, "decision_feed", at)
+	require.NoError(t, err)
+
+	srv, fake := newFakeBroker(t, "service-token", nil)
+	port := newBrokerPortForTest(t, srv,
+		fixedClientOrderID("core-arrival-caller"),
+		func(o *BrokerHTTPOptions) {
+			o.ArrivalSource = &stubArrivalSource{
+				quote: trading.ArrivalQuote{Price: 99.9, Source: "realtime_l1", ObservedAt: at.Add(time.Second)},
+			}
+		})
+
+	_, err = port.SubmitOrder(context.Background(), execution.OrderRequest{
+		Symbol:       "600000.SH",
+		Direction:    cdom.DirectionLong,
+		OrderType:    domain.OrderTypeLimit,
+		Quantity:     100,
+		Price:        9.9,
+		ArrivalPrice: caller,
+	})
+	require.NoError(t, err)
+
+	reqs := fake.recordedRequests()
+	require.Len(t, reqs, 1)
+	require.NotNil(t, reqs[0].ArrivalPrice)
+	assert.Equal(t, 10.5, *reqs[0].ArrivalPrice, "调用方已捕获的到达价必须逐字沿用")
 }

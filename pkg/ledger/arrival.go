@@ -48,3 +48,21 @@ func DecodeArrivalPrice(raw *float64, uncoveredReason string) (PriceObservation,
 	}
 	return CapturePrice(value)
 }
+
+// EncodeArrivalPrice 把账本的显式价格观测编码成 wire 上的可选到达价。
+//
+// 这是 `DecodeArrivalPrice` 的反向：captured → 指针（逐字透传捕获值）；
+// uncovered → nil（wire 缺键，表示这笔订单没有到达价观测）。非法观测
+// （未知状态 / captured 非正数等）一律返回 `ErrArrivalPriceInvalid`，
+// 调用方必须**在发请求前**拒绝 —— 发出去再被通道拒单只会制造一张
+// 无到达价的真订单。
+func EncodeArrivalPrice(obs PriceObservation) (*float64, error) {
+	if err := obs.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrArrivalPriceInvalid, err)
+	}
+	if obs.State == PriceUncovered {
+		return nil, nil
+	}
+	value := obs.Value
+	return &value, nil
+}

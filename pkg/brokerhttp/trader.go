@@ -188,6 +188,14 @@ func NewTraderFromEnv(logger zerolog.Logger) (*Trader, error) {
 		Str("url", base).
 		Str("account_id", trader.port.accountID).
 		Msg("execution channel: broker HTTP gateway (SVC-CORE-BROKER-RETIRE)")
+	if trader.port.arrival == nil {
+		// I-V17.P7：行情源未装配不是「静默省略」，而是每一笔订单的到达价都会
+		// 记 uncovered。这里必须留下可检索的 WARN，否则 TCA 看到的「不可判定」
+		// 会被误读成通道问题。
+		logger.Warn().
+			Str("reason", "arrival_source_missing").
+			Msg("决策时点行情源未装配：实盘订单的 arrival_price 将记为 uncovered（不得用成交价/收盘价/0 顶替）；接线见 docs/TASKS.md 的 CORE-V2-V17-ARRIVAL-LEDGER-WRITE")
+	}
 	return trader, nil
 }
 
@@ -348,17 +356,18 @@ func fromPortResult(res *execution.OrderResult) *trading.OrderResult {
 		return nil
 	}
 	return &trading.OrderResult{
-		OrderID:     res.OrderID,
-		Symbol:      res.Symbol,
-		Direction:   res.Direction,
-		OrderType:   res.OrderType,
-		Quantity:    res.Quantity,
-		FilledQty:   res.FilledQty,
-		Price:       res.Price,
-		Status:      res.Status,
-		SubmittedAt: res.SubmittedAt,
-		Message:     res.Message,
-		FillPrice:   res.FillPrice,
+		OrderID:      res.OrderID,
+		Symbol:       res.Symbol,
+		Direction:    res.Direction,
+		OrderType:    res.OrderType,
+		Quantity:     res.Quantity,
+		FilledQty:    res.FilledQty,
+		Price:        res.Price,
+		Status:       res.Status,
+		SubmittedAt:  res.SubmittedAt,
+		Message:      res.Message,
+		FillPrice:    res.FillPrice,
+		ArrivalPrice: res.ArrivalPrice,
 	}
 }
 

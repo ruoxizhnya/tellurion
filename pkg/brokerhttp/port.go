@@ -43,6 +43,7 @@ import (
 	"tellurion/pkg/backtest/execution"
 	"tellurion/pkg/domain"
 	"tellurion/pkg/ledger"
+	"tellurion/pkg/trading"
 )
 
 // brokerMetaCacheLimit 是 client_order_id → 原始请求元数据的本地缓存上限。
@@ -85,6 +86,10 @@ type BrokerHTTPOptions struct {
 	HTTPClient *http.Client
 	// NewClientOrderID 可选；nil 用 `core-<16 字节 hex>`。
 	NewClientOrderID func() (string, error)
+	// ArrivalSource 可选：决策时点行情源（I-V17.P7）。nil = 未装配，
+	// 每笔订单的到达价记 uncovered 且原因写明「行情源未装配」——
+	// 不静默填 0，也不拿成交价/收盘价顶替。
+	ArrivalSource trading.ArrivalSource
 	// Now 可选；nil 用 time.Now。
 	Now func() time.Time
 }
@@ -97,6 +102,7 @@ type BrokerHTTPPort struct {
 	client     *http.Client
 	newOrderID func() (string, error)
 	now        func() time.Time
+	arrival    trading.ArrivalSource
 
 	mu    sync.Mutex
 	meta  map[string]brokerOrderMeta
@@ -156,6 +162,7 @@ func NewBrokerHTTPPort(opts BrokerHTTPOptions) (*BrokerHTTPPort, error) {
 		client:     client,
 		newOrderID: newOrderID,
 		now:        now,
+		arrival:    opts.ArrivalSource,
 		meta:       make(map[string]brokerOrderMeta),
 	}, nil
 }
@@ -213,6 +220,20 @@ func (p *BrokerHTTPPort) SubmitOrder(ctx context.Context, req execution.OrderReq
 		}
 	}
 
+	// I-V17.P7：到达价在决策时点捕获。调用方已在决策处捕获则逐字沿用
+	// （不覆盖、不"修正"）；没给就由本通道的捕获点取行情观测。
+	//
+	// 捕获失败一律 uncovered + 原因，这里绝不补 0、也绝不拿委托价/成交价/
+	// 收盘价顶替；非法观测在发请求前就被 ErrArrivalPriceInvalid 拒绝。
+	arrival := req.ArrivalPrice
+	if arrival.State == "" {
+		arrival = trading.CaptureArrival(ctx, p.arrival, req.Symbol, req.Direction)
+	}
+	arrivalWire, err := ledger.EncodeArrivalPrice(arrival)
+	if err != nil {
+		return nil, fmt.Errorf("broker_http: %s 的到达价非法，拒绝下单: %w", req.Symbol, err)
+	}
+
 	clientOrderID, err := p.newOrderID()
 	if err != nil {
 		return nil, fmt.Errorf("broker_http: generate client_order_id: %w", err)
@@ -225,6 +246,7 @@ func (p *BrokerHTTPPort) SubmitOrder(ctx context.Context, req execution.OrderReq
 		OrderType:     orderType,
 		Quantity:      quantity,
 		LimitPrice:    limitPrice,
+		ArrivalPrice:  arrivalWire,
 	}
 
 	p.remember(clientOrderID, brokerOrderMeta{
@@ -257,6 +279,8 @@ func (p *BrokerHTTPPort) SubmitOrder(ctx context.Context, req execution.OrderReq
 		Status:      portStatus(ack.Status),
 		SubmittedAt: ack.AcceptedAt,
 		Message:     ackMessage(ack),
+		// 先回填本端捕获的观测；filled/partial 的查单会用通道回带覆盖它。
+		ArrivalPrice: arrival,
 	}
 	if ack.Status == broker.OrderFilled || ack.Status == broker.OrderPartiallyFilled {
 		p.applyFillDetail(ctx, result, ack.Status, orderType, req.Price, limitPrice)
@@ -327,8 +351,11 @@ func (p *BrokerHTTPPort) applyFillDetail(ctx context.Context, result *execution.
 		} else {
 			result.Message += "; fill detail unavailable: " + err.Error()
 		}
-		// 查单没成 ⇒ 到达价也拿不到。留 uncovered（带原因），不留零值状态。
-		result.ArrivalPrice = ledger.UncoveredPrice("查单失败，无法取得通道回带的到达价")
+		// 查单没成 ⇒ 通道侧没有回带。但**本端决策时点捕获**的观测不依赖通道，
+		// 已捕获就保留；只有本端也没捕获时才留 uncovered（带原因）。
+		if !result.ArrivalPrice.Known() {
+			result.ArrivalPrice = ledger.UncoveredPrice("查单失败，无法确认通道回带的到达价")
+		}
 		if ackStatus == broker.OrderFilled {
 			result.FilledQty = result.Quantity
 		}
@@ -348,13 +375,20 @@ func (p *BrokerHTTPPort) applyFillDetail(ctx context.Context, result *execution.
 		// 到达价留成 uncovered 且**原因写明是回带非法值** —— 下游 TCA 会把它
 		// 算作不可判定，而不是拿 0 当成本。
 		arrival = ledger.UncoveredPrice("通道回带的到达价非法：" + arrivalErr.Error())
+		// 回带非法值是协议违规，必须显式可见：覆盖本端观测（哪怕本端捕获成功），
+		// 因为通道没有逐字透传，TCA 不能假定这笔到达价可复核。
+		result.ArrivalPrice = arrival
 		if result.Message == "" {
 			result.Message = "arrival_price invalid: " + arrivalErr.Error()
 		} else {
 			result.Message += "; arrival_price invalid: " + arrivalErr.Error()
 		}
 	}
-	result.ArrivalPrice = arrival
+	// 通道回带 captured 才覆盖本端观测；回带缺键（uncovered）不覆盖 ——
+	// 「通道没回带」不等于「本端在决策时点没捕获」。
+	if arrival.Known() {
+		result.ArrivalPrice = arrival
+	}
 	if detail := stateMessage(state); detail != "" {
 		if result.Message == "" {
 			result.Message = detail
