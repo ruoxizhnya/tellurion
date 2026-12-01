@@ -26,6 +26,25 @@
 - 跨仓 7 份 `<repo>/deploy/compose.yaml` **不并入、不改动**：它们是各仓自证
   Dockerfile / health 的资产，联调一律用本仓的 profile。
 
+## ⚠️ 回测前置：risk 规则身份（默认 profile 跑不通回测）
+
+**`RISK_SERVICE_RESOLVE_ENABLED=false` 不是「provenance 少一列」，而是
+「所有 run 失败」。** run 的 `risk_rules_hash` 是身份的一部分且不再允许空串
+（E-V44-3）：取不到规则快照就返回 `risk_rules_unavailable`，不落任何结果。
+宁可不出证据，也不出无法审计的假证据。
+
+默认 profile **不含 risk**，所以默认栈能起服务、但跑不了回测。要跑通必须同时满足：
+
+1. `docker compose --profile full up -d`（把 `risk` :8089 起起来）；
+2. `up` 前显式给 `RISK_SERVICE_RESOLVE_ENABLED=true`，并保证
+   `RISK_SERVICE_RESOLVE_URL=http://risk:8089` 在容器网络内可达；
+3. risk 库里有至少一条 `approved` 规则（否则 `no_approved_rules` 同样让 run 失败）；
+4. risk 若开了 secret，给 analysis 注入 `RISK_SERVICE_RESOLVE_TOKEN`。
+
+复现验证步骤（构建带 `BUILD_COMMIT` 的镜像、只重建 analysis-service、真跑一次并
+与 risk 侧 hash 对拍）见
+[`../docs/STACK-TEST-PREREQ.md` §4.5](../docs/STACK-TEST-PREREQ.md)。
+
 `k8s/` 形态已退役（2026-11-12，`CORE-K8S-EXIT` / D7=a）：历史清单在
 `deploy/k8s/archive/`，不参与部署；恢复须另立 ADR，见
 [`k8s/README.md`](k8s/README.md)。

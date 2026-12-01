@@ -114,6 +114,73 @@ docker exec tellurion-next-pg-1 psql -U postgres -d tellurion -tAc \
 - `RATE_LIMIT_PER_MINUTE=100000`：默认 100，UI/综合测试高频打面必 429。**只能放在起栈命令行**（§2 ④）——写进 override 会被 `TestCompose_DefaultRateLimitIs100AndOverridable` 判红：部署面写死高额度会让 env 覆盖变成安慰剂。重启用例若重新 `up`，记得带上这个前缀。
 - `TRADING_EMERGENCY_TOKEN=dev-only-emergency-token`：不设时 `POST /api/execution/emergency-flatten` 恒 503（按设计）；该值仅限本机 mock 栈，由覆盖层给。
 
+### 4.5 E-V44-3 真栈复现：让 `risk_rules_hash` 有内容寻址的指纹
+
+口径前提：`RISK_SERVICE_RESOLVE_ENABLED=false` = **所有 run 失败**
+（`risk_rules_unavailable`），不是"provenance 少一列"。只有 `true` 且 risk 可达、
+库里有 approved 规则，回测才产得出来。以下命令是 2026-12-01 实测用的完整路径，
+实验结束必须按第 ⑥ 步还原共享栈。
+
+```powershell
+# ① 干净 worktree 构建带 commit 身份的镜像（BUILD_COMMIT 让 engine_version 不再是 devel）
+git worktree add $env:TEMP\wt-ev443-risk 9173d0c
+Push-Location $env:TEMP\wt-ev443-risk
+docker build -f Dockerfile.service --build-arg BUILD_COMMIT=9173d0c -t tellurion-core:ev443-risk .
+Pop-Location
+
+# ② 只给 analysis-service 追加实验覆盖层：%TEMP%\ev443-risk.override.yml
+#    services:
+#      analysis-service:
+#        image: tellurion-core:ev443-risk
+#        environment:
+#          RISK_SERVICE_RESOLVE_ENABLED: "true"
+#          RISK_SERVICE_RESOLVE_URL: http://risk:8089
+#          RISK_SERVICE_RESOLVE_TOKEN: ""
+
+# ③ 只重建 analysis-service；前面的 -f 沿用当时栈的既有覆盖层
+docker compose -p tellurion-next -f docker-compose.yml `
+  -f deploy/compose/isolated-test.override.yml `
+  -f "$env:TEMP\tellurion-next.override.yml" -f "$env:TEMP\ev442.override.yml" `
+  -f "$env:TEMP\ev443-risk.override.yml" `
+  up -d --no-deps --force-recreate --no-build analysis-service
+
+# ④ 真跑一次（请求体存成 %TEMP%\ev443-bt.json）
+$body = @'
+{"strategy":"momentum","initial_capital":1000000,
+ "stock_pool":["000001.SZ","000002.SZ","600000.SH"],
+ "strategy_params":{"lookback_days":10,"top_n":2},
+ "start_date":"2025-01-02","end_date":"2026-06-29",
+ "locked_params":{"fill_timing":"next_open","slippage_rate":0.001,"commission_rate":0.0003}}
+'@
+Invoke-WebRequest -Method Post -Uri http://127.0.0.1:8085/api/backtest `
+  -ContentType application/json -Body $body -UseBasicParsing
+
+# ⑤ 核对库里的原值，并与 risk 侧返回值逐字节对拍
+docker exec tellurion-next-pg-1 psql -U postgres -d tellurion -t -A -F "|" -c `
+  "select run_id, risk_rules_hash, version_hash, engine_version from quant.run_provenance where run_id='<上一步返回的 id>';"
+Invoke-WebRequest -Method Post -Uri http://127.0.0.1:8089/api/risk/resolve `
+  -Body '{"ruleset":"latest"}' -ContentType application/json -UseBasicParsing
+
+# ⑥ 还原共享栈：去掉 ev443-risk 覆盖层，只重建 analysis-service
+docker compose -p tellurion-next -f docker-compose.yml `
+  -f deploy/compose/isolated-test.override.yml `
+  -f "$env:TEMP\tellurion-next.override.yml" -f "$env:TEMP\ev442.override.yml" `
+  up -d --no-deps --force-recreate --no-build analysis-service
+```
+
+本次实测结果（commit `9173d0c`，`status=completed`，34 笔成交）：
+
+```text
+risk_rules_hash = 84a95d7db8e10e6cd4c4324325eed03940f648071e08e1fe0043cd66c6516b2d
+version_hash    = f82f8a020c685a1eaff8a3d278cdaae8d7125374c4cf9313e182b27492132b06
+engine_version  = 9173d0c
+```
+
+risk 侧 `POST /api/risk/resolve` 返回同一个 `risk_rules_hash`，证明该值来自本次
+规则快照，不是拼接或默认值。**注意**：`engine_version` 的 commit 来自
+`BUILD_COMMIT`；不传这个 build-arg 的镜像仍会显示 `devel`，那是
+`CORE-V2-P1A-ENGINE-VERSION-STAMP` 的另一单，不要在本复现里绕过。
+
 ## 5. 综合测试端点矩阵（2026-11-12 实测，空库 + mock 通道）
 
 | 方法 | 路径 | 实测 | 说明 |
