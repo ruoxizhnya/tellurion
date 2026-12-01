@@ -125,6 +125,22 @@ type Engine struct {
 	// Pass nil (default) to fall back to HTTP-based risk service calls.
 	riskManager *risk.RiskManager
 
+	// cooldownCfg 是 V-35.P5（E-V35-3）的冷静期配置：**非 nil 即接线**，每个
+	// run 用 `risk.NewCooldownState` 造一份私有状态（runContext.cooldown）。
+	//
+	// 为什么不把状态直接挂在 Engine 上：同一台 Engine 会被并发 run 共享，
+	// 冷却状态挂在引擎级字段上会让 A run 的止损把 B run 的开仓挡掉（那是
+	// 一次假的「回测与实盘一致」）。这里只存不可变配置。
+	//
+	// nil = 本部署未接线（行为与接线前逐字节一致）。生产装配点在
+	// pkg/bootstrap.BuildBacktestEngine。
+	cooldownCfg *risk.CooldownConfig
+
+	// cooldownObserver 是冷静期观察点（V-35.P6 审计 / E-V35-3 对拍）。
+	// nil = 不观察。每个 run 造出的状态机都会装上它，于是「这条路径到底有没有
+	// 调到 pkg/risk」可以被计数证明，而不是靠读代码。
+	cooldownObserver risk.CooldownObserver
+
 	// ParallelWorkers controls how many goroutines fetch data concurrently
 	// inside each trading day. A value <= 0 means sequential (1 worker).
 	parallelWorkers int
@@ -1292,6 +1308,11 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 				Msg("Processing day")
 		}
 
+		// V-35.P5（E-V35-3）：冷静期的逻辑时钟 = 交易日。每个交易日开头推进
+		// 一格，与实盘侧调用方在同一位置调用 AdvanceCooldown 的口径一致
+		// （两侧都按「交易日开头」对齐，到期边界才对得上）。
+		rc.advanceCooldown()
+
 		// P2-4：池子按当天在市名单过滤，外加「还持仓的」（含已退市待平仓）。
 		// QT-23：过滤的输入是 **RunUniverse**，输出保持其顺序 ⇒ 当日名单
 		// 永远是 RunUniverse 的子序列，停牌/调出不会让别人的序号前移。
@@ -1460,7 +1481,12 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 
 		// K18：止损/止盈走 processStopLosses 的成交分支内联取消（见该函数）；
 		// 拆股改仓在这里按其返回的受影响 symbol 取消活跃父单。
-		e.processStopLosses(ctx, state, algoDispatch, pricesCache, marketDataCache, suspended, regime, date, logger)
+		// V-35.P5（E-V35-3）：止损成交 ⇒ 该标的进入冷静期。触发点放在日循环
+		// 而不是 processStopLosses 内部：那里只负责平仓，冷却属于「这一次
+		// run 的择时约束」，由 run 级状态机承担（rc.cooldown）。
+		for _, sym := range e.processStopLosses(ctx, state, algoDispatch, pricesCache, marketDataCache, suspended, regime, date, logger) {
+			rc.triggerCooldown(sym, date, logger)
+		}
 
 		for _, sym := range e.processCorporateActions(state, ca, date, logger) {
 			cancelExecAlgoParentsForSymbol(algoDispatch, sym, cancelReasonSplit, logger)
@@ -2500,6 +2526,47 @@ func (e *Engine) GetRiskManager() *risk.RiskManager {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	return e.riskManager
+}
+
+// SetCooldownConfig 接线 V-35.P5 的冷静期（E-V35-3）：此后每个 run 都会用
+// `risk.NewCooldownState` 造一份私有状态，止损成交后对该标的 `Trigger`，
+// 开仓前 `CheckOpen`。
+//
+// 配置不可用即返回错误（窗口 <1 / 未知范围）—— 接线失败不许退化成「没有冷静期」，
+// 那正好是这条能力最容易被悄悄关掉的方式。
+//
+// 必须在 RunBacktest 之前调用；运行期改它不会影响已在跑的那次 run（每个 run
+// 在 newRunContext 里拷贝配置）。
+func (e *Engine) SetCooldownConfig(cfg risk.CooldownConfig) error {
+	// 用同一构造器试一次：配置校验只有一处（pkg/risk），这里不复制规则。
+	if _, err := risk.NewCooldownState(cfg); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.cooldownCfg = &cfg
+	e.mu.Unlock()
+	return nil
+}
+
+// CooldownConfig 返回已接线的冷静期配置；第二个返回值 false = 未接线。
+func (e *Engine) CooldownConfig() (risk.CooldownConfig, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.cooldownCfg == nil {
+		return risk.CooldownConfig{}, false
+	}
+	return *e.cooldownCfg, true
+}
+
+// SetCooldownObserver 装配冷静期观察点（审计 / E-V35-3 对拍）。
+//
+// 观察点长在 `pkg/risk.CooldownState` 内部：一条自己抄了一份逻辑、没调
+// pkg/risk 的路径不会产生任何事件 —— 对拍因此能分辨「两侧落到同一处判定」
+// 与「两侧各写一份、结论碰巧相同」。nil = 不观察（默认）。
+func (e *Engine) SetCooldownObserver(o risk.CooldownObserver) {
+	e.mu.Lock()
+	e.cooldownObserver = o
+	e.mu.Unlock()
 }
 
 // SetParallelWorkers sets the number of concurrent workers for per-stock data fetching.

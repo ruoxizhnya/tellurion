@@ -24,6 +24,33 @@ const (
 	CooldownScopeGlobal CooldownScope = "global"
 )
 
+// CooldownOp 是冷静期状态机一次操作的类别（审计 / 对拍观察面）。
+type CooldownOp string
+
+const (
+	// CooldownOpAdvance 是逻辑时钟推进。
+	CooldownOpAdvance CooldownOp = "advance"
+	// CooldownOpTrigger 是某个键进入/续期冷却。
+	CooldownOpTrigger CooldownOp = "trigger"
+	// CooldownOpCheckOpen 是「是否允许新开仓」判定。
+	CooldownOpCheckOpen CooldownOp = "check_open"
+	// CooldownOpRelease 是人工提前解除。
+	CooldownOpRelease CooldownOp = "release"
+)
+
+// CooldownObserver 观察冷静期状态机的每一次操作（V-35.P6 审计 / E-V35-3 对拍）。
+//
+// 为什么观察点必须长在**状态机内部**，而不是让回测与实盘各自记一条日志：
+// E-V35-3 要证明的是「两条路径落到同一处判定」。一条自己抄了一份冷静期逻辑的
+// 路径不会在这里产生任何事件 —— 对拍当场红；而只比较两侧结论数字的话，
+// 两份实现同时写错也会「一致」。
+//
+// nil = 不观察（生产默认，零开销）。实现方需自行保证并发安全（状态机本身
+// 在实盘路径可能被报价回调并发调用）。
+type CooldownObserver interface {
+	ObserveCooldown(op CooldownOp, key string, tick int, allowed bool)
+}
+
 // CooldownConfig 是冷静期配置。
 type CooldownConfig struct {
 	// Scope 是生效范围；必须是已知取值。
@@ -47,9 +74,10 @@ func (c CooldownConfig) Validate() error {
 
 // CooldownState 是冷静期状态机（确定性：状态只由触发与 `Advance` 决定）。
 type CooldownState struct {
-	cfg   CooldownConfig
-	now   int
-	until map[string]int
+	cfg      CooldownConfig
+	now      int
+	until    map[string]int
+	observer CooldownObserver
 }
 
 // NewCooldownState 构造状态机；配置不可用即失败。
@@ -59,6 +87,12 @@ func NewCooldownState(cfg CooldownConfig) (*CooldownState, error) {
 	}
 	return &CooldownState{cfg: cfg, until: map[string]int{}}, nil
 }
+
+// SetObserver 装配观察点（审计 / 对拍）。传 nil 卸载。
+//
+// 观察点必须在装配期一次性设置：状态机本身不带锁，运行期改它会让并发读
+// 出现数据竞争（与实盘报价回调共享时）。
+func (s *CooldownState) SetObserver(o CooldownObserver) { s.observer = o }
 
 // Config 返回生效配置（装配日志 / 审计用）。
 func (s *CooldownState) Config() CooldownConfig { return s.cfg }
@@ -72,6 +106,7 @@ func (s *CooldownState) Advance(ticks int) error {
 		return fmt.Errorf("risk: 冷静期时钟不得倒退（收到 %d）", ticks)
 	}
 	s.now += ticks
+	s.notify(CooldownOpAdvance, "", true)
 	return nil
 }
 
@@ -99,11 +134,15 @@ func (s *CooldownState) Trigger(key string) error {
 		return fmt.Errorf("risk: 冷静期触发缺少键")
 	}
 	s.until[key] = s.now + s.cfg.Window
+	s.notify(CooldownOpTrigger, key, true)
 	return nil
 }
 
 // Release 立即解除某个键的冷却（审计场景：人工复核后提前放行）。
-func (s *CooldownState) Release(key string) { delete(s.until, key) }
+func (s *CooldownState) Release(key string) {
+	delete(s.until, key)
+	s.notify(CooldownOpRelease, key, true)
+}
 
 // Until 返回某个键的解冻 tick；第二个返回值为 false 表示当前没有冷却。
 func (s *CooldownState) Until(key string) (int, bool) {
@@ -115,8 +154,18 @@ func (s *CooldownState) Until(key string) (int, bool) {
 func (s *CooldownState) CheckOpen(key string) error {
 	at, ok := s.until[key]
 	if !ok || s.now >= at {
+		s.notify(CooldownOpCheckOpen, key, true)
 		return nil
 	}
+	s.notify(CooldownOpCheckOpen, key, false)
 	return fmt.Errorf("risk: %s 处于冷静期（当前 tick %d，解冻于 %d）—— 禁止新开仓/加仓，减仓不受限",
 		key, s.now, at)
+}
+
+// notify 把一次操作交给观察点（nil = 不观察）。
+func (s *CooldownState) notify(op CooldownOp, key string, allowed bool) {
+	if s.observer == nil {
+		return
+	}
+	s.observer.ObserveCooldown(op, key, s.now, allowed)
 }

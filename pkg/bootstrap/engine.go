@@ -36,8 +36,34 @@ func BuildBacktestEngine(v *viper.Viper, fundamentals marketdata.FundamentalQuer
 	if err != nil {
 		return nil, nil, fmt.Errorf("initialize backtest engine: %w", err)
 	}
+
+	// V-35.P5（E-V35-3）：回测侧接线冷静期 —— 与实盘路径（pkg/trading.LiveEngine）
+	// 走 `pkg/risk` 的同一处状态机。回测不接冷静期等于系统性高估收益，所以这里
+	// 是**默认接线**而不是可选开关；配置不可用即装配失败，不退化成「没有冷静期」。
+	//
+	// 参数来源今天是内置默认值（symbol 范围 / 3 个交易日）。缺口如实记账：
+	// 冷静期参数尚未进 run spec / provenance（参数版本化），见 V-35.P6 台账。
+	if err := engine.SetCooldownConfig(risk.CooldownConfig{
+		Scope:  risk.CooldownScopeSymbol,
+		Window: cooldownWindowTradingDays,
+	}); err != nil {
+		return nil, nil, fmt.Errorf("wire risk cooldown (V-35.P5): %w", err)
+	}
+	logger.Info().
+		Str("scope", string(risk.CooldownScopeSymbol)).
+		Int("window_trading_days", cooldownWindowTradingDays).
+		Str("source", "builtin default (not yet versioned into run spec)").
+		Msg("risk cooldown wired into backtest engine (V-35.P5) — stop-loss triggers symbol cooldown, opens gated")
+
 	return engine, provider, nil
 }
+
+// cooldownWindowTradingDays 是冷静期默认窗口（交易日）。
+//
+// 3 个交易日 = 「止损后至少静默两个交易日，第三个交易日开盘恢复」：短到不会
+// 把趋势策略的再入场永久掐死，长到足以吸收一次连续止损。改成别的值必须同时
+// 更新 V-35 的证据（E-V35-3 的到期边界用例按 tick 断言）。
+const cooldownWindowTradingDays = 3
 
 // BuildRiskManager 从显式配置构造进程内风控管理器（P1-15，ODR-021 合并形态），
 // 同时作为 tools 门面 get_market_regime 的 RegimeDetectorClient。

@@ -27,8 +27,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rs/zerolog"
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 	"tellurion/pkg/backtest/cache"
+	"tellurion/pkg/risk"
 	"tellurion/pkg/strategy"
 
 	apperrors "github.com/ruoxizhnya/tellurion-kit/errors"
@@ -107,6 +109,49 @@ type runContext struct {
 
 	// lease 是准入闸发的凭证，run 结束必须释放（RunBacktest 里 defer）。
 	lease *admissionLease
+
+	// cooldown 是本 run 私有的冷静期状态机（V-35.P5 / E-V35-3）。
+	//
+	// 挂在 runContext 而不是 Engine：同一台 Engine 会被并发 run 共享，
+	// 状态挂引擎上会让 A run 的止损把 B run 的开仓挡掉。nil = 本 run 未接线
+	// （引擎没设 cooldownCfg），行为与接线前逐字节一致。
+	cooldown *risk.CooldownState
+}
+
+// advanceCooldown 推进本 run 的冷静期逻辑时钟一格（= 一个交易日）。
+//
+// 调用点只有回测日循环的开头一处：与实盘侧「调用方在每个交易日开头调
+// AdvanceCooldown」的口径对齐，到期边界才会给同一个答案。
+func (rc *runContext) advanceCooldown() {
+	if rc == nil || rc.cooldown == nil {
+		return
+	}
+	// ticks=1 恒合法（负数才报错），这里无需分支处理错误。
+	_ = rc.cooldown.Advance(1)
+}
+
+// triggerCooldown 让一个标的进入冷静期（止损成交后由日循环调用）。
+//
+// 键按 symbol 折叠（`Key(symbol, "")`）：回测侧没有「策略名」这一层输入。
+// 配置成 strategy 范围时 Key 会报错 —— 如实记日志，不静默降级成「不冷却」。
+func (rc *runContext) triggerCooldown(symbol string, date time.Time, logger zerolog.Logger) {
+	if rc == nil || rc.cooldown == nil || symbol == "" {
+		return
+	}
+	key, err := rc.cooldown.Key(symbol, "")
+	if err != nil {
+		logger.Warn().Str("symbol", symbol).Time("date", date).Err(err).
+			Msg("Cooldown trigger skipped: key not derivable for configured scope")
+		return
+	}
+	if err := rc.cooldown.Trigger(key); err != nil {
+		logger.Warn().Str("symbol", symbol).Time("date", date).Err(err).
+			Msg("Cooldown trigger failed")
+		return
+	}
+	logger.Info().Str("symbol", symbol).Str("key", key).Time("date", date).
+		Int("tick", rc.cooldown.Tick()).
+		Msg("Stop-loss executed — symbol entered risk cooldown (V-35.P5)")
 }
 
 // recordSizing 记一次风险层的 sizing 结果（CORE-RISK-TREND-MULTIPLIER-CAP-ORDER）。
@@ -148,6 +193,8 @@ func newRunContext(e *Engine, params domain.BacktestParams) *runContext {
 	seedIntraday := e.intraday
 	seedDailyBasic := e.dailyBasic
 	seedWorkers := e.parallelWorkers
+	seedCooldown := e.cooldownCfg
+	seedCooldownObserver := e.cooldownObserver
 	e.mu.RUnlock()
 
 	workers := seedWorkers
@@ -181,6 +228,16 @@ func newRunContext(e *Engine, params domain.BacktestParams) *runContext {
 		}
 	}
 	rc.provider = rc.newSignalProvider(params.StrategyName)
+	if seedCooldown != nil {
+		// 装配期 SetCooldownConfig 已用同一构造器校验过，这里的错误不可达；
+		// 真出现也只会让本 run 不冷却（而不是让它以为自己在冷却）。
+		if cd, err := risk.NewCooldownState(*seedCooldown); err == nil {
+			cd.SetObserver(seedCooldownObserver)
+			rc.cooldown = cd
+		} else {
+			e.logger.Warn().Err(err).Msg("Cooldown state not constructed for this run (config invalid at run start)")
+		}
+	}
 	return rc
 }
 

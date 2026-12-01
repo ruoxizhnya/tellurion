@@ -1,0 +1,133 @@
+# E-V35-3 破坏验证（mutation.log）
+
+- 做法：**独立 worktree**（`git worktree add ../wt-cooldown HEAD`，core HEAD `94222c4`），把本单改动的
+  7 个文件拷进去，逐刀「改坏 → 跑 `go test ./e2e/v2 -run TestCooldownParity -count=1` → 还原 →
+  再跑」。共享工作树不做「改坏 → 还原」。
+- 每刀四要素：改坏后的非零退出码与失败原文、还原前后的两处 SHA256、逐字节一致声明、
+  还原后的退出码 0。
+
+## M1-backtest-no-trigger · 回测侧不触发冷静期
+
+- 改动：`pkg/backtest/engine.go` 把 `rc.triggerCooldown(sym, date, logger)` 换成 `_ = sym`
+  （止损照常成交，只是不进冷静期）
+- sha256 改前：`d42c97a41ada7cd40e6886f84a3878958ab88ccb1dc54385380d6922511a9ee8`
+- sha256 改后：`143b8f5207ebb165b47a40192e803b6a1ed759c243546b74249a40d39189133c`
+- 改坏后退出码：1
+
+```
+--- FAIL: TestCooldownParity (0.04s)
+    cooldown_parity_test.go:459:
+        	Error Trace:	C:/Users/ruoxi/Workspace/wt-cooldown/e2e/v2/cooldown_parity_test.go:459
+        	Error:      	"[]" should have 2 item(s), but has 0
+        	Test:       	TestCooldownParity
+        	Messages:   	回测侧应恰好触发两次（A、B 各一次止损），实际：[]
+FAIL
+FAIL	tellurion/e2e/v2	0.100s
+```
+
+- sha256 还原后：`d42c97a41ada7cd40e6886f84a3878958ab88ccb1dc54385380d6922511a9ee8`
+- 还原后与改前 **byte-identical（逐字节一致）**
+- 还原后退出码：0
+
+## M2-backtest-no-gate · 回测侧不判定（闸门恒放行）
+
+- 改动：`pkg/backtest/engine_daily.go` 的 `cooldownAdmitOpen` 首行改成 `if true || rc == nil || ...`
+- sha256 改前：`7e1f1fd903589925a8615721248bc66ed7dddbb5d3abdbfd1d210fa9e1449bba`
+- sha256 改后：`c0ef8f9136f889176f252d94c7d09731b8c6dd3265d48c46f398a60069d3a39d`
+- 改坏后退出码：1
+
+```
+--- FAIL: TestCooldownParity (0.04s)
+    cooldown_parity_test.go:466:
+        	Error Trace:	C:/Users/ruoxi/Workspace/wt-cooldown/e2e/v2/cooldown_parity_test.go:466
+        	Error:      	"[]" should have 7 item(s), but has 0
+        	Test:       	TestCooldownParity
+        	Messages:   	回测侧闸门调用次数不对：[]
+FAIL
+FAIL	tellurion/e2e/v2	0.101s
+```
+
+- sha256 还原后：`7e1f1fd903589925a8615721248bc66ed7dddbb5d3abdbfd1d210fa9e1449bba`
+- 还原后与改前 **byte-identical（逐字节一致）**
+- 还原后退出码：0
+
+## M3-live-no-trigger · 实盘侧不触发冷静期
+
+- 改动：`pkg/trading/engine.go` 把保护性止损成交后的 `_ = cs.Trigger(key)` 换成 `_ = key`
+- sha256 改前：`0e20ae271a77cf5dc63e79971de5c728a2d4dc6e1afa6ea9a8bd4c646c74967f`
+- sha256 改后：`7bd18378a0d6e2dce49a97cde95329a675817f8ec97e8525be21c865d3662aa1`
+- 改坏后退出码：1
+
+```
+--- FAIL: TestCooldownParity (0.04s)
+    cooldown_parity_test.go:460:
+        	Error Trace:	C:/Users/ruoxi/Workspace/wt-cooldown/e2e/v2/cooldown_parity_test.go:460
+        	Error:      	"[]" should have 2 item(s), but has 0
+        	Test:       	TestCooldownParity
+        	Messages:   	实盘侧应恰好触发两次（A、B 各一张保护性止损成交），实际：[]
+FAIL
+FAIL	tellurion/e2e/v2	0.100s
+```
+
+- sha256 还原后：`0e20ae271a77cf5dc63e79971de5c728a2d4dc6e1afa6ea9a8bd4c646c74967f`
+- 还原后与改前 **byte-identical（逐字节一致）**
+- 还原后退出码：0
+
+## M4-live-no-gate · 实盘侧不判定（SubmitOrder 跳过闸门）
+
+- 改动：`pkg/trading/engine.go` 的 `if order.Direction == cdom.DirectionLong || ...` 前加 `false &&`
+- sha256 改前：`0e20ae271a77cf5dc63e79971de5c728a2d4dc6e1afa6ea9a8bd4c646c74967f`
+- sha256 改后：`3b48724641875976438405d103619df59e0fba17790f65738b6e6ab6809e6f2d`
+- 改坏后退出码：1
+
+```
+--- FAIL: TestCooldownParity (0.04s)
+    cooldown_parity_test.go:467:
+        	Error Trace:	C:/Users/ruoxi/Workspace/wt-cooldown/e2e/v2/cooldown_parity_test.go:467
+        	Error:      	"[]" should have 7 item(s), but has 0
+        	Test:       	TestCooldownParity
+        	Messages:   	实盘侧闸门调用次数不对：[]
+FAIL
+FAIL	tellurion/e2e/v2	0.100s
+```
+
+- sha256 还原后：`0e20ae271a77cf5dc63e79971de5c728a2d4dc6e1afa6ea9a8bd4c646c74967f`
+- 还原后与改前 **byte-identical（逐字节一致）**
+- 还原后退出码：0
+
+## M5-risk-boundary-single-point · 单点改动 `pkg/risk`，两侧必须同时变
+
+- 改动：`pkg/risk/cooldown.go` 的到期边界 `if !ok || s.now >= at` 改成 `if !ok || s.now > at`
+  （只改**一处**，不改任何一侧的接线）
+- sha256 改前：`1a338929ccde741ac27e21e2e9ed6cf734008fd3755c0ce7e7ebc057e1db80fa`
+- sha256 改后：`94f306ea7debbfa656a953ef24a4e92f869ea2dca376cf97381fb49f81dc6839`
+- 改坏后退出码：1
+
+```
+--- FAIL: TestCooldownParity (0.04s)
+    cooldown_parity_test.go:466:
+        	Error Trace:	C:/Users/ruoxi/Workspace/wt-cooldown/e2e/v2/cooldown_parity_test.go:466
+        	Error:      	"[tick=1 op=check_open key=000001.SZ allowed=true tick=1 op=check_open key=600000.SH allowed=true tick=4 op=check_open key=000001.SZ allowed=false tick=4 op=check_open key=600000.SH allowed=false tick=5 op=check_open key=000001.SZ allowed=false tick=5 op=check_open key=600000.SH allowed=false tick=6 op=check_open key=000001.SZ allowed=false tick=6 op=check_open key=600000.SH allowed=true]" should have 7 item(s), but has 8
+        	Test:       	TestCooldownParity
+        	Messages:   	回测侧闸门调用次数不对：[...]
+FAIL
+FAIL	tellurion/e2e/v2	0.098s
+```
+
+- 读法：边界改成严格大于之后，d4 的 A 从「放行」变成「拒绝」，回测侧闸门调用因此多出一次
+  （A 在 d5 仍有再入场意图）—— **一条路径先动**，写死的字面量期望当场红。
+  这是「单点改动两侧同时变」的证据：只要两侧真的都走 `pkg/risk.CheckOpen`，改那一处就不可能
+  只影响一侧；若某侧没走同一入口，它会留在旧答案上，对拍同样红。
+- sha256 还原后：`1a338929ccde741ac27e21e2e9ed6cf734008fd3755c0ce7e7ebc057e1db80fa`
+- 还原后与改前 **byte-identical（逐字节一致）**
+- 还原后退出码：0
+
+## 汇总
+
+| 刀 | 改坏后 exit | 还原后 exit | SHA256 改前 == 还原后 |
+|---|---|---|---|
+| M1 回测不触发 | 1 | 0 | 是（逐字节一致） |
+| M2 回测不判定 | 1 | 0 | 是（逐字节一致） |
+| M3 实盘不触发 | 1 | 0 | 是（逐字节一致） |
+| M4 实盘不判定 | 1 | 0 | 是（逐字节一致） |
+| M5 单点边界 | 1 | 0 | 是（逐字节一致） |

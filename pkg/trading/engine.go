@@ -8,6 +8,7 @@ import (
 
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 	"tellurion/pkg/marketdata"
+	"tellurion/pkg/risk"
 )
 
 import "tellurion/pkg/domain"
@@ -31,6 +32,14 @@ type LiveEngine struct {
 	mu      sync.RWMutex
 	running bool
 	stopCh  chan struct{}
+
+	// cooldown 是 V-35.P5（E-V35-3）的冷静期状态机，与回测侧
+	// （pkg/backtest 的 runContext.cooldown）用的是 `pkg/risk` 的**同一处**入口。
+	//
+	// nil = 本进程未接线（行为与接线前一致）。装配点缺失是已知缺口，见 risk 仓
+	// docs/TASKS.md 的 RISK-V35-COOLDOWN-UNWIRED：LiveEngine 今天没有生产构造点，
+	// 所以「路径已接线」不等于「生产已生效」。
+	cooldown *risk.CooldownState
 
 	onOrderUpdate func(order domain.Order)
 	onTrade       func(trade cdom.Trade)
@@ -187,14 +196,57 @@ func (e *LiveEngine) GetPositions() []domain.Position {
 	return e.positionManager.GetPositions()
 }
 
-// GetOrders returns all orders
-func (e *LiveEngine) GetOrders() []domain.Order {
-	return e.orderManager.GetOrders()
+// SetCooldownState 接线冷静期（V-35.P5 / E-V35-3）。nil = 未接线（行为不变）。
+//
+// 必须在 Start / SubmitOrder 之前调用：运行期热替换会让「已经冷却中的标的」
+// 突然放行，那不是配置变更，是一次静默绕过。
+func (e *LiveEngine) SetCooldownState(cs *risk.CooldownState) {
+	e.mu.Lock()
+	e.cooldown = cs
+	e.mu.Unlock()
+}
+
+// CooldownState 返回已接线的冷静期状态机；nil = 未接线。
+func (e *LiveEngine) CooldownState() *risk.CooldownState {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.cooldown
+}
+
+// AdvanceCooldown 推进冷静期逻辑时钟（tick = 交易日）。
+//
+// 实盘没有日循环，时钟源只能是调用方（交易会话）：**每个交易日开头**调一次，
+// 与回测日循环里的 `rc.advanceCooldown()` 同位置、同口径 —— 到期边界两侧才会
+// 给同一个答案。未接线时返回错误而不是静默 no-op（少一道门 ≠ 这道门放行）。
+func (e *LiveEngine) AdvanceCooldown(ticks int) error {
+	cs := e.CooldownState()
+	if cs == nil {
+		return fmt.Errorf("live: 冷静期未接线，无法推进时钟（未装配不等于放行）")
+	}
+	return cs.Advance(ticks)
 }
 
 // SubmitOrder submits a new order through the order manager
 func (e *LiveEngine) SubmitOrder(order domain.Order) (string, error) {
+	// V-35.P2/P5：冷静期只挡**新开仓/加仓**；平仓/减仓走紧急通道，永不被此闸门拦下
+	// （把止损锁在风控里 = 风控自己在制造风险）。
+	if order.Direction == cdom.DirectionLong || order.Direction == cdom.DirectionShort {
+		if cs := e.CooldownState(); cs != nil {
+			key, err := cs.Key(order.Symbol, "")
+			if err != nil {
+				return "", fmt.Errorf("live: 冷静期键不可用（%w）—— 这道门没法判，故拒绝", err)
+			}
+			if err := cs.CheckOpen(key); err != nil {
+				return "", err
+			}
+		}
+	}
 	return e.orderManager.SubmitOrder(order)
+}
+
+// GetOrders returns all orders
+func (e *LiveEngine) GetOrders() []domain.Order {
+	return e.orderManager.GetOrders()
 }
 
 // SetPriceCageValidator (P1-5, ODR-018) wires the A-share price cage
@@ -302,6 +354,20 @@ func (e *LiveEngine) tryFillOrder(order *domain.Order, quote Quote) {
 
 	e.orderManager.UpdateOrderStatus(order.ID, "filled")
 	e.positionManager.UpdateFromTrade(trade)
+
+	// V-35.P5（E-V35-3）：**保护性止损成交 ⇒ 该标的进入冷静期**。
+	//
+	// 只看 Stop / Trailing 且方向为卖出侧：这两类是「风控把人从仓位里请出去」
+	// 的动作；普通限价/市价卖单是策略主动减仓，不构成「刚出过事」。
+	if order.OrderType == domain.OrderTypeStop || order.OrderType == domain.OrderTypeTrailing {
+		if order.Direction == cdom.DirectionShort || order.Direction == cdom.DirectionClose {
+			if cs := e.CooldownState(); cs != nil {
+				if key, err := cs.Key(order.Symbol, ""); err == nil {
+					_ = cs.Trigger(key)
+				}
+			}
+		}
+	}
 
 	if e.onOrderUpdate != nil {
 		filled := *order

@@ -363,6 +363,30 @@ func sameClosePlan(pricesCache map[string]float64, date time.Time) fillPlan {
 	return fillPlan{prices: pricesCache, minSignalDate: date}
 }
 
+// cooldownAdmitOpen 判定一次**开仓/加仓**意图能否进入执行（V-35.P5 / E-V35-3）。
+//
+// 回测路径**唯一**的开仓闸门调用点：两处信号入口（批量计算 / 逐条回退）都走
+// 这里，免得将来加第三条入口时漏判。实盘侧的对应点是
+// `pkg/trading.LiveEngine.SubmitOrder` 里的同一处 `risk.CooldownState.CheckOpen`
+// —— 两侧调的是 `pkg/risk` 的同一个入口，不是「逻辑相同的两份实现」。
+//
+// 减仓/平仓不经过本函数（调用点只在 `effectiveTarget > 0` 时进入），
+// 这是 V-35.P2 的边界：把止损锁进冷静期 = 风控自己在制造风险。
+func (e *Engine) cooldownAdmitOpen(rc *runContext, symbol string) (bool, string) {
+	if rc == nil || rc.cooldown == nil {
+		return true, ""
+	}
+	key, err := rc.cooldown.Key(symbol, "")
+	if err != nil {
+		// 键算不出来（例如配成 strategy 范围却没给策略名）= 这道门没法判 ⇒ 拒绝。
+		return false, err.Error()
+	}
+	if err := rc.cooldown.CheckOpen(key); err != nil {
+		return false, err.Error()
+	}
+	return true, ""
+}
+
 func (e *Engine) processSignalsAndExecuteTrades(
 	ctx context.Context,
 	rc *runContext,
@@ -475,6 +499,14 @@ func (e *Engine) processSignalsAndExecuteTrades(
 		}
 
 		if effectiveTarget > 0 {
+			if allowed, reason := e.cooldownAdmitOpen(rc, signal.Symbol); !allowed {
+				logger.Info().
+					Str("symbol", signal.Symbol).
+					Time("date", date).
+					Str("reason", reason).
+					Msg("Open skipped: risk cooldown in effect (V-35.P5) — reduce/close is not blocked")
+				continue
+			}
 			e.executeSignalTrade(ctx, state, algo, execAlgoDiag, fillDiag, signal, effectiveTarget, plan.prices, date, execOpts, tp, logger)
 		}
 	}
@@ -549,6 +581,14 @@ func (e *Engine) processSignalsFallback(
 		}
 
 		if effectiveTarget > 0 {
+			if allowed, reason := e.cooldownAdmitOpen(rc, signal.Symbol); !allowed {
+				logger.Info().
+					Str("symbol", signal.Symbol).
+					Time("date", date).
+					Str("reason", reason).
+					Msg("Open skipped: risk cooldown in effect (V-35.P5) — reduce/close is not blocked")
+				continue
+			}
 			e.executeSignalTrade(ctx, state, algo, execAlgoDiag, fillDiag, signal, effectiveTarget, plan.prices, date, execOpts, tp, logger)
 		}
 	}
@@ -927,6 +967,11 @@ func (e *Engine) updateTargetPositionAfterTrade(
 	}
 }
 
+// processStopLosses 执行当日止损/止盈。
+//
+// 返回**本次真正成交的止损标的**（不含止盈、不含失败/停牌顺延的），供日循环
+// 给冷静期状态机喂触发（V-35.P5 / E-V35-3）。顺序与事件顺序一致、可重复
+// 标的会出现多次 —— 调用方按标的折叠即可。
 func (e *Engine) processStopLosses(
 	ctx context.Context,
 	state *BacktestState,
@@ -937,13 +982,15 @@ func (e *Engine) processStopLosses(
 	regime *cdom.MarketRegime,
 	date time.Time,
 	logger zerolog.Logger,
-) {
+) []string {
+	var stopLossed []string
+
 	e.mu.RLock()
 	rm := e.riskManager
 	e.mu.RUnlock()
 
 	if rm == nil {
-		return
+		return stopLossed
 	}
 
 	slChecker := rm.GetStopLossChecker()
@@ -1013,7 +1060,14 @@ func (e *Engine) processStopLosses(
 			reason = cancelReasonTakeProfit
 		}
 		cancelExecAlgoParentsForSymbol(d, event.Symbol, reason, logger)
+
+		// V-35.P5：只有**止损**是冷静期的触发源。止盈不是「出过事」，把它也
+		// 算成触发等于给赚过钱的标的加一段无来由的禁买期。
+		if event.Type == "stop_loss" {
+			stopLossed = append(stopLossed, event.Symbol)
+		}
 	}
+	return stopLossed
 }
 
 // processCorporateActions 记录当日除权除息与拆股事件，返回受拆股影响的

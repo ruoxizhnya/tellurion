@@ -109,6 +109,11 @@ var engineFieldWhitelist = []string{
 	// QT-25：分片预算/并发与指标观察面都是装配期只读配置；
 	// runContext 只在建 provider 时读它们。
 	"wasmShardBudget", "wasmShardObserver",
+	// V-35.P5（E-V35-3）：冷静期配置与观察点是**装配期一次性**注入的只读依赖。
+	// 状态机本身按 run 在 runContext 里构造（同一台 Engine 会被并发 run 共享，
+	// 冷却状态挂引擎上会让 A run 的止损挡掉 B run 的开仓 —— 那是假的「一致」），
+	// 所以 Engine 只留不可变配置 + 观察点，与 riskRulesProvider / wasmArtifacts 同型。
+	"cooldownCfg", "cooldownObserver",
 	// 种子（run 各拷一份）
 	"cache", "factor", "fundamentals", "dailyBasic", "listing", "intraday",
 	// 进程级
