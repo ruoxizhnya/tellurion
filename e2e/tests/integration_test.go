@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -49,14 +50,27 @@ const (
 //	  后面，鸡生蛋）。报红只会变成长期噪声。
 func TestMain(m *testing.M) {
 	if os.Getenv("E2E_FORCE_SKIP") == "1" {
-		fmt.Println("e2e: E2E_FORCE_SKIP=1, skipping integration tests")
+		fmt.Println("e2e: 本套件未验证任何东西 —— E2E_FORCE_SKIP=1（0 条用例执行），" +
+			"这个结果不构成任何证据")
 		os.Exit(0)
 	}
 
 	st := probeIntegrationEnv()
 	if !st.analysisUp {
-		fmt.Println("e2e: analysis service not reachable, skipping integration tests " +
-			"(start the stack with: tools/local-stack.sh start)")
+		// 2026-12-01 收紧：以前这里是静默 exit 0，看起来像「通过」。没起栈时
+		// 一条用例都没跑，那不是通过而是**未验证**。两种姿态二选一：
+		//   - E2E_REQUIRE_STACK=1 → 缺栈直接失败（要求栈的 CI/发布前检查用这个）；
+		//   - 默认 → 显式 skip，并打印「本套件未验证任何东西」+ 怎么起栈。
+		if os.Getenv("E2E_REQUIRE_STACK") == "1" {
+			fmt.Fprintln(os.Stderr,
+				"e2e: FAIL — E2E_REQUIRE_STACK=1，但 analysis 服务不可达（"+baseURL+"）。\n"+
+					"     这套 e2e 的全部判据都要求活栈；没有栈时它不构成证据，所以这里按失败处理。\n"+
+					"     起栈：tools/local-stack.sh start")
+			os.Exit(1)
+		}
+		fmt.Println("e2e: 本套件未验证任何东西 —— analysis 服务不可达（" + baseURL + "），0 条用例执行。")
+		fmt.Println("     起栈：tools/local-stack.sh start")
+		fmt.Println("     要求「必须有栈、缺了就算失败」：E2E_REQUIRE_STACK=1 go test ./e2e/tests")
 		os.Exit(0)
 	}
 	if st.executionMissing {
@@ -72,12 +86,12 @@ func TestMain(m *testing.M) {
 	}
 	if st.authRequired {
 		fmt.Fprintln(os.Stderr,
-			"e2e: SKIP — analysis is up but REQUIRES AUTH, and this suite sends no token.\n"+
+			"e2e: 未验证任何东西 —— analysis 在跑，但要求鉴权，而本套件不带 token（0 条用例执行）。\n"+
+				"     这是环境形态不匹配，不是通过：这份结果不构成证据。\n"+
 				"     The suite (like the whole e2e/ Playwright suite and the SPA) assumes an\n"+
 				"     OPEN-ACCESS stack: AUTH_INSECURE=true + AUTH_INSECURE_EXPOSURE=loopback-published\n"+
 				"     (see docker-compose.yml). There is deliberately no way to mint a token here:\n"+
-				"     the first admin cannot be created through the API (chicken-and-egg).\n"+
-				"     Running an auth-enabled stack is a POSITION MISMATCH, not a defect — skipped.")
+				"     the first admin cannot be created through the API (chicken-and-egg).")
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -358,6 +372,61 @@ func TestFactorAPI_FactorComputation(t *testing.T) {
 	assert.Contains(t, string(getBody), "factor_http_surface_retired")
 }
 
+// e2eOrderSymbol 是订单用例使用的标的（与 OHLCV 用例同一个，数据栈里已有历史日线）。
+const e2eOrderSymbol = "600000.SH"
+
+// seedReferencePrice 为订单用例备好「参考价」这个环境前置。
+//
+// 风控的参考价来自行情 provider 的 GetLatestPrice —— 取的是**近 5 个自然日**的
+// 最后一根日线（pkg/marketdata/http_provider.go:125）。本地栈的日线通常停在某个
+// 历史区间，于是参考价查不到、订单被 422 拒掉，用例就永远走不到持久化那一步。
+//
+// 这里按当前自然日在 market.ohlcv_daily_qfq 补一根（**只补不改**）。补不了就
+// 明确 skip 并打印「未验证」，绝不让这条用例看起来绿了却什么都没证明。
+func seedReferencePrice(t *testing.T, symbol string) {
+	t.Helper()
+	dsn := os.Getenv("E2E_DATABASE_DSN")
+	if dsn == "" {
+		dsn = os.Getenv("TEST_DATABASE_DSN")
+	}
+	if dsn == "" {
+		t.Skip("未验证：本机没有数据库 DSN（E2E_DATABASE_DSN / TEST_DATABASE_DSN），" +
+			"造不出参考价 —— 这条用例本次没有证明订单持久化")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Skipf("未验证：连不上数据库，造不出参考价（%v）—— 这条用例本次没有证明订单持久化", err)
+	}
+	defer pool.Close()
+
+	now := time.Now().UTC()
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	const insert = `
+		INSERT INTO market.ohlcv_daily_qfq
+			(symbol, trade_date, open, high, low, close, volume, turnover, trade_days)
+		SELECT $1::text, $2::date, 10.00, 10.60, 9.90, 10.50, 1000000, 10500000, 1
+		WHERE NOT EXISTS (
+			SELECT 1 FROM market.ohlcv_daily_qfq WHERE symbol = $1::text AND trade_date = $2::date
+		)`
+	if _, err := pool.Exec(ctx, insert, symbol, day); err != nil {
+		t.Skipf("未验证：参考价种子写入失败（%v）—— 这条用例本次没有证明订单持久化", err)
+	}
+
+	// 种子必须真的被行情面看见，否则后面的 201 只是猜的。
+	start := day.AddDate(0, 0, -5).Format("20060102")
+	end := day.Format("20060102")
+	resp, err := http.Get(fmt.Sprintf("%s/api/ohlcv/%s?start_date=%s&end_date=%s", baseURL, symbol, start, end))
+	if err != nil {
+		t.Fatalf("参考价种子校验请求失败：%v", err)
+	}
+	defer resp.Body.Close()
+	probe, _ := io.ReadAll(resp.Body)
+	require.Equal(t, http.StatusOK, resp.StatusCode, "参考价种子校验应 200：%s", probe)
+	require.Contains(t, string(probe), symbol, "行情面应能看到刚补的日线：%s", probe)
+}
+
 // TestExecutionService_OrderPersistence tests the new order persistence feature
 //
 // ⚠️ ODR-021 (P1-15)：execution 已**并入 analysis**，端点在
@@ -367,52 +436,82 @@ func TestFactorAPI_FactorComputation(t *testing.T) {
 //
 // 请求体沿用 handler 的真实形状（createOrderRequest）：side / type，
 // **不是** direction / order_type。
+//
+// 2026-12-01 收紧：这条用例的名字是「订单持久化」，所以它**必须**走到 201 并
+// 把订单从存储读回来。风控拒绝（422）属于另一条路径，已拆到
+// TestExecutionService_RiskRejectedOrder，不再在这里当通过条件。
 func TestExecutionService_OrderPersistence(t *testing.T) {
-	orderPayload := map[string]interface{}{
-		"symbol":   "600000.SH",
+	seedReferencePrice(t, e2eOrderSymbol)
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"symbol":   e2eOrderSymbol,
 		"side":     "long",
 		"type":     "market",
 		"quantity": 1000,
 		"price":    0,
-	}
-
-	body, _ := json.Marshal(orderPayload)
+	})
 
 	client := &http.Client{Timeout: timeout}
 	resp, err := client.Post(baseURL+"/api/execution/orders", "application/json", bytes.NewReader(body))
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
-	// 201 = 受理；400 = 领域层拒绝（休市 / 资金不足）—— 两者都证明请求抵达了
-	// 201 = 受理；400 = 绑定/参数拒绝；422 = 领域裁决拒绝。三者都证明请求抵达
-	// handler 并走完绑定；401/403 到不了这里：TestMain 已经把鉴权形态拦下了。
-	//
-	// 2026-12-01 订正：422 不是「新失败」，是 handlers_execution.go:212 明写的
-	// 契约 ——「裁决拒绝（422 + code=risk_rejected，专用错误码而不是模糊 400）」。
-	// 此前这里只认 {201,400}，于是「端点健康但被风控按纪律拒绝」被误报成红。
-	assert.Contains(t, []int{http.StatusCreated, http.StatusBadRequest, http.StatusUnprocessableEntity},
-		resp.StatusCode, "订单端点必须可达且不被角色中间件拒绝（实测 %d）", resp.StatusCode)
+	respBody, _ := io.ReadAll(resp.Body)
+	require.Equal(t, http.StatusCreated, resp.StatusCode,
+		"参考价已备好，订单必须被受理（201）；实测 %d，body=%s", resp.StatusCode, respBody)
 
-	if resp.StatusCode == http.StatusCreated {
-		var orderResult map[string]interface{}
-		require.NoError(t, json.NewDecoder(resp.Body).Decode(&orderResult))
-
-		assert.Contains(t, orderResult, "order_id")
-		assert.Contains(t, orderResult, "symbol")
-		assert.Equal(t, "600000.SH", orderResult["symbol"])
-		t.Logf("✅ Order persisted: id=%v status=%v", orderResult["order_id"], orderResult["status"])
-	} else {
-		respBody, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode == http.StatusUnprocessableEntity {
-			var rejection map[string]interface{}
-			require.NoError(t, json.Unmarshal(respBody, &rejection), "422 响应必须是 JSON: %s", respBody)
-			assert.Equal(t, "risk_rejected", rejection["code"],
-				"422 必须是裁决拒绝的专用机器码（handlers_execution.go:212）；body=%s", respBody)
-			t.Logf("ℹ️ 订单被风控裁决拒绝（422 risk_rejected，端点本身正常）: %s", respBody)
-			return
-		}
-		t.Logf("订单被领域层拒绝（400，端点本身正常）: %s", string(respBody))
+	var created struct {
+		OrderID  string  `json:"order_id"`
+		Symbol   string  `json:"symbol"`
+		Status   string  `json:"status"`
+		Quantity float64 `json:"quantity"`
 	}
+	require.NoError(t, json.Unmarshal(respBody, &created), "201 响应必须是 JSON：%s", respBody)
+	require.NotEmpty(t, created.OrderID, "201 必须回带 order_id：%s", respBody)
+	require.Equal(t, e2eOrderSymbol, created.Symbol)
+
+	// 落库往返：再查一次，证明这笔订单不是只活在创建响应里。
+	getResp, err := client.Get(baseURL + "/api/execution/orders/" + created.OrderID)
+	require.NoError(t, err)
+	defer getResp.Body.Close()
+	getBody, _ := io.ReadAll(getResp.Body)
+	require.Equal(t, http.StatusOK, getResp.StatusCode, "订单应可回查（GET /orders/%s）：%s", created.OrderID, getBody)
+	require.Contains(t, string(getBody), created.OrderID, "回查结果必须包含同一 order_id：%s", getBody)
+	require.Contains(t, string(getBody), e2eOrderSymbol, "回查结果必须包含同一标的：%s", getBody)
+	t.Logf("✅ 订单已落库并可回查：id=%s status=%s", created.OrderID, created.Status)
+}
+
+// TestExecutionService_RiskRejectedOrder 证明**风控拒绝路径**本身：
+// 标的没有任何近期日线 ⇒ 参考价缺失 ⇒ 422 + code=risk_rejected，且不生成订单号。
+//
+// 与 OrderPersistence 分开的理由：风控拒绝是正确行为，但它不是「持久化」的证据；
+// 混在一条用例里会让「一次都没落过库」看起来像通过。
+func TestExecutionService_RiskRejectedOrder(t *testing.T) {
+	// 一个本栈里没有近期日线的标的：参考价查不到，裁决必然拒绝。
+	const symbol = "000000.SZ"
+	body, _ := json.Marshal(map[string]interface{}{
+		"symbol":   symbol,
+		"side":     "long",
+		"type":     "market",
+		"quantity": 100,
+		"price":    0,
+	})
+
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Post(baseURL+"/api/execution/orders", "application/json", bytes.NewReader(body))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+
+	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode,
+		"缺参考价必须被风控裁决拒绝（422）；实测 %d，body=%s", resp.StatusCode, respBody)
+
+	var rejection map[string]interface{}
+	require.NoError(t, json.Unmarshal(respBody, &rejection), "422 响应必须是 JSON：%s", respBody)
+	assert.Equal(t, "risk_rejected", rejection["code"], "422 必须是裁决拒绝的专用机器码：%s", respBody)
+	assert.Equal(t, "rejected", rejection["status"])
+	assert.NotContains(t, rejection, "order_id", "被风控拒绝的请求不得产生订单号：%s", respBody)
+	t.Logf("✅ 风控拒绝路径符合契约（422 risk_rejected）：%s", respBody)
 }
 
 // TestDockerComposeServicesConnectivity verifies all services are reachable
