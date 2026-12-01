@@ -1180,12 +1180,24 @@ FactorComputer.ComputeFactorByName(ctx, name, date)
 | Definition | definition | 登记时的**定义快照**（`FactorDefinition`）。改公式必须新登记一份（新哈希），老快照原样留存——「回滚后老版本仍可复现」的载体，自包含、不依赖别处还留着旧定义对象 |
 | VersionHash | version_hash | 登记的版本指纹（四样之「哈希」）。**记录而非权威**：写入/加载都以 `Definition.VersionHash()` 重新 derive 比对，不符即拒收（与 D3 `factor_definitions.version_hash` 同款纪律） |
 | Registrar | registrar | 登记人（四样之「登记人」）：谁把这一版定义接进来的。非空（纯空白不算） |
-| Status | status | 生命周期态：active（生效，参与新引用解析）/ rolled_back（已回滚） |
+| ProposedBy | proposed_by | 提出人（治理三角色之一，ADR-045 D6）。登记即提出，缺省 = 登记人。非空 |
+| ValidatedBy | validated_by | 验证人（精验签核人）。与提出人必须不同一人，除非带有限期例外（`exception_expires_at` + `exception_reason`） |
+| ApprovedBy | approved_by | 批准人（转正签核人）。不得与提出人、验证人同人，例外同上 |
+| ExceptionExpiresAt | exception_expires_at | 角色例外的到期时刻（破例有限期，到期即失效）。有值时必须同时有 `exception_reason` |
+| ExceptionReason | exception_reason | 角色例外的原因（审计「为什么破例」） |
+| Evidence | promotion_evidence | 转正证据包引用与哈希（ADR-045 D5）：精验报告 / 5+1 结果 / OOS 指标的**证据坐标** + `dataset_snapshot_hash` + 定义 hash（必须 == `version_hash`）。正文落 orchestration，账本只存引用——`Status=approved` 时必填 |
+| Status | status | 生命周期态（ADR-045 D2 六态）：draft（登记未验）/ screened（过海选）/ validated（过精验）/ approved（审批通过，带证据，可被新引用解析）/ production（已上线，可解析）/ retired（退役，不再对外），外加 rolled_back（回滚标记：新引用不再命中，钉住的历史引用仍可读） |
 | RegisteredAt | registered_at | 登记时刻（审计「何时」） |
 | RolledBackAt | rolled_back_at | 回滚时刻。仅 Status=rolled_back 时有值 |
 | RolledBackBy | rolled_back_by | 回滚人。仅 Status=rolled_back 时有值 |
 | RollbackReason | rollback_reason | 回滚缘由（审计「为什么」）。仅 Status=rolled_back 时有值 |
 <!-- /drift:factor_registration -->
+
+> 六态迁移的唯一允许边表在 `tellurion/pkg/domain.CanTransition`（进程内账本与库
+> 写路径共用一张表）；`validated` / `approved` 只能经治理签核入口
+> （`MarkValidated` / `Approve`）进入——普通迁移入口显式拒绝这两态，
+> 避免「不带证据的 approved」绕过证据包。状态枚举、角色列与证据包的 DDL 为
+> Migration 069 / 070 / 071（`docs/migrations/`）。
 
 ### 四样齐全（fail-closed，缺一拒收）
 
@@ -1561,6 +1573,7 @@ adj = 1 − (1 − raw)^NumTrials  族系误差（试 N 次至少中一次的概
 | SandboxHash | sandbox_hash | 沙箱凭证哈希（= 该定义版本哈希，绑定内容）。**Admitted 时必须 == VersionHash** |
 | Admitted | admitted | 是否登记入库 |
 | RejectReason | reject_reason | 拒收原因。**未入库时必须非空** |
+| RunHash | run_hash | 本轮海选的运行指纹（sha-256 hex）= 规则版本指纹 ｜ 快照内容指纹 ｜ 升序候选版本哈希。淘汰与进精验同源，用来回答「哪一轮、按什么规则、在哪份数据上淘汰的」（I-V11.P6） |
 | OverfitRawP | overfit_raw_p | 过拟合检测原始 p 值 |
 | OverfitAdjP | overfit_adj_p | 多重检验校正后 p 值 |
 | OverfitFlag | overfit_flag | 是否被判过拟合 |
@@ -1572,7 +1585,8 @@ adj = 1 − (1 − raw)^NumTrials  族系误差（试 N 次至少中一次的概
 
 校验在**两道关卡**共同守住（`FactorMiningRecord.Validate` + Migration 055 的 DB CHECK）：
 生成器非空 / 来源枚举 / 尝试次数自洽 / **admitted ⇒ sandbox_hash==version_hash** /
-被拒必须写明原因——连「绕过写入路径直接 INSERT 缺样」也被库拒绝（fail-closed）。
+被拒必须写明原因 / **`run_hash` 一旦写上必须是完整 sha-256**（Migration 072 的
+`factor_mining_records_run_hash_full` CHECK）——连「绕过写入路径直接 INSERT 缺样」也被库拒绝（fail-closed）。
 
 ### 破坏验证（D8 ⑤3，实跑闭环：改坏→红→还原→绿→`git diff` 零残留）
 
