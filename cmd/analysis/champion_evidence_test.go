@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/ruoxizhnya/tellurion-contracts/evidence"
@@ -31,7 +32,11 @@ func TestOrchestrationEvidencePackReader(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"run_id":"run-1","items":[
-				{"class":"shadow_comparison","status":"present","ref":"analytics://shadow-reports/reg-1","hash":"sha256:aa"},
+				{"class":"shadow_comparison","status":"present","ref":"analytics://shadow-reports/reg-1","hash":"` + strings.Repeat("a", 64) + `",
+				 "shadow":{"candidate_run_id":"run-1","baseline_run_id":"run-0","baseline_run_spec_hash":"sha256:base",
+				 "shadow_spec_hash":"sha256:spec","candidate_version_hash":"sha256:v1","baseline_version_hash":"sha256:v0",
+				 "report_ref":"analytics://shadow-reports/reg-1","report_hash":"` + strings.Repeat("a", 64) + `",
+				 "basis":"out_of_sample","complete":true,"metrics_total":5,"metrics_failed":0}},
 				{"class":"oos_conclusion","status":"absent","reason":"账本中该 run 没有样本外结论"}]}`))
 		}))
 		defer server.Close()
@@ -155,36 +160,95 @@ func TestOrchestrationEvidencePackReader(t *testing.T) {
 	})
 }
 
-// TestLedgerClassOf 钉住「包 → core 结论」的三种映射互不借道。
+// validShadowItem 是一份「结论齐全、坐标自洽」的包条目（B4 形状）。
+func validShadowItem(class evidence.Class) evidence.PackItem {
+	if class == evidence.ClassOOSConclusion {
+		oos := &evidence.OOSPayload{
+			CandidateRunID:       "run-1",
+			CandidateVersionHash: "sha256:candidate-version",
+			Basis:                evidence.BasisOutOfSample,
+			ReportRef:            "core://walkforward/report-1",
+			ReportHash:           strings.Repeat("b", 64),
+			Completed:            true,
+			Passed:               true,
+			Windows:              8,
+			IsolationGapDays:     8,
+			TrainDays:            250,
+			TestDays:             60,
+			StepDays:             60,
+		}
+		return evidence.PackItem{
+			Class:  class,
+			Status: evidence.StatusPresent,
+			Ref:    oos.ReportRef,
+			Hash:   oos.ReportHash,
+			OOS:    oos,
+		}
+	}
+	shadow := &evidence.ShadowComparisonPayload{
+		CandidateRunID:       "run-1",
+		BaselineRunID:        "run-0",
+		BaselineRunSpecHash:  "sha256:base",
+		ShadowSpecHash:       "sha256:spec",
+		CandidateVersionHash: "sha256:candidate-version",
+		BaselineVersionHash:  "sha256:baseline-version",
+		ReportRef:            "analytics://shadow-reports/reg-1",
+		ReportHash:           strings.Repeat("a", 64),
+		Basis:                evidence.BasisOutOfSample,
+		Complete:             true,
+		MetricsTotal:         5,
+		MetricsFailed:        0,
+	}
+	return evidence.PackItem{
+		Class:  class,
+		Status: evidence.StatusPresent,
+		Ref:    shadow.ReportRef,
+		Hash:   shadow.ReportHash,
+		Shadow: shadow,
+	}
+}
+
+// TestLedgerClassOf 钉住「包 → core 结论」的映射：三态互不借道，present 必须带结论。
 func TestLedgerClassOf(t *testing.T) {
 	cause := fmt.Errorf("%w: 账本读取失败", ErrChampionEvidenceUnavailable)
 
-	absent := ledgerClassOf(evidence.ClassShadowComparison, []evidence.PackItem{
+	absent, absentItem := ledgerClassOf(evidence.ClassShadowComparison, []evidence.PackItem{
 		{Class: evidence.ClassShadowComparison, Status: evidence.StatusAbsent, Reason: "账本中该 run 没有影子对照"},
-	}, nil)
-	if absent.Status != evidence.StatusAbsent || absent.Reason != "账本中该 run 没有影子对照" {
-		t.Fatalf("absent 应原样保留：%+v", absent)
+	}, nil, "run-1")
+	if absent.Status != evidence.StatusAbsent || absent.Reason != "账本中该 run 没有影子对照" || absentItem != nil {
+		t.Fatalf("absent 应原样保留且不带结构：%+v %+v", absent, absentItem)
 	}
 
-	unreadable := ledgerClassOf(evidence.ClassShadowComparison, nil, cause)
-	if unreadable.Status != evidence.StatusUnavailable {
-		t.Fatalf("读取失败应报 unavailable：%+v", unreadable)
-	}
-	if unreadable.Status == evidence.StatusAbsent {
-		t.Fatalf("读取失败不得折成 absent")
+	unreadable, unreadableItem := ledgerClassOf(evidence.ClassShadowComparison, nil, cause, "run-1")
+	if unreadable.Status != evidence.StatusUnavailable || unreadableItem != nil {
+		t.Fatalf("读取失败应报 unavailable：%+v %+v", unreadable, unreadableItem)
 	}
 
-	present := ledgerClassOf(evidence.ClassShadowComparison, []evidence.PackItem{
-		{Class: evidence.ClassShadowComparison, Status: evidence.StatusPresent, Ref: "analytics://shadow-reports/reg-1", Hash: "sha256:aa"},
-	}, nil)
-	if present.Status != evidence.StatusUnavailable {
-		t.Fatalf("只拿到坐标不算拿到结论：%+v", present)
+	present, presentItem := ledgerClassOf(evidence.ClassShadowComparison,
+		[]evidence.PackItem{validShadowItem(evidence.ClassShadowComparison)}, nil, "run-1")
+	if present.Status != evidence.StatusPresent || presentItem == nil || presentItem.Shadow == nil {
+		t.Fatalf("结论齐全的 present 应带出结论本体：%+v %+v", present, presentItem)
+	}
+	if present.Ref != presentItem.Ref || present.Hash != presentItem.Hash {
+		t.Fatalf("present 的坐标必须与结论一致：%+v %+v", present, presentItem)
 	}
 
-	missing := ledgerClassOf(evidence.ClassOOSConclusion, []evidence.PackItem{
+	// 只有坐标（B3 之前的包形状）或结论缺字段 ⇒ unavailable 并点名，不是 present。
+	coordinatesOnly, onlyItem := ledgerClassOf(evidence.ClassShadowComparison, []evidence.PackItem{
+		{Class: evidence.ClassShadowComparison, Status: evidence.StatusPresent,
+			Ref: "analytics://shadow-reports/reg-1", Hash: strings.Repeat("a", 64)},
+	}, nil, "run-1")
+	if coordinatesOnly.Status != evidence.StatusUnavailable || onlyItem != nil {
+		t.Fatalf("只有坐标不得算 present：%+v %+v", coordinatesOnly, onlyItem)
+	}
+	if !strings.Contains(coordinatesOnly.Reason, "结论不完整") {
+		t.Fatalf("降级必须说明结论不完整：%q", coordinatesOnly.Reason)
+	}
+
+	missing, missingItem := ledgerClassOf(evidence.ClassOOSConclusion, []evidence.PackItem{
 		{Class: evidence.ClassShadowComparison, Status: evidence.StatusAbsent, Reason: "x"},
-	}, nil)
-	if missing.Status != evidence.StatusUnavailable {
+	}, nil, "run-1")
+	if missing.Status != evidence.StatusUnavailable || missingItem != nil {
 		t.Fatalf("包里没有这一类应报读不到（形状不一致）：%+v", missing)
 	}
 }

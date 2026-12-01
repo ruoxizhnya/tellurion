@@ -17,12 +17,11 @@ package main
 //     对应的 `Shadow` / `OOS` 保持 `nil`，让闸门点名 `shadow_comparison`
 //     这一类；补一个 `&ShadowComparison{}` 会把它变成「有对照但没填完」，
 //     闸门的缺失清单随之变成一串字段名 —— 那是另一种事实。
-//  3. **`present` 也未必喂得动闸门**：证据包按 B2 的契约只携带 `ref` + `hash`，
-//     不携带结论字段（`complete` / `basis` / `metrics_total` / `metrics_failed` /
-//     `passed`）与版本绑定。core 不自行解释账本载荷（那正是 ADR 0007 拒绝的
-//     「两套真相」），所以这一类在 core 这一层如实报 `unavailable` 并写清缺什么，
-//     而不是拿 ref 拼一个半结构让闸门说出「尚未做完」「未通过」这种账本并未
-//     断言的话。补齐它需要扩证据包载荷（另立一条），不在 B3 里「凑」。
+//  3. **`present` 必须带结论**：证据包（contracts v0.19.0）随坐标携带结论本体
+//     （`complete` / `basis` / `metrics_total` / `metrics_failed` / `passed` 与版本
+//     绑定）。缺字段的 `present` 在 core 这一层报 `unavailable` 并点名缺哪项 ——
+//     不补默认值（补了等于替账本断言「做完了 / 通过了」），也不拿 ref 拼半结构
+//     （闸门会据此说出账本没断言过的话）。
 //
 // 为什么 run 坐标由调用方给：证据在账本里按 run 存（`run.run_evidence`），而
 // core 没有「策略 → 候选 run」的持久登记 —— `quant.run_provenance` 只有按
@@ -45,6 +44,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/ruoxizhnya/tellurion-contracts/evidence"
 
+	"tellurion/internal/champion"
 	"tellurion/pkg/mining"
 )
 
@@ -228,33 +228,42 @@ func v1ElementsClassOf() championEvidenceClass {
 	}
 }
 
-// ledgerClassOf 把证据包里的某一类折成 core 的结论。
+// ledgerClassOf 把证据包里的某一类折成 core 的结论，并在 present 时把结论本体带出来。
 //
 // 分支刻意分开写：absent / unavailable / present 三态各有自己的理由，绝不
-// 互相借道（尤其不许把 `present` 当成「已经能喂闸门」）。
-func ledgerClassOf(class evidence.Class, items []evidence.PackItem, cause error) championEvidenceClass {
+// 互相借道。`present` 只有在**结论齐全且自洽**时才算数：包说 present 但结论缺字段，
+// 报 `unavailable` 并点名 —— 既不补默认值（补了就是替账本断言「做完了/通过了」），
+// 也不退回「只有坐标」（那会重新变成喂不动的半成品）。
+func ledgerClassOf(class evidence.Class, items []evidence.PackItem, cause error, runID string) (championEvidenceClass, *evidence.PackItem) {
 	if item, ok := packItemOf(items, class); ok {
+		item := item
 		switch item.Status {
 		case evidence.StatusAbsent:
 			reason := strings.TrimSpace(item.Reason)
 			if reason == "" {
 				reason = "证据账本回答：该 run 没有这一类证据"
 			}
-			return championEvidenceClass{Class: class, Status: evidence.StatusAbsent, Reason: reason}
+			return championEvidenceClass{Class: class, Status: evidence.StatusAbsent, Reason: reason}, nil
 		case evidence.StatusUnavailable:
 			reason := strings.TrimSpace(item.Reason)
 			if reason == "" {
 				reason = "证据账本读不到这一类证据"
 			}
-			return championEvidenceClass{Class: class, Status: evidence.StatusUnavailable, Reason: reason}
+			return championEvidenceClass{Class: class, Status: evidence.StatusUnavailable, Reason: reason}, nil
 		case evidence.StatusPresent:
+			if err := item.ValidateConclusion(runID); err != nil {
+				return championEvidenceClass{
+					Class:  class,
+					Status: evidence.StatusUnavailable,
+					Reason: "证据包报 present 但结论不完整：" + err.Error(),
+				}, nil
+			}
 			return championEvidenceClass{
 				Class:  class,
-				Status: evidence.StatusUnavailable,
-				Reason: fmt.Sprintf("证据账本有该类结论（坐标 %s），但证据包只携带 ref/hash；"+
-					"结论字段（complete / basis / metrics_total / metrics_failed / passed）与版本绑定不在包内，"+
-					"core 不自行解释账本载荷，也不补默认值", item.Ref),
-			}
+				Status: evidence.StatusPresent,
+				Ref:    item.Ref,
+				Hash:   item.Hash,
+			}, &item
 		}
 	}
 	if cause != nil {
@@ -262,13 +271,39 @@ func ledgerClassOf(class evidence.Class, items []evidence.PackItem, cause error)
 			Class:  class,
 			Status: evidence.StatusUnavailable,
 			Reason: "证据包读不到：" + cause.Error(),
-		}
+		}, nil
 	}
 	// 读到包了却没有这一类：包形状与契约不一致，同样按「读不到」处理。
 	return championEvidenceClass{
 		Class:  class,
 		Status: evidence.StatusUnavailable,
 		Reason: "证据包没有给出这一类（与 contracts 的形状不一致）",
+	}, nil
+}
+
+// shadowComparisonOf 把包里的影子对照结论映射成闸门的输入（字段一一对应，不改写）。
+func shadowComparisonOf(item evidence.PackItem) *champion.ShadowComparison {
+	conclusion := item.Shadow
+	return &champion.ShadowComparison{
+		ReportRef:            item.Ref,
+		Completed:            conclusion.Complete,
+		Basis:                conclusion.Basis,
+		BaselineVersionHash:  conclusion.BaselineVersionHash,
+		CandidateVersionHash: conclusion.CandidateVersionHash,
+		MetricsTotal:         conclusion.MetricsTotal,
+		MetricsFailed:        conclusion.MetricsFailed,
+	}
+}
+
+// oosConclusionOf 把包里的样本外结论映射成闸门的输入。
+func oosConclusionOf(item evidence.PackItem) *champion.OOSConclusion {
+	conclusion := item.OOS
+	return &champion.OOSConclusion{
+		ReportRef:            item.Ref,
+		Completed:            conclusion.Completed,
+		Passed:               conclusion.Passed,
+		Basis:                conclusion.Basis,
+		CandidateVersionHash: conclusion.CandidateVersionHash,
 	}
 }
 

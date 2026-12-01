@@ -68,10 +68,10 @@ func newFactorStageSource(ledger *factorLedger, packs championEvidencePackReader
 
 // Snapshot 读账本并投影出当前阶段，同时合并四类晋级证据。
 //
-// 证据的合并规则写在 `champion_evidence.go`：能诚实映射的填真值，映射不了的
-// 保持缺席（`absent`）或读不到（`unavailable`）并写清原因。这里**不猜**任何
-// 坐标：`Evidence` 除零值外不填，是因为今天四类里没有一类能诚实地落进闸门的
-// 结构化字段（见文件头第 3 条），不是因为「账本里有 approved 就算影子做完了」。
+// 证据的合并规则写在 `champion_evidence.go`：能诚实映射的填真值（B4 起影子对照 /
+// OOS 结论会带 `complete` / `basis` / `metrics_*` / `passed` 与版本绑定），映射不了
+// 的保持缺席（`absent`）或读不到（`unavailable`）并写清原因。这里**不猜**任何坐标，
+// 也不替缺席的类别补零值。
 func (s *factorStageSource) Snapshot(ctx context.Context, strategyID, runID string) (ChampionStageSnapshot, error) {
 	book, err := s.ledger.snapshot(ctx)
 	if err != nil {
@@ -86,21 +86,41 @@ func (s *factorStageSource) Snapshot(ctx context.Context, strategyID, runID stri
 	if err != nil {
 		return ChampionStageSnapshot{}, fmt.Errorf("%w: %s（账本状态 %s）", err, name, entry.Status)
 	}
+	classes, evidenceRequest := s.mergeEvidence(ctx, entry, runID)
 	return ChampionStageSnapshot{
 		Stage:           stage,
-		EvidenceClasses: s.evidenceClasses(ctx, entry, runID),
+		Evidence:        evidenceRequest,
+		EvidenceClasses: classes,
 	}, nil
 }
 
-// evidenceClasses 合并四类证据（顺序固定：identity / shadow / oos / v1）。
-func (s *factorStageSource) evidenceClasses(ctx context.Context, entry mining.CatalogEntry, runID string) []championEvidenceClass {
+// mergeEvidence 合并四类证据（顺序固定：identity / shadow / oos / v1），并把能诚实
+// 映射的结论填进闸门的输入结构。
+//
+// 只填真值：`present` 且结论通过自检才填；`absent` / `unavailable` 一律不填。
+// 半份结构比没有结构更危险 —— 闸门会把它当「有证据但没做完」。
+func (s *factorStageSource) mergeEvidence(ctx context.Context, entry mining.CatalogEntry, runID string) ([]championEvidenceClass, champion.StageRequest) {
 	items, cause := s.readEvidencePack(ctx, runID)
-	return []championEvidenceClass{
-		identityClassOf(entry),
-		ledgerClassOf(evidence.ClassShadowComparison, items, cause),
-		ledgerClassOf(evidence.ClassOOSConclusion, items, cause),
-		v1ElementsClassOf(),
+	classes := make([]championEvidenceClass, 0, 4)
+	request := champion.StageRequest{}
+	classes = append(classes, identityClassOf(entry))
+
+	for _, class := range []evidence.Class{evidence.ClassShadowComparison, evidence.ClassOOSConclusion} {
+		merged, item := ledgerClassOf(class, items, cause, runID)
+		classes = append(classes, merged)
+		if item == nil {
+			continue
+		}
+		switch class {
+		case evidence.ClassShadowComparison:
+			request.Shadow = shadowComparisonOf(*item)
+		case evidence.ClassOOSConclusion:
+			request.OOS = oosConclusionOf(*item)
+		}
 	}
+
+	classes = append(classes, v1ElementsClassOf())
+	return classes, request
 }
 
 // readEvidencePack 读证据包；缺坐标与未接线都在这里就地折成 `unavailable`。

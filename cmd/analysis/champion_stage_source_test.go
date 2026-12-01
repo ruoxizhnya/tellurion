@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -216,15 +217,47 @@ func TestFactorStageSource_EvidenceClasses(t *testing.T) {
 		require.Contains(t, item.Reason, "没有这个 run")
 	})
 
-	t.Run("包报 present：core 仍报 unavailable 并说明包里没有结论字段", func(t *testing.T) {
+	t.Run("包报 present 且结论齐全：闸门吃到真值", func(t *testing.T) {
 		source := newFactorStageSource(newFactorLedger(&fakeFactorRegistrationLoader{
 			regs: []domain.FactorRegistration{registration},
 		}), &fakeChampionEvidencePackReader{pack: evidence.Pack{
 			RunID: "run-1",
 			Items: []evidence.PackItem{
+				validShadowItem(evidence.ClassShadowComparison),
+				validShadowItem(evidence.ClassOOSConclusion),
+			},
+		}})
+		snapshot, err := source.Snapshot(ctx, name, "run-1")
+		require.NoError(t, err)
+
+		for _, class := range []evidence.Class{evidence.ClassShadowComparison, evidence.ClassOOSConclusion} {
+			require.Equal(t, evidence.StatusPresent, statusOf(snapshot.EvidenceClasses, class).Status,
+				"%s 结论齐全时应 present", class)
+		}
+		require.NotNil(t, snapshot.Evidence.Shadow, "present 必须填进闸门输入")
+		require.True(t, snapshot.Evidence.Shadow.Completed)
+		require.Equal(t, evidence.BasisOutOfSample, snapshot.Evidence.Shadow.Basis)
+		require.Equal(t, 5, snapshot.Evidence.Shadow.MetricsTotal)
+		require.Zero(t, snapshot.Evidence.Shadow.MetricsFailed)
+		require.Equal(t, "sha256:candidate-version", snapshot.Evidence.Shadow.CandidateVersionHash)
+		require.Equal(t, "sha256:baseline-version", snapshot.Evidence.Shadow.BaselineVersionHash)
+
+		require.NotNil(t, snapshot.Evidence.OOS)
+		require.True(t, snapshot.Evidence.OOS.Completed)
+		require.True(t, snapshot.Evidence.OOS.Passed)
+		require.Equal(t, evidence.BasisOutOfSample, snapshot.Evidence.OOS.Basis)
+	})
+
+	t.Run("包报 present 但结论残缺：unavailable 并点名，不补默认值", func(t *testing.T) {
+		source := newFactorStageSource(newFactorLedger(&fakeFactorRegistrationLoader{
+			regs: []domain.FactorRegistration{registration},
+		}), &fakeChampionEvidencePackReader{pack: evidence.Pack{
+			RunID: "run-1",
+			Items: []evidence.PackItem{
+				// 只有坐标、没有结论（B3 之前的包形状）。
 				{Class: evidence.ClassShadowComparison, Status: evidence.StatusPresent,
-					Ref: "analytics://shadow-reports/reg-1", Hash: "sha256:" + "a1b2"},
-				{Class: evidence.ClassOOSConclusion, Status: evidence.StatusAbsent, Reason: "账本中该 run 没有样本外结论"},
+					Ref: "analytics://shadow-reports/reg-1", Hash: strings.Repeat("a", 64)},
+				validShadowItem(evidence.ClassOOSConclusion),
 			},
 		}})
 		snapshot, err := source.Snapshot(ctx, name, "run-1")
@@ -232,10 +265,10 @@ func TestFactorStageSource_EvidenceClasses(t *testing.T) {
 
 		shadow := statusOf(snapshot.EvidenceClasses, evidence.ClassShadowComparison)
 		require.Equal(t, evidence.StatusUnavailable, shadow.Status,
-			"只拿到坐标不算拿到结论：包不携带 complete/basis/metrics")
-		require.Contains(t, shadow.Reason, "只携带 ref/hash")
+			"结论残缺不得报 present（更不得补默认值）")
+		require.Contains(t, shadow.Reason, "结论不完整")
 		require.Nil(t, snapshot.Evidence.Shadow,
-			"不得拿 ref 拼一个半结构让闸门说「尚未做完」")
+			"缺结论时不得拿 ref 拼半结构：补 Completed/basis 等于替账本断言")
 	})
 }
 
@@ -290,4 +323,66 @@ func TestProductionStageSource_DoesNotFabricateEvidence(t *testing.T) {
 		"v1_elements.risk_firewall",
 		"v1_elements.oos_and_identity",
 	}, decision.MissingEvidenceNames(), "缺证据必须逐类逐条点名")
+}
+
+// TestProductionStageSource_RealEvidenceStopsAtIdentityV1 是 E-V43-1 的**真**判据（B4）：
+// 生产 source + 证据包的真实形状（present 且结论通过），证明闸门确实吃到了结论 ——
+// `shadow_comparison` / `oos_conclusion` 不再出现在缺失清单里，剩下的只有
+// identity / reproducibility / v1_elements。
+//
+// 这条**不允许**为了变绿去放松别的类：identity 七项在登记面仍取不齐（缺
+// run_spec_hash / data_version / seed / comparison 起止），v1 的 E-V44-2/3 报告仍不存在。
+// 所以 Allowed 仍是 false —— 放行仍被别的类挡住，这是事实，不是待修的断言。
+// 哪天 identity / v1 有了真来源，这条会自然变绿；在那之前它钉住的是「影子 / OOS 已经能喂闸门」。
+func TestProductionStageSource_RealEvidenceStopsAtIdentityV1(t *testing.T) {
+	ctx := context.Background()
+	name := string(cdom.FactorMomentum)
+	source := newFactorStageSource(newFactorLedger(&fakeFactorRegistrationLoader{
+		regs: []domain.FactorRegistration{
+			testFactorRegistration(cdom.FactorMomentum, domain.RegistrationApproved),
+		},
+	}), &fakeChampionEvidencePackReader{pack: evidence.Pack{
+		RunID: "run-1",
+		Items: []evidence.PackItem{
+			validShadowItem(evidence.ClassShadowComparison),
+			validShadowItem(evidence.ClassOOSConclusion),
+		},
+	}})
+
+	snapshot, err := source.Snapshot(ctx, name, "run-1")
+	require.NoError(t, err)
+	require.Equal(t, champion.StageShadow, snapshot.Stage)
+	require.NotNil(t, snapshot.Evidence.Shadow, "账本 present 必须带出影子对照结论")
+	require.NotNil(t, snapshot.Evidence.OOS, "账本 present 必须带出 OOS 结论")
+
+	decision := champion.NewStageGate().Evaluate(champion.StageRequest{
+		StrategyID: name,
+		From:       snapshot.Stage,
+		To:         champion.StageProduction,
+		Identity:   snapshot.Evidence.Identity,
+		Shadow:     snapshot.Evidence.Shadow,
+		OOS:        snapshot.Evidence.OOS,
+		V1:         snapshot.Evidence.V1,
+	})
+
+	require.False(t, decision.Allowed, "放行仍被 identity / v1 挡住：不许为了这条放松它们")
+	require.Equal(t, []string{
+		"strategy_identity",
+		"reproducibility.run_spec_hash",
+		"reproducibility.dataset_snapshot_hash",
+		"reproducibility.data_version",
+		"v1_elements.file_lake",
+		"v1_elements.wide_table",
+		"v1_elements.event_engine",
+		"v1_elements.risk_firewall",
+		"v1_elements.oos_and_identity",
+	}, decision.MissingEvidenceNames(), "影子 / OOS 已能喂闸门：缺失清单里不该再出现它们")
+
+	for _, rejection := range decision.Rejections {
+		switch rejection.Code {
+		case champion.RejectComparisonUndone, champion.RejectInSampleBasis,
+			champion.RejectMetricsNotMet, champion.RejectOOSNotPassed:
+			t.Fatalf("结论已通过且是样本外，不该出现 %s：%s", rejection.Code, rejection.Detail)
+		}
+	}
 }
