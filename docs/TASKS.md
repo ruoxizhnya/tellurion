@@ -49,7 +49,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 > **2026-12-01 进展：硬边界（V-33）已从「不适用」转为真判。** 依据是它的输入腿本来就在场 —— 单票权重上限与版本来自 `CheckOrder` 同一份限额（`risk.ManualOrderBounds`），目标权重由 handler 用 `quantity × 参考价 / 权益` 从同一个 `PortfolioReader` 折出。手工单现在 `verdict=adjudicated`、`evaluated=1`。**剩余五道**仍不适用，原因见下。
 
 - **① 目标**：让 HTTP 手工单（`POST /api/execution/orders`）在 `risk.SourceManualOrder` 下把**剩余五道**（新鲜度/熔断/冷静期/换手/流动性）从 `not_evaluated` 变成「逐门有真实输入」——**补的是触发源/取数口**，不是给闸门填默认值。
-- **② 上下文（2026-12-01 实测，事实）**：`ExecutionHandler.createOrder` 只有 symbol/side/type/qty/price；`risk.RiskEngine.CheckOrder` 裁订单（数量/停牌/单票权重），不带参数包语义。剩余五道的输入腿现状：输入新鲜度（无预测，也无行情时戳取数口）／熔断（生产装配没有喂 `BreakerState.Observe` 的权益曲线生产者；持久化接管标志与读面已由 `CORE-V2-W5-V36-BREAKER-TAKEOVER` 落地，仍缺的是观测生产者）／冷静期（无标的/策略冷却触发源）／换手（无日度记账面与当日权益归属）／流动性（无 ADT 取数口；`ComputeADT` 在 `pkg/backtest`，`pkg/risk` 不能 import，必须由调用方按单一口径算好传入）。
+- **② 上下文（2026-12-01 实测，事实）**：`ExecutionHandler.createOrder` 只有 symbol/side/type/qty/price；`risk.RiskEngine.CheckOrder` 裁订单（数量/停牌/单票权重），不带参数包语义。剩余五道的输入腿现状：输入新鲜度（无预测；参考价端口与交易时钟判据已由 `CORE-V2-W5-V42-FRESHNESS-ASOF` 补上，仍缺**带时戳的行情生产者**）／熔断（生产装配没有喂 `BreakerState.Observe` 的权益曲线生产者；持久化接管标志与读面已由 `CORE-V2-W5-V36-BREAKER-TAKEOVER` 落地，仍缺的是观测生产者）／冷静期（无标的/策略冷却触发源）／换手（无日度记账面与当日权益归属）／流动性（无 ADT 取数口；`ComputeADT` 在 `pkg/backtest`，`pkg/risk` 不能 import，必须由调用方按单一口径算好传入）。
 - **③ 要求（重开后）**：① 每个触发源都要有**生产者**（谁在什么时候喂观测/触发/预算开账），没有生产者不许把该门改成适用；② `ManualOrderPreset()` 的适用集只能与触发源同批扩，改一条必须同时改 golden 用例、`e2e/v2/TestManualOrderChain_RealStack`（它断言 `evaluated==1`）与 ADR 台账；③ 闸门需要的数拿不到时仍然 fail-closed（该门拒绝），不得退化成「无约束」。
 - **④ 约束与非目标**：**不为凑「全绿」造默认值**（默认 ADT、默认熔断未触发、默认冷却未命中都属于把不可判洗成可判）；杠杆口径已作为**结构性事实**处理（本通道无融资字段，`risk.ManualOrderLeverage`），谁加融资字段必须同批接上这道门；不改 `CheckOrder` 的职责边界（ADR-046 §5.4）；不把 `pkg/backtest` 的 ADT 算法复制进 `pkg/risk`。
 - **⑤ 验收（重开后）**：`ManualOrderPreset()` 中每道「适用」门都有真实输入来源的文件/行号或守卫；`go test ./pkg/risk -run 'TestGatePresetGolden|TestOrderChain'`、`go test ./cmd/analysis -run TestExecution_OrderChain` 与 `./e2e/v2 -run TestManualOrderChain` 同步更新并通过；把任一门的输入源摘掉 ⇒ 对应用例红。
@@ -74,6 +74,24 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **破坏验证**：见 `reports/v2/E-V36-1/persistence.md` 与同目录 `mutation-persistence.log`（独立 worktree，逐字节还原）。
   - **已知缺口（如实）**：① 权益曲线观测生产者不存在（见 ⑥）；② 接管态尚未接进 `/api/execution/orders` 与策略 run 的开仓判定；③ `consecutive_loss_limit` 有契约字段但 `BreakerState` 没有消费者。
 
+
+### CORE-V2-W5-V42-FRESHNESS-ASOF · 输入新鲜度的 as-of 取数口与交易时钟判据 [P0] ✅ 2026-12-01
+
+> 档 5（v2 门禁）· 来源：2026-12-01 上级裁决「参考价端口只给价格、不给时戳，所以『这个价是多少分钟前的』今天根本无从判断——新鲜度门不是缺接线，是缺输入」· 关联：`CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` ② 的新鲜度一行 · 证据 `E-V42-7`（**不复用 `E-V42-4`**：那条属 `pkg/router` 的 Blend OOS 增益，一条判据不能同时证明两件不相干的事）
+
+- **① 目标**：把「输入新鲜度」这道门的**输入腿**补齐 —— 参考价必须带 as-of（这份价对应哪个时刻/哪根 bar），并定义「新鲜」的判据（多旧算陈旧、按交易日还是墙钟、非交易时段怎么算）。只交端口扩展、判定源与判据，**不接闸门链**。
+- **② 上下文（施工前实测）**：`risk.PortfolioReader.ReferencePrice` 只返回 `float64`；`trading.PositionInfo` 无任何时间字段；`marketdata.Provider.GetLatestPrice` 只返回 float，分析栈装的是没有 `GetLatestQuote` 的 `DataAdapter`；唯一自带时戳的源是 `*marketdata.RealtimeProvider`（`Quote.Timestamp`）；`domain.OHLCV` 有 PIT 字段 `VisibleAt`（日线=当日 15:00 CST），但遗留取数路径不声明（零值）。
+- **③ 要求（已按此施工）**：① 旧实现不得默认成「当前」——拿不到时戳就是不可判，`ReferenceQuote.Validate` 四拒（价非法 / 来源未登记 / 缺 as-of / as-of 在未来），**无例外分支**；② 判据按**交易时钟**：只累计交易日 × 交易时段的交集，午休/隔夜/周末/节假日不加龄；③ 阈值 `MaxTradingAge` **不给默认值**（零值即装配失败），推荐值只写文档；④ 时戳与价格**同源**（不拿 A 源价格配 B 源时戳），并在装配用例里用「两源价格不同」钉死；⑤ 三类「不可判」全部拒并点名：日历读失败、决策日（工作日）不在日历、as-of 落在工作日盘中而日历说不交易（日历与行情源矛盾）。
+- **④ 约束与非目标**：**不碰** `pkg/risk/order_chain.go` 与 `cmd/analysis/handlers_execution*.go`（另一会话在真栈验证）；不给 `PositionInfo` 加假时戳、不伪造市场事实；不改既有 `PortfolioReader` / `AccountFacts`（`ReferencePrice` 行为一字未动）；不新建第二份交易日历（复用 `GetTradingDays`，且**不用** `CheckCalendarExists`——它只答「窗口内有行」）。
+- **⑤ 验收（可机械执行）**：`go test ./pkg/risk -run 'TestTradingAge|TestSessionFreshness|TestReferenceQuote' -count=1`、`go test ./cmd/analysis/wiring -run TestReferenceQuote -count=1`、`go test ./pkg/risk ./cmd/analysis/wiring -count=1`。把「拿不到时戳当新鲜」「陈旧判成新鲜」「非交易时段按墙钟算」任一放回去 ⇒ 对应用例红（三刀破坏验证见施工记录）。
+- **⑥ 边界**：新鲜度判据归 `pkg/risk`（只消费时戳，不生产）；**时戳归行情面**——今天生产链必判「不可判」，要真可判需行情面提供带时戳的快照（或 broker 持仓带 quote timestamp）；接进闸门链另立 `CORE-V2-W5-V42-FRESHNESS-WIRING`。
+- **施工记录（2026-12-01）**：
+  - **端口**（`pkg/risk/reference_quote.go`）：`ReferenceQuote{Price,AsOf,Source}` + `ReferencePriceSource`（`broker_position` / `realtime_quote` / `market_bar`）+ `ReferenceQuoteReader{ReferenceQuote(ctx,symbol,decision)}`。`AsOf` 零值 = 该源无法证明新鲜，**不是「当前」**。
+  - **判据**（`pkg/risk/freshness_session.go`）：`SessionFreshnessConfig{MaxTradingAge,Calendar,Sessions,Location}` + `TradingAge` + `Check`。交易时段默认 `DefaultSessions()`（09:30–11:30 / 13:00–15:00）、时区 `MarketLocation()`（固定 +08:00，不依赖宿主 tzdata）；四个哨兵 `ErrFreshnessUndecidable` / `ErrCalendarUnavailable` / `ErrCalendarDayUnknown` / `ErrCalendarContradiction` **全部拒绝**。
+  - **同源纪律**：三档取数各自从**同一个对象**取价与时刻（持仓行只能给价 + 零 as-of；`Quote` 给 `Close`+`Timestamp`；bar 给 `Close`+`VisibleAt`）。判据 `TestReferenceQuotePriceAndAsOfComeFromSameQuote` 让两源价格不同（11 vs 12）⇒ 跨源拼接必红。
+  - **破坏验证（隔离 worktree，三刀全红、逐字节还原后复绿）**：① 零 as-of 返回 0 ⇒ `TestSessionFreshnessRejectsMissingAsOf` 红；② 摘掉 `age > MaxTradingAge` ⇒ `TestSessionFreshnessStaleIsRejected` 红；③ 改回墙钟 `decision.Sub(asOf)` ⇒ 午休/隔夜/周末/跨周末/长假五条红。证据：`reports/v2/E-V42-7/{freshness-asof.md,mutation.log}`，登记 `reports/v2/COVERAGE.d/w5-v42-freshness-asof.md`。
+  - **已知缺口（如实）**：生产链今天的新鲜度判定**一律「不可判」**——持仓无时戳是结构性的、`GetLatestPrice` 不带时刻、分析栈无 `GetLatestQuote`、`VisibleAt` 依赖取数路径声明。不为此编时戳。判据本身的边界：长假期间不流动 ⇒ 长假前的收盘价在开市那一刻交易龄为 0（要防这一档需另加墙钟上界，本单不做）。
+  - **E-ID 归属**：新增 `E-V42-7`（设计 §3 已加行、`internal/repoguard` 白名单同步、`docs/ARCHITECTURE.md` 的 V-42 区间改为 `E-V42-1 ~ E-V42-7`）。**不复用 `E-V42-4`**，并在条目里写明「本条证新鲜度判据，不证闸门顺序」。
 
 ### CORE-V2-W5-V42-GATE-ORDER-PERSISTENCE · 门序身份落结果面（写入门径强制表态 + 重算不可比即拒）[P0] ✅ 2026-12-01
 

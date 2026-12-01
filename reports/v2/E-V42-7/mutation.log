@@ -1,0 +1,78 @@
+# E-V42-7 · 破坏验证留痕（输入新鲜度的 as-of 判据）
+
+- 日期：2026-12-01
+- 方法：**隔离 worktree**（`git worktree add C:\Users\ruoxi\Workspace\wt-freshness-e42-7 02baf3f`
+  —— 该 commit 即本单代码提交），在 worktree 里改坏 `pkg/risk/freshness_session.go`；
+  改坏 → `go test` 红 → 从共享树拷回**已提交的同一文件** → SHA256 与改坏前**逐字节一致** → 复绿。
+  共享工作树全程只保留终态，没有「改坏 → 跑 → 还原」窗口。验完 `git worktree remove --force`。
+- 三刀对应 `freshness-asof.md` §4 的反证表；每刀的 SHA256 都是**改坏前 / 改坏后 / 还原后**三段对照。
+- 被测文件在 worktree 与共享树里的初始哈希一致（`F7FA7F22…A4DF1B`），保证「改坏前」不是另一份文件。
+
+## M1 · 缺时戳当新鲜（零 as-of 直接返回 0）
+
+- 改坏：`TradingAge` 的 `if asOf.IsZero() { return 0, fmt.Errorf(… ErrFreshnessUndecidable) }`
+  改成 `if asOf.IsZero() { return 0, nil }` —— 缺时戳的输入被当成「交易龄 0」即最新鲜。
+- 命令与结果：
+
+```
+$ go test ./pkg/risk -run 'TestSessionFreshnessRejectsMissingAsOf|TestSessionFreshnessStaleIsRejected' -count=1
+--- FAIL: TestSessionFreshnessRejectsMissingAsOf (0.00s)
+    freshness_session_test.go:109:
+        	Error:      	An error is expected but got nil.
+exit code : 1
+```
+
+- SHA256（`pkg/risk/freshness_session.go`）：
+  - 改坏前：`F7FA7F2214B5115D4EC897DCDE2043E90D8597C7E75E7E3F1D804E6A47A4DF1B`
+  - 改坏后：`8E0906DC7D054998F617D2ED6053D7487F4DBB3970B31DC7F12F887CFDCF8C55`
+  - 还原后：`F7FA7F2214B5115D4EC897DCDE2043E90D8597C7E75E7E3F1D804E6A47A4DF1B`
+- 还原后复绿：`go test ./pkg/risk -run TestSessionFreshness -count=1` → `ok tellurion/pkg/risk`，exit code : 0
+
+## M2 · 陈旧判新鲜（摘掉阈值比较）
+
+- 改坏：`Check` 的 `if age > c.MaxTradingAge {` 改成 `if false && age > c.MaxTradingAge {`
+  —— 交易龄算得再久也不判陈旧。
+- 命令与结果：
+
+```
+$ go test ./pkg/risk -run TestSessionFreshnessStaleIsRejected -count=1
+--- FAIL: TestSessionFreshnessStaleIsRejected (0.00s)
+    freshness_session_test.go:94:
+        	Error:      	An error is expected but got nil.
+exit code : 1
+```
+
+- SHA256（`pkg/risk/freshness_session.go`）：
+  - 改坏前：`F7FA7F2214B5115D4EC897DCDE2043E90D8597C7E75E7E3F1D804E6A47A4DF1B`
+  - 改坏后：`41F0FA3E472BBD65E0BCF2A7EB279D9D1413CD6093915648D2F499D7C9C2DEE5`
+  - 还原后：`F7FA7F2214B5115D4EC897DCDE2043E90D8597C7E75E7E3F1D804E6A47A4DF1B`
+- 还原后复绿：`go test ./pkg/risk -run TestSessionFreshness -count=1` → `ok tellurion/pkg/risk`，exit code : 0
+
+## M3 · 非交易时段算错（改回墙钟）
+
+- 改坏：`TradingAge` 的「交易日 × 交易时段求交集」整段替换成 `return d.Sub(a), nil`
+  —— 午休、隔夜、周末、节假日全部照墙钟累计。
+- 命令与结果（五条子用例一并红，差值正是午休/隔夜/周末/长假的长度）：
+
+```
+$ go test ./pkg/risk -run 'TestTradingAgeSkipsNonTradingTime|TestSessionFreshness' -count=1
+--- FAIL: TestTradingAgeSkipsNonTradingTime/跨午休只计两段  expected: 1h0m0s   actual: 2h30m0s
+--- FAIL: TestTradingAgeSkipsNonTradingTime/隔夜不流动      expected: 1h30m0s  actual: 20h0m0s
+--- FAIL: TestTradingAgeSkipsNonTradingTime/周末不流动…     expected: 0s       actual: 19h0m0s
+--- FAIL: TestTradingAgeSkipsNonTradingTime/跨周末只累计交易日 expected: 4h0m0s  actual: 72h0m0s
+--- FAIL: TestTradingAgeSkipsNonTradingTime（长假腿）      Should be zero, but was 90h30m0s
+--- FAIL: TestSessionFreshnessStaleIsRejected（周末不应判陈旧）
+exit code : 1
+```
+
+- SHA256（`pkg/risk/freshness_session.go`）：
+  - 改坏前：`F7FA7F2214B5115D4EC897DCDE2043E90D8597C7E75E7E3F1D804E6A47A4DF1B`
+  - 改坏后：`A761830FF385AA19C96758B99C06492875C16DF5809A43DB34952DCB67749060`
+  - 还原后：`F7FA7F2214B5115D4EC897DCDE2043E90D8597C7E75E7E3F1D804E6A47A4DF1B`
+- 还原后复绿：`go test ./pkg/risk ./cmd/analysis/wiring -count=1` → 两个包 `ok`，exit code : 0
+
+## 附 · 同源纪律的反证（不属 worktree 三刀，随代码提交）
+
+`TestReferenceQuotePriceAndAsOfComeFromSameQuote` 用「`GetLatestPrice` 给 11、`GetLatestQuote.Close`
+给 12」的替身钉住：as-of 必须取自**产出被采纳价格的那条 `Quote`**。把装配改成
+「`GetLatestPrice` 定价 + `GetLatestQuote` 配时戳」，该用例拿到的价就是 11 而非 12 ⇒ 红。

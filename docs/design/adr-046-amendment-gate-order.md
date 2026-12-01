@@ -152,7 +152,7 @@
 |---|---|---|---|
 | 硬边界 V-33 | **能**（本次接入） | 权重上限与版本来自 `CheckOrder` 同一份 `Policy`；目标权重由 `quantity × 参考价 / 权益` 折出 | 小：一次接线 |
 | 流动性 V-34 | 不能 | 无 ADT 取数口；`ComputeADT` 在 `pkg/backtest`，core 不直查 ohlcv | 大：新建取数端口 |
-| 新鲜度 | 不能 | 无预测；参考价端口不带时戳 | 中：端口加 as-of + 行情生产者 |
+| 新鲜度 | 取数口与判据已落（`E-V42-7`），门仍不能判 | 参考价端口已补 as-of（`risk.ReferenceQuote`）+ 交易时钟判据（`SessionFreshnessConfig`），但**生产源仍无可判时戳**：持仓行无时间字段、`GetLatestPrice` 只给 float、分析栈没有 `GetLatestQuote`、`VisibleAt` 依赖取数路径声明 | 中→小：端口与判据已就位，只差行情面提供带时戳的快照；接进闸门链见 `CORE-V2-W5-V42-FRESHNESS-WIRING` |
 | 熔断 | 不能 | 生产链从未 `Observe`，也没有持久化接管标志 | 中大：观测生产者 + 持久化 |
 | 冷静期 | 不能 | 没有任何地方 `Trigger` | 中：定义触发事件并接线 |
 | 换手 V-35 | 记账面已落，门仍不能判 | 缺**记账点与接线**：`pkg/turnover`（源 + 读面）+ Migration 079 已落，但生产链没有开账/成交后记账的调用点，换手门仍拿不到当日已用额度 | 小：一单接线（已单列，避免与 `pkg/risk` 并行改动撞车） |
