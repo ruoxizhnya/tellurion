@@ -217,6 +217,12 @@ func TestRiskHandler_CalculatePosition_MissingSymbolReturnsServerError(t *testin
 		"portfolio": domain.Portfolio{
 			TotalValue: 1_000_000,
 		},
+		// regime 必须给：本用例要验的是「signal 缺 symbol ⇒ 风险层报错 ⇒ 500」，
+		// 不是「缺 regime ⇒ 400」。不给 regime 会在绑定层就被挡下，把错因盖掉。
+		"regime": &cdom.MarketRegime{
+			Trend:      "sideways",
+			Volatility: "medium",
+		},
 		"current_price": 10.0,
 	}
 	b, _ := json.Marshal(body)
@@ -272,6 +278,12 @@ func TestRiskHandler_LegacyCalculatePosition_Route(t *testing.T) {
 		"portfolio": domain.Portfolio{
 			Cash:       1_000_000,
 			TotalValue: 1_000_000,
+		},
+		// regime 必填（DD-10 联动口径）：本用例验的是「legacy 根路径仍可用」，
+		// 请求体要按必填口径给全，否则会在绑定层被挡成 400。
+		"regime": &cdom.MarketRegime{
+			Trend:      "sideways",
+			Volatility: "medium",
 		},
 		"current_price": 10.0,
 	}

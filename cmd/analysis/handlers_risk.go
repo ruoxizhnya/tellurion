@@ -89,9 +89,11 @@ func (h *RiskHandler) RegisterRoutes(router *gin.Engine) {
 // shape. Signal / Portfolio / Regime / OHLCV are passed through
 // to risk.RiskManager.CalculatePosition unchanged.
 type calculatePositionRequest struct {
-	Signal       domain.Signal      `json:"signal"`
-	Portfolio    domain.Portfolio   `json:"portfolio"`
-	Regime       *cdom.MarketRegime `json:"regime"`
+	Signal    domain.Signal    `json:"signal"`
+	Portfolio domain.Portfolio `json:"portfolio"`
+	// Regime 必填：趋势/波动档共同决定仓位基准，缺它没有可解释的权重。
+	// 边界上直接 400（而不是让 RiskManager 拒、再被映射成 500）。
+	Regime       *cdom.MarketRegime `json:"regime" binding:"required"`
 	CurrentPrice float64            `json:"current_price"`
 	OHLCV        []domain.OHLCV     `json:"ohlcv,omitempty"`
 }

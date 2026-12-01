@@ -112,11 +112,11 @@ func (rm *RiskManager) CalculatePosition(ctx context.Context, signal domain.Sign
 		return domain.PositionSize{}, kiterrors.InvalidInput("portfolio must be non-nil with positive total value", "CalculatePosition")
 	}
 	if regime == nil {
-		regime = &cdom.MarketRegime{
-			Trend:      "sideways",
-			Volatility: "medium",
-			Sentiment:  0.0,
-		}
+		// 不补默认值：仓位基准 = 目标波动 × 波动档系数 × 趋势档系数，缺 regime 就没有
+		// 口径。历史上这里静默补 `{sideways, medium}`，等于把「调用方没给输入」伪装成
+		// 「市场是震荡市」；DD-10 之后 trend 从常量变三值，这个默认更会掩盖真实缺失。
+		return domain.PositionSize{}, kiterrors.InvalidInput(
+			"regime is required (trend/volatility drive base weight)", "CalculatePosition")
 	}
 
 	baseWeight := rm.calculateBaseWeightFromRegime(regime)
@@ -211,6 +211,13 @@ func (rm *RiskManager) CalculatePositionsBatch(
 	}
 	if portfolio == nil || portfolio.TotalValue <= 0 {
 		return nil, kiterrors.InvalidInput("portfolio must be non-nil with positive total value", "CalculatePositionsBatch")
+	}
+
+	if regime == nil {
+		// 批量路径此前没有这个守卫，nil regime 会直接在 calculateBaseWeightFromRegime
+		// 里解引用崩掉（`/api/risk/calculate_position` 省略 regime 即可触发）。
+		return nil, kiterrors.InvalidInput(
+			"regime is required (trend/volatility drive base weight)", "CalculatePositionsBatch")
 	}
 
 	baseWeight := rm.calculateBaseWeightFromRegime(regime)
