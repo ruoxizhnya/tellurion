@@ -432,6 +432,13 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   3. **失败语义先写死，不留给施工者临场决定**：执行期复验不一致 ⇒ 作业终态 `failed`、`error.code = locked_params_drift`、消息点名键/锁定值/实际值；**不得**降级成 completed + 警告，**不得**自动重试（重试只会把漂移掩盖成偶发）；入口闸门与执行期闸门必须共用同一个 `enforceLockedParams` 实现，两处 code 与文案逐字相同 —— 判据：同一份不一致输入分别打同步入口与 worker 执行，断言 code/键名/文案一致。
   - **谁做**：core（本仓）出执行期复验与身份写入 + 上述第 3 条的两路一致性用例；`tellurion-agent` 出审计读面（第 2 条）；`tellurion-orchestration` 出 run_spec 携带与 hash 不变量（第 1 条）。
 
+- **重开条件复核（2026-12-01，逐条实测；三条不齐 ⇒ 本条保持 ⏸，本仓无代码改动）**：
+  1. **落点（不成立）**：`run.backtest_jobs.request_json` 必须是 `contracts.BacktestRequest`（`tellurion-orchestration:internal/queue/skilljob.go:8`、`internal/queue/ddl.go:337`），而 core 的异步 run_spec 是固定键拼装、**不转发锁定块**（`cmd/analysis/orchestration_jobs.go:291-312`）—— 往里补键＝在别的仓的表与契约上自造列。编排侧确有「等价物」，但不在本车道：技能走独立车道 `run.skill_jobs`（`locked_params_raw` 原字节 + `locked_params_hash`，`internal/queue/ddl.go:344-358`），审计落 `run.run_evidence`（同名两字段 + `core_run_id`），执行时由 `internal/coreskill` 把原字节拼进 core 的 `POST /api/backtest`（`internal/coreskill/client.go:245-269`）。那是 `I-V40.P3` 的宿主腿，不是 run_spec 携带；orch 也没有「同一 spec 带/不带锁定块 ⇒ hash 不变」的用例。
+  2. **审计读面（不成立）**：agent 的技能契约仍自述「内部契约、跨仓 wire 挂起」（`tellurion-agent:pkg/ai/skill/spec.go:8-14`），未声明「锁定值从哪个读面取」；`ai.skill_runs` 是 agent 自持的调用流水（`pkg/aistore/schema.go:332-360`），不是 core run 的身份面 ⇒ core 侧仍无对应写入点。
+  3. **失败语义（core 单实现已具备；两路一致性用例写不出）**：`enforceLockedParams` 唯一实现、三码唯一（`cmd/analysis/backtest_locked_params.go`）；技能车道的每次执行都打 core 的同步信封（含 `strategy`），经**同一道**闸门复验（`cmd/analysis/handlers_backtest.go:431`），400 三码在 `internal/coreskill` 是「不可重试 ⇒ 立即 failed + 原码」（`internal/coreskill/client.go:166-176`）—— 执行期复验在技能车道上事实上已生效。但异步**回测**车道只在创建期比一次（`handlers_backtest.go:282-286`），执行期 `Executor.Execute` 直接进内核（`internal/orchestrationworker/executor.go:111`），没有锁定块可复验 ⇒ 第 3 条要求的两路断言只能覆盖一半。
+  - **记账落点（原始卡点，未变）**：`quant.run_provenance` 仍是 QT-63 ⑦ 的 14 列（`pkg/persistence/types.go:17-32`）；ADR-043 D1 冻结读面 15 键 / 14 列，§4.1 明确**不采纳**可扩展 envelope，§7 要求「不得自行往 `ProvenanceView` 加键」；`params_json` / `strategy_ref_input` 各有既定语义，混装锁定块即污染 `params_hash` / 策略引用；「事后从结果反推」被本条验收明确排除。
+  - **解锁方式（须先跨仓裁决，core 不得单方面落）**：二选一 —— (a) 给 `run_spec`（或 `BacktestRequest`）一个受控锁定块字段，并同批钉住 `run_spec_hash` 不变 + provenance 加列（core/contracts/orchestration 三仓同批）；(b) 承认「锁定值只由技能车道的 `run.skill_jobs` / `run.run_evidence` 承载」，据此改写本条 ①③（core 只保留技能车道的执行期复验）。二者都要先改本条再施工；在此之前不建 `TestLockedParamsRecord` 之类的半套判据。
+
 
 
 ### CORE-S1-EXIT-EVIDENCE · S1 出口整链验收：无人干预连续 100 次实验 [P1] ⏸ 前置不成立（等隔离全栈 + LLM 配额）
