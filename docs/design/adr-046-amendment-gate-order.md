@@ -115,6 +115,9 @@
 | 未评估不得冒充通过 | `TestOrderChainManualPreset`、`TestExecution_OrderChainReachedFromHTTP` | 任一门渲染成 `pass` 即红 |
 | 总体结论不得缺失、空不得渲染成正常 | `TestOrderChainVerdict`、`TestExecution_OrderChainReachedFromHTTP` | 把「全空」改成 `adjudicated` ⇒ 两处同红（`expected not_adjudicated, actual adjudicated`）；响应里去掉 `verdict` ⇒ 解出空串即红 |
 | 旧版本重算拒绝 | `TestClipProvenance/闸门顺序版本与当前不一致` | `ErrGateOrderIncomparable` |
+| **「零风控」事实的自醒判据** | `e2e/v2/TestManualOrderChain_RealStack`（真实栈：201 + `verdict=not_adjudicated` + `evaluated=0`）；`TestManualOrderChainStillUnadjudicated_AssertionIsLive`（无栈也能验判据本身） | 去掉 verdict 断言、或把期望改成 `adjudicated` ⇒ 后者必红；栈上哪天接上真判的门 ⇒ 前者红并点名要改 P0 单与台账 |
+
+无栈时的姿态照 `e2e/tests`：打印「未验证」并 skip；`E2E_REQUIRE_STACK=1` 时改为失败（包括「201 但没有 `risk_chain`」＝部署镜像早于接线）。这条用例存在的意义不是证明现在对，而是等「零风控」被改好时逼人同步台账。
 
 破坏验证在隔离副本上做，逐字节还原（文件 SHA256 前后一致）。
 
