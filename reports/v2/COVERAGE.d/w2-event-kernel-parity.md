@@ -57,6 +57,11 @@
   `pkg/backtest.ClipProvenance` 校验身份形状
   （`pkg/risk` 入口 `TestClipAudit` + `pkg/backtest` 入口 `TestClipProvenance`，
   破坏验证留痕）
+- `E-V35-1` — 冷静期状态机（逻辑 tick、半开窗口、标的/策略/全局范围）与冻结范围
+  （只挡新开仓/加仓，保护性减仓放行；重复冻结保留首个原因）
+  （`pkg/risk` 入口 `TestCooldown` / `TestFreezeScope`，破坏验证留痕）
+- `E-V35-2` — 日度换手预算：按日记账、超预算拒绝且不记账、与裁剪器同一入口
+  可见降级、不足 1 股拒绝（`pkg/risk` 入口 `TestTurnoverBudget`，破坏验证留痕）
 
 ## 归类订正与说明
 

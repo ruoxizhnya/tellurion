@@ -2,11 +2,13 @@ package risk
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/rs/zerolog"
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
-	"github.com/ruoxizhnya/tellurion-kit/errors"
+	kiterrors "github.com/ruoxizhnya/tellurion-kit/errors"
 )
 
 import "tellurion/pkg/domain"
@@ -36,6 +38,7 @@ type RiskManager struct {
 	stopLossChecker *StopLossChecker
 	logger          zerolog.Logger
 	config          RiskManagerConfig
+	freeze          freezeState
 }
 
 // NewRiskManager creates a new RiskManager with all components.
@@ -95,10 +98,15 @@ func (rm *RiskManager) CalculatePosition(ctx context.Context, signal domain.Sign
 		Msg("calculating position size")
 
 	if signal.Symbol == "" {
-		return domain.PositionSize{}, errors.InvalidInput("symbol is required", "CalculatePosition")
+		return domain.PositionSize{}, kiterrors.InvalidInput("symbol is required", "CalculatePosition")
+	}
+	// V-35.P2：冻结期间不产出新仓位（新开仓 / 加仓）。放在参数校验之后，
+	// 坏参数仍然先报参数错 —— 冻结不该掩盖调用方的 bug。
+	if err := rm.CheckOpen(); err != nil {
+		return domain.PositionSize{}, err
 	}
 	if portfolio == nil || portfolio.TotalValue <= 0 {
-		return domain.PositionSize{}, errors.InvalidInput("portfolio must be non-nil with positive total value", "CalculatePosition")
+		return domain.PositionSize{}, kiterrors.InvalidInput("portfolio must be non-nil with positive total value", "CalculatePosition")
 	}
 	if regime == nil {
 		regime = &cdom.MarketRegime{
@@ -199,7 +207,7 @@ func (rm *RiskManager) CalculatePositionsBatch(
 		return nil, nil
 	}
 	if portfolio == nil || portfolio.TotalValue <= 0 {
-		return nil, errors.InvalidInput("portfolio must be non-nil with positive total value", "CalculatePositionsBatch")
+		return nil, kiterrors.InvalidInput("portfolio must be non-nil with positive total value", "CalculatePositionsBatch")
 	}
 
 	baseWeight := rm.calculateBaseWeightFromRegime(regime)
@@ -308,7 +316,7 @@ func (rm *RiskManager) DetectRegime(ctx context.Context, ohlcv []domain.OHLCV) (
 			Int("required", rm.config.SlowMAPeriod).
 			Int("available", len(ohlcv)).
 			Msg("insufficient data for regime detection")
-		return nil, errors.DataQuality(
+		return nil, kiterrors.DataQuality(
 			fmt.Sprintf("insufficient data for regime detection: need %d, got %d", rm.config.SlowMAPeriod, len(ohlcv)),
 			"DetectRegime",
 		)
@@ -340,7 +348,7 @@ func (rm *RiskManager) CheckStopLoss(ctx context.Context, positions []domain.Pos
 		return nil, nil
 	}
 	if len(prices) == 0 {
-		return nil, errors.InvalidInput("prices map cannot be empty", "CheckStopLoss")
+		return nil, kiterrors.InvalidInput("prices map cannot be empty", "CheckStopLoss")
 	}
 
 	// Calculate ATR for each symbol
@@ -437,4 +445,73 @@ func (rm *RiskManager) GetStopLossChecker() *StopLossChecker {
 // GetConfig returns the current risk manager configuration.
 func (rm *RiskManager) GetConfig() RiskManagerConfig {
 	return rm.config
+}
+
+// ── V-35.P2（E-V35-1）：账户级冻结的范围 ────────────────────────────
+//
+// 冻结只挡**新开仓 / 加仓**，不挡**保护性减仓**（止损、止盈、退市强平）。
+// 为什么必须这样切：把减仓也锁住等于风控自己在制造风险 —— 冻结期间行情继续走，
+// 该止损的仓位被迫持有到解冻，损失由风控造成，而不是由策略造成。
+//
+// 状态挂在 RiskManager 上（与「账户级」语义一致），用互斥锁保护：同一个 manager
+// 会被多个执行协程共用。`Freeze` 重复调用保留**首个**原因 —— 审计要的是「最先
+// 触发冻结的事件」，后来者的原因覆盖掉它就丢了真正的现场。
+
+// ErrFrozen 是冻结期间拒绝新开仓/加仓的哨兵错误。
+var ErrFrozen = errors.New("risk: 账户处于冻结态 —— 禁止新开仓/加仓，减仓不受限（V-35.P2）")
+
+// Freeze 冻结新开仓/加仓；reason 必填（无原因的冻结在审计上等于没有冻结）。
+func (rm *RiskManager) Freeze(reason string) error {
+	if reason == "" {
+		return errors.New("risk: 冻结必须给出原因（审计要求）")
+	}
+	rm.freeze.mu.Lock()
+	defer rm.freeze.mu.Unlock()
+	if rm.freeze.frozen {
+		return nil // 幂等：保留首个原因
+	}
+	rm.freeze.frozen = true
+	rm.freeze.reason = reason
+	rm.logger.Warn().Str("reason", reason).Msg("risk: account frozen — new opens/adds rejected, protective reduces allowed")
+	return nil
+}
+
+// Unfreeze 解除冻结。
+func (rm *RiskManager) Unfreeze() {
+	rm.freeze.mu.Lock()
+	defer rm.freeze.mu.Unlock()
+	if !rm.freeze.frozen {
+		return
+	}
+	rm.freeze.frozen = false
+	rm.freeze.reason = ""
+	rm.logger.Info().Msg("risk: account unfrozen")
+}
+
+// Frozen 返回当前是否冻结与（首个）冻结原因。
+func (rm *RiskManager) Frozen() (bool, string) {
+	rm.freeze.mu.RLock()
+	defer rm.freeze.mu.RUnlock()
+	return rm.freeze.frozen, rm.freeze.reason
+}
+
+// CheckOpen 判定当前是否允许新开仓/加仓；冻结中返回 `ErrFrozen`。
+func (rm *RiskManager) CheckOpen() error {
+	if frozen, reason := rm.Frozen(); frozen {
+		return fmt.Errorf("%w（原因：%s）", ErrFrozen, reason)
+	}
+	return nil
+}
+
+// AdmitReduce 判定减仓/平仓是否放行：**恒放行**（保护性减仓不受冻结约束）。
+//
+// 显式留这个方法是给装配层看的：冻结分支必须调用它而不是 CheckOpen，
+// 让「减仓不走冻结闸」成为代码里可读的事实，而不是靠调用方记得。
+func (rm *RiskManager) AdmitReduce() error { return nil }
+
+// freezeState 是账户级冻结状态（零值 = 未冻结）。
+type freezeState struct {
+	mu     sync.RWMutex
+	frozen bool
+	reason string
 }

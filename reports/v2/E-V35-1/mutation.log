@@ -1,0 +1,63 @@
+# E-V35-1 · 冷静期状态机与冻结范围（I-V35.P1/P2）破坏验证
+
+- 条目：I-V35.P1 `pkg/risk/cooldown.go` + I-V35.P2 `pkg/risk/manager.go`（账户冻结）
+- 判据命令：`go test ./pkg/risk -run TestCooldown -v` 与
+  `go test ./pkg/risk -run TestFreezeScope -v`
+- 验证环境：独立 worktree `%TEMP%\wt-v35`；变异与还原都在副本内完成。
+- 验证日：2026-12-01
+
+## 口径
+
+- **冷静期**：逻辑 tick（无墙钟）、半开区间 `[trigger, trigger+Window)` 到点自动解除；
+  范围按标的 / 策略 / 全局显式声明，策略范围缺策略名 ⇒ 拒绝（不降级成全局）；
+  时钟只能前进。
+- **冻结范围**：只挡新开仓/加仓（`CalculatePosition` 与 `CheckOpen`），
+  **不挡保护性减仓**（`AdmitReduce` 恒放行、`CheckStopLoss` 照常产出事件）。
+  把减仓一起锁住等于风控自己制造风险。冻结必须给原因，重复冻结保留**首个**原因
+  （审计要的是最先的触发事件），解除只能是显式 `Unfreeze`。
+
+## 两处变异（各自注入、跑完即还原）
+
+1. **冻结不生效**：`rm.freeze.frozen = true` → `rm.freeze.frozen = false`
+   ⇒ 冻结后仍能开仓、重复冻结原因被覆盖、并发判定看到「未冻结」。exit 1 + FAIL。
+2. **冷却窗口差一 tick**：`if !ok || s.now >= at {` → `if !ok || s.now > at {`
+   ⇒ 窗口从半开区间变成闭区间，到点仍被拒（"tick 5 解冻于 5" 却拒绝）。exit 1 + FAIL。
+
+## 四要素留痕
+
+```
+manager.go baseline sha256: 12FA556F8795F080B98908C3D462C4F7BEE71E1E5C248FD71A2D49ABEA8CF3D4 bytes 16489
+cooldown.go baseline sha256: C91A7C7C58E94AFE01D0388CB073F74054DA5170C2D382E488FB4853F35AE90B bytes 4359
+===== M1 / freeze is a no-op : exit 1 =====
+--- FAIL: TestFreezeScope (0.00s)
+    --- FAIL: TestFreezeScope/冻结后拒绝新开仓/加仓 (0.00s)
+        cooldown_test.go:159: Should be true
+    --- FAIL: TestFreezeScope/解冻后恢复开仓 (0.00s)
+        cooldown_test.go:197: Should be empty, but was 人工复核
+    --- FAIL: TestFreezeScope/重复冻结保留首个原因（审计要的是最先的触发事件） (0.00s)
+        cooldown_test.go:213: expected: "第一次：日亏" actual: "第二次：回撤"
+    --- FAIL: TestFreezeScope/并发冻结/判定无竞态 (0.00s)
+        cooldown_test.go:244: Should be true
+    --- FAIL: TestFreezeScope/冻结与时间无关：只有显式_Unfreeze_才解除 (0.00s)
+        cooldown_test.go:256: Should be true
+FAIL
+FAIL	tellurion/pkg/risk	0.068s
+FAIL
+===== M2 / cooldown window off-by-one : exit 1 =====
+--- FAIL: TestCooldown (0.00s)
+    --- FAIL: TestCooldown/窗口是半开区间：到点即解除 (0.00s)
+        cooldown_test.go:46: risk: 600000.SH 处于冷静期（当前 tick 5，解冻于 5）—— 禁止新开仓/加仓，减仓不受限
+FAIL
+FAIL	tellurion/pkg/risk	0.066s
+FAIL
+manager.go restored sha256: 12FA556F8795F080B98908C3D462C4F7BEE71E1E5C248FD71A2D49ABEA8CF3D4 bytes 16489
+cooldown.go restored sha256: C91A7C7C58E94AFE01D0388CB073F74054DA5170C2D382E488FB4853F35AE90B bytes 4359
+manager.go byte-identical: True
+cooldown.go byte-identical: True
+===== restored / green : exit 0 =====
+ok  	tellurion/pkg/risk	0.069s
+```
+
+- 还原前后 SHA256：`manager.go` 与 `cooldown.go` 各自的改坏前/还原后摘要完全一致
+  （见上两行 baseline 与 restored），字节数 16489 / 4359，逐字节一致（全文 `-ceq` 均 True）。
+- 复绿退出码：0。

@@ -1,0 +1,52 @@
+# E-V35-2 · 日度换手预算（I-V35.P3）破坏验证
+
+- 条目：I-V35.P3 `pkg/risk/turnover_budget.go`
+- 判据命令：`go test ./pkg/risk -run TestTurnoverBudget -v`
+- 验证环境：独立 worktree `%TEMP%\wt-v35`；变异与还原都在副本内完成。
+- 验证日：2026-12-01
+
+## 口径
+
+- 日度预算 = 当日权益 × `DailyFraction`（(0,1]），按 `Reset(day, equity)` 换日，
+  **不读墙钟**（同一输入两次跑逐位一致）；
+- 超预算 ⇒ `ErrTurnoverBudgetExceeded`，且**不记账**（拒绝不是部分记账）；
+- 与裁剪器同一入口 `ClipToBudget`：先 `Clip`（边界/流动性），再按剩余预算**可见地**
+  降级（`Reasons` 留 `turnover_budget→<剩余金额>`）；剩余连 1 股都放不下 ⇒ 拒绝，
+  不返回 0 股「成功」；边界拒绝时预算不扣减；
+- 未初始化（缺当日权益）⇒ 拒绝，不当成「无预算约束」。
+
+## 两处变异（各自注入、跑完即还原）
+
+1. **超预算照收**：`if notional > b.Remaining() {` → `if false {`
+   ⇒ `Consume` 接受超额、`Used` 越过上限。exit 1 + FAIL。
+2. **0 股降级当成功**：`if allowed < 1 {` → `if false {`
+   ⇒ 剩余额度不足 1 股时返回 0 股结果而不是拒绝。exit 1 + FAIL。
+
+## 四要素留痕
+
+```
+turnover_budget.go baseline sha256: 46D5E949488A835D3D12BF2E9B149CA426A1EA6FC1A68E5C2426A084523C041B bytes 5344
+===== M3 / over-budget consumption accepted : exit 1 =====
+--- FAIL: TestTurnoverBudget (0.00s)
+    --- FAIL: TestTurnoverBudget/超预算_⇒_拒绝且不记账 (0.00s)
+        turnover_budget_test.go:61: An error is expected but got nil.
+FAIL
+FAIL	tellurion/pkg/risk	0.056s
+FAIL
+===== M4 / zero-share degradation returns success : exit 1 =====
+--- FAIL: TestTurnoverBudget (0.00s)
+    --- FAIL: TestTurnoverBudget/剩余不足_1_股_⇒_拒绝（不返回_0_股） (0.00s)
+        turnover_budget_test.go:142: An error is expected but got nil.
+FAIL
+FAIL	tellurion/pkg/risk	0.057s
+FAIL
+turnover_budget.go restored sha256: 46D5E949488A835D3D12BF2E9B149CA426A1EA6FC1A68E5C2426A084523C041B bytes 5344
+turnover_budget.go byte-identical: True
+===== restored / green : exit 0 =====
+ok  	tellurion/pkg/risk	0.069s
+```
+
+- 还原前后 SHA256：`46D5E949488A835D3D12BF2E9B149CA426A1EA6FC1A68E5C2426A084523C041B`
+  （改坏前）与 `46D5E949488A835D3D12BF2E9B149CA426A1EA6FC1A68E5C2426A084523C041B`
+  （还原后），均 5344 字节，逐字节一致（全文 `-ceq` 比较返回 True）。
+- 复绿退出码：0。
