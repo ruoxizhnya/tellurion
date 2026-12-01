@@ -44,6 +44,14 @@
 - `E-V34-1` — ADT 口径：20 日中位（股）/ as-of 过滤 / 停牌剔除（不补 0）/
   新股不足即不可用，失败即零值+错误（无「0 = 无流动性」路径）
   （`pkg/backtest` 入口 `TestADT`，破坏验证留痕）
+- `E-V33-1` — 裁剪器唯一入口：合法参数包得到正权重/正股数，裁剪无解即拒绝
+  （不返回权重 0 的「成功」），拒绝可归因到闸门
+  （`pkg/risk` 入口 `TestClipperExists`，破坏验证留痕）
+- `E-V33-2` — 裁剪器五条性质：暴露不增 / 现金不变负 / 换手不超 / 边界不突破 / 幂等
+  （`pkg/risk` 入口 `TestClipperProperties`，破坏验证留痕）
+- `E-V34-2` — 参与率与成交量上限：`floor(ADT×cap)` 切分、限内不裁、未知 ADT 拒绝
+  （`pkg/risk` 入口 `TestParticipationCap`，破坏验证留痕；静态唯一入口腿归
+  `internal/repoguard` 的 I-V33.P3，本批不重复实现）
 
 ## 归类订正与说明
 

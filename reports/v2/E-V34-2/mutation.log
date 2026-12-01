@@ -1,0 +1,58 @@
+# E-V34-2 · 参与率与成交量上限口径（I-V34.P2）破坏验证
+
+- 条目：I-V34.P2（core 侧落点 `pkg/risk/clipper.go` 的流动性闸 + 入口用例 `TestParticipationCap`）
+- 判据命令：`go test ./pkg/risk -run TestParticipationCap -v`
+- 验证环境：独立 worktree `%TEMP%\wt-v33`；变异与还原都在副本内完成。
+- 验证日：2026-12-01
+
+## 口径
+
+- 容量 = `floor(ADT × ParticipationCap)`（股，向下取整，报不出半股）；
+- ADT 由调用方按**单一口径**算出后传入（I-V34.P1 `pkg/backtest.ComputeADT`：
+  20 日中位成交量）；裁剪器自己不算 ADT，否则就是第二套流动性口径；
+- ADT 未知（0 / 负 / NaN / +Inf）⇒ **拒绝**，不得当作「无约束」——与 V-22
+  「Sigma==0 不是零冲击」同一不变量：未知不得被读成「没有成本/没有上限」；
+- 参与率上限非法（非 (0,1]）⇒ 拒绝启动式失败（而不是把容量算成 0 股「成功」）；
+- 限内不裁、恰好等于上限不算超限。
+
+## 两处变异（注入 → 跑 → 还原）
+
+1. **参与率上限失效**：`capQty := math.Floor(req.ADT * bounds.ParticipationCap)` →
+   `math.Floor(req.ADT)` ⇒ 容量变成整日 ADT，超限不再切分、`floor` 语义消失。
+2. **未知 ADT 当无约束**：`if !positive(req.ADT) || !finite(req.ADT) {` → `if false {`
+   ⇒ ADT=0 的请求被放行。
+
+## 四要素留痕
+
+```
+clipper.go baseline sha256: AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752 bytes 8362
+===== M1 / participation cap removed : exit 1 =====
+--- FAIL: TestParticipationCap (0.00s)
+    --- FAIL: TestParticipationCap/超限切分到_ADT×参与率（向下取整） (0.00s)
+        clipper_test.go:229: Should be true
+        clipper_test.go:230: expected: 50000 actual: 100000
+        clipper_test.go:232: []string(nil) does not contain "participation→0.1"
+    --- FAIL: TestParticipationCap/容量非整数股时向下取整，不四舍五入 (0.00s)
+        clipper_test.go:243: expected: 100 actual: 1005
+    --- FAIL: TestParticipationCap/容量不足_1_股_⇒_拒绝 (0.00s)
+        clipper_test.go:264: An error is expected but got nil.
+FAIL
+FAIL	tellurion/pkg/risk	0.091s
+FAIL
+===== M2 / unknown ADT treated as no constraint : exit 1 =====
+--- FAIL: TestParticipationCap (0.00s)
+    --- FAIL: TestParticipationCap/ADT_未知_⇒_拒绝，不当作无约束 (0.00s)
+        clipper_test.go:274: An error is expected but got nil.
+FAIL
+FAIL	tellurion/pkg/risk	0.060s
+FAIL
+clipper.go restored sha256: AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752 bytes 8362
+restored byte-identical to baseline: True
+===== restored / green : exit 0 =====
+ok  	tellurion/pkg/risk	0.059s
+```
+
+- 还原前后 SHA256：`AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752`
+  （改坏前）与 `AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752`
+  （还原后），均 8362 字节，逐字节一致（全文 `-ceq` 比较返回 True）。
+- 复绿退出码：0。

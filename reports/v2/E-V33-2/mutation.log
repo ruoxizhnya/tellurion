@@ -1,0 +1,52 @@
+# E-V33-2 · 裁剪器性质（I-V33.P5）破坏验证
+
+- 条目：I-V33.P5 `pkg/risk/clipper_property_test.go` 语义的落地用例 `TestClipperProperties`
+  （实际文件 `pkg/risk/clipper_test.go`，同一包里三个入口分文件会割裂共享的 `Bounds` 构造）
+- 判据命令：`go test ./pkg/risk -run TestClipperProperties -v`
+- 验证环境：独立 worktree `%TEMP%\wt-v33`；变异与还原都在副本内完成。
+- 验证日：2026-12-01
+
+## 五条性质（任一破坏即红）
+
+1. **暴露不增**：裁剪后权重 ≤ 请求权重，且 ≤ 单票上限；
+2. **现金不变负**：成交金额 `qty × price` ≤ 权益（不会凭空造钱）；
+3. **换手不超**：裁剪后股数 ≤ 请求股数；
+4. **边界不突破**：股数 ≤ `floor(ADT × ParticipationCap)`；
+5. **幂等**：把裁剪结果当新请求再裁一次，数值**逐位**不变（`math.Float64bits` 比较）。
+
+第 5 条的 `Clipped` 标志不属于幂等契约：参与率边界是 `floor` 出来的整数，二次裁剪
+时 `weight × equity / price` 可能以 1 ulp 越过该整数再被裁回同一数值 —— 数值逐位
+一致才是要守的东西，标志只是「这次调用是否动了数」的说明。
+
+## 变异（注入 → 跑 → 还原）
+
+**裁剪结果放大敞口**：`res := ClipResult{... Weight: req.TargetWeight}` →
+`Weight: req.TargetWeight * 2`。性质 ①③⑤ 同时红。
+
+## 四要素留痕
+
+```
+clipper.go baseline sha256: AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752 bytes 8362
+===== M4 / exposure amplification in clip result : exit 1 =====
+--- FAIL: TestClipperProperties (0.00s)
+    --- FAIL: TestClipperProperties/限内不裁 (0.00s)
+        clipper_test.go:182: "0.04" is not less than or equal to "0.020000001"
+        clipper_test.go:191: "40000" is not less than or equal to "20000.000000001"
+        clipper_test.go:208: 二次裁剪股数必须逐位一致：40000 → 80000
+    --- FAIL: TestClipperProperties/杠杆恰好等于上限（1_=_不融资） (0.00s)
+        clipper_test.go:182: "0.06" is not less than or equal to "0.030000001"
+        clipper_test.go:208: 二次裁剪股数必须逐位一致：12765.95744680851 → 21276.59574468085
+        clipper_test.go:212: 本来没裁的请求，二次裁剪也不该触发
+FAIL
+FAIL	tellurion/pkg/risk	0.074s
+FAIL
+clipper.go restored sha256: AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752 bytes 8362
+restored byte-identical to baseline: True
+===== restored / green : exit 0 =====
+ok  	tellurion/pkg/risk	0.059s
+```
+
+- 还原前后 SHA256：`AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752`
+  （改坏前）与 `AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752`
+  （还原后），均 8362 字节，逐字节一致（全文 `-ceq` 比较返回 True）。
+- 复绿退出码：0。

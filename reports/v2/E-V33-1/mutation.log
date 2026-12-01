@@ -1,0 +1,60 @@
+# E-V33-1 · 裁剪器唯一入口存在性（I-V33.P1）破坏验证
+
+- 条目：I-V33.P1 `pkg/risk/clipper.go` 的 `Clip`（入口用例 `TestClipperExists`）
+- 判据命令：`go test ./pkg/risk -run TestClipperExists -v`
+- 验证环境：**独立 worktree**（`%TEMP%\wt-v33`，`git worktree add` 于基线提交），
+  共享工作树只留终态；变异与还原全部在副本内完成。
+- 验证日：2026-12-01
+
+## 这条钉什么
+
+「参数包进执行前必须有且只有一个算法入口」在行为层的可验证面：
+
+1. 合法参数包过裁剪后得到**正**权重与**正**股数；
+2. 裁剪**无解**（容量不足 1 股）返回错误，而不是一个权重 0 / 股数 0 的「成功」——
+   `Weight=0` 会被下游读成「策略决定不买」，交易从结果里悄悄消失；
+3. 裁剪是**无状态纯函数**：同输入逐位一致、交错调用不串味；
+4. 拒绝**可归因**：`*ClipFailure.Gate` 点名边界闸 / 流动性闸，不靠错误文案分类。
+
+静态腿（「除 `Clip` 外没有第二个裁剪入口」）归门禁维护者的
+`internal/repoguard`（I-V33.P3 `TestClipperSingleEntry`），本包不重复实现。
+
+## 两处变异（各自注入、跑完即还原）
+
+1. **无解当成功**：`if quantity < 1 {` → `if false {`
+   ⇒ 容量 0.5 股的请求返回 `Weight≈0` 的成功结果，`裁剪无解 ⇒ 拒绝下单` 子用例红。
+2. **裁剪结果放大敞口**：`res := ClipResult{... Weight: req.TargetWeight}` →
+   `Weight: req.TargetWeight * 2` ⇒ `唯一入口可用` 子用例红（0.05 请求得到 0.1）。
+
+## 四要素留痕
+
+```
+clipper.go baseline sha256: AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752 bytes 8362
+===== M3 / infeasible clip returns success : exit 1 =====
+--- FAIL: TestClipperExists (0.00s)
+    --- FAIL: TestClipperExists/裁剪无解_⇒_拒绝下单，不返回权重_0_的「成功」 (0.00s)
+        clipper_test.go:84: An error is expected but got nil.
+--- FAIL: TestParticipationCap (0.00s)
+    --- FAIL: TestParticipationCap/容量不足_1_股_⇒_拒绝 (0.00s)
+        clipper_test.go:264: An error is expected but got nil.
+FAIL
+FAIL	tellurion/pkg/risk	0.062s
+FAIL
+===== M4 / exposure amplification in clip result : exit 1 =====
+--- FAIL: TestClipperExists (0.00s)
+    --- FAIL: TestClipperExists/唯一入口可用：合法参数包得到正权重与正股数 (0.00s)
+        clipper_test.go:70: expected: 0.05 actual: 0.1
+        clipper_test.go:71: expected: 50000 actual: 100000
+FAIL
+FAIL	tellurion/pkg/risk	0.074s
+FAIL
+clipper.go restored sha256: AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752 bytes 8362
+restored byte-identical to baseline: True
+===== restored / green : exit 0 =====
+ok  	tellurion/pkg/risk	0.059s
+```
+
+- 还原前后 SHA256：`AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752`
+  （改坏前）与 `AEB6017E34183B3264BFE1A378A06A053C84647CF99C68C6715AE2727983E752`
+  （还原后），均为 8362 字节，逐字节一致（脚本内全文 `-ceq` 比较返回 True）。
+- 复绿退出码：0（`go test ./pkg/risk -run "TestClipperExists|TestClipperProperties|TestParticipationCap"`）。
