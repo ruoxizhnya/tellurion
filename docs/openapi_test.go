@@ -63,6 +63,81 @@ func collectRefs(node any, path string, out *[][2]string) {
 	}
 }
 
+// TestOpenAPISpec_DatasetSnapshotFallbackStates 钉住数据集快照读面的契约：
+// `fallback` 必须显式必填、`fallback_state` 的枚举必须完整覆盖
+// none / previous / source_uncovered —— 否则「没有回退」与「回退来源未覆盖」
+// 又会退回到靠零值区分。
+func TestOpenAPISpec_DatasetSnapshotFallbackStates(t *testing.T) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(OpenAPISpec, &doc); err != nil {
+		t.Fatalf("解析失败：%v", err)
+	}
+
+	path, ok := resolveLocalRef(doc, "#/paths/~1api~1datasets~1{hash}").(map[string]any)
+	if !ok {
+		t.Fatal("缺少 /api/datasets/{hash} 的契约条目")
+	}
+	get, ok := path["get"].(map[string]any)
+	if !ok {
+		t.Fatal("/api/datasets/{hash} 缺少 get 操作")
+	}
+	responses, ok := get["responses"].(map[string]any)
+	if !ok {
+		t.Fatal("/api/datasets/{hash} get 缺少 responses")
+	}
+	ok200, ok := responses["200"].(map[string]any)
+	if !ok {
+		t.Fatal("/api/datasets/{hash} 缺少 200 响应")
+	}
+	content, _ := ok200["content"].(map[string]any)
+	jsonBody, _ := content["application/json"].(map[string]any)
+	schemaRef, _ := jsonBody["schema"].(map[string]any)
+	if schemaRef["$ref"] != "#/components/schemas/DatasetSnapshot" {
+		t.Fatalf("200 响应应引用 DatasetSnapshot，实际 %v", schemaRef["$ref"])
+	}
+
+	schema, ok := resolveLocalRef(doc, "#/components/schemas/DatasetSnapshot").(map[string]any)
+	if !ok {
+		t.Fatal("缺少 DatasetSnapshot schema")
+	}
+	required := map[string]bool{}
+	requiredList, ok := schema["required"].([]any)
+	if !ok {
+		t.Fatal("DatasetSnapshot 缺少 required 列表")
+	}
+	for _, item := range requiredList {
+		required[item.(string)] = true
+	}
+	if !required["fallback"] {
+		t.Error("`fallback` 必须是必填字段（上游没给时不得用零值冒充）")
+	}
+	if !required["fallback_state"] {
+		t.Error("`fallback_state` 必须是必填字段（三态显式表达）")
+	}
+	if required["fallback_from"] {
+		t.Error("`fallback_from` 不能必填：来源未覆盖正是它缺席时的状态")
+	}
+
+	props, ok := schema["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("DatasetSnapshot 缺少 properties")
+	}
+	fallback, _ := props["fallback"].(map[string]any)
+	if fallback["type"] != "boolean" {
+		t.Errorf("`fallback` 应为 boolean，实际 %v", fallback["type"])
+	}
+	state, _ := props["fallback_state"].(map[string]any)
+	enum, _ := state["enum"].([]any)
+	if len(enum) != 3 {
+		t.Fatalf("`fallback_state` 枚举应为 3 态，实际 %v", enum)
+	}
+	for i, want := range []string{"none", "previous", "source_uncovered"} {
+		if enum[i] != want {
+			t.Errorf("`fallback_state` 枚举第 %d 项应为 %q，实际 %v", i, want, enum[i])
+		}
+	}
+}
+
 var httpMethods = map[string]bool{
 	"get": true, "put": true, "post": true, "delete": true,
 	"options": true, "head": true, "patch": true, "trace": true,

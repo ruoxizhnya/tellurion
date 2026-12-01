@@ -2744,6 +2744,65 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /api/datasets/{hash}:
+    get:
+      # CORE-V2-DATASET-SNAPSHOT-READ：data 侧 `GET /datasets/{hash}` 的只读反代。
+      # 本仓确实注册了入口，故不标 `x-served-by`（那是「本仓没有这条路由」的语义）。
+      tags: [Data Proxy]
+      summary: Fetch one dataset snapshot by hash (proxied, with explicit fallback state)
+      description: |
+        只读反代到 data-service 的 `GET /datasets/{hash}`。`hash` 是
+        `/datasets/resolve` 回显的 `dataset_hash`。
+
+        载荷形状沿用 data 的既有字段（core 不重定义）：`hash` / `metadata` /
+        `bars` / `digest` / `fallback` / `fallback_from`。core 额外补一个
+        **始终存在**的 `fallback_state`，把两种此前只能靠零值猜测的情形分开：
+
+        - `none` — 没有回退：上游显式给出 `fallback: false`；
+        - `previous` — 回退到同口径的上一快照，来源见 `fallback_from`；
+        - `source_uncovered` — 确实回退了，但上游没有给出 `fallback_from`。
+          这是独立状态，**不是**「没有回退」：消费方不得按空串 / 默认值把它
+          渲染成无回退，也不得替它编一个来源 hash。
+
+        上游 `200` 却没有显式 `fallback`（缺失 / null / 非布尔）时，本端点回
+        `502 dataset_snapshot_contract_invalid` —— 上游没覆盖状态时响亮失败，
+        不用零值冒充「没有回退」。上游 `404 snapshot_not_found`（没这个快照，
+        不回退）与 `500 snapshot_frozen`（同口径候选全不可用）按原状态码透传。
+      operationId: getDatasetSnapshot
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: hash
+          in: path
+          required: true
+          description: 数据集快照 hash（data `/datasets/resolve` 回显的 `dataset_hash`）
+          schema:
+            type: string
+          example: "363e2c72e009392a9a92b2bdc848fac629604c69659753f369db60f38a7bd039"
+      responses:
+        '200':
+          description: 数据集快照（`fallback` / `fallback_from` 为 data 原值，`fallback_state` 为 core 显式三态）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetSnapshot'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 没有这个快照（`code=snapshot_not_found`）；data 不回退到别的快照
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: |
+            data-service 不可达 / 返回非 JSON；或 200 响应没有显式 `fallback`
+            （`code=dataset_snapshot_contract_invalid`）。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   # ============================================================
   # Market data (QT-50 coarse action: bulk query)
   # ============================================================
@@ -4820,6 +4879,44 @@ components:
           format: date-time
           description: Provenance — observation moment of this row (RFC3339)
           example: '2026-10-12T00:00:00Z'
+
+    DatasetSnapshot:
+      type: object
+      description: |
+        data `GET /datasets/{hash}` 的快照载荷（原样透传）+ core 派生的
+        `fallback_state`。`fallback` / `fallback_from` 的语义归 tellurion-data。
+      required: [hash, metadata, bars, digest, fallback, fallback_state]
+      properties:
+        hash:
+          type: string
+          description: 实际返回的快照 hash；回退时是**上一份**快照的 hash，不是请求的 hash
+        metadata:
+          type: object
+          description: 快照身份元数据（data 原样回显，含 dataset 六分量与 `as_of`）
+        bars:
+          type: object
+          description: symbol → OHLCV 序列；窗口内缺数据的 symbol 直接缺席（不补零）
+        digest:
+          type: string
+          description: Bars 的确定性序列化指纹（sha256 hex）
+        fallback:
+          type: boolean
+          description: |
+            data 原字段：`true` = 本次服务的是上一快照（请求 hash 自证失败）。
+            本字段必须显式存在；上游缺失时核心回 502，不会替它补 `false`。
+        fallback_from:
+          type: string
+          description: |
+            data 原字段（`omitempty`）：被回退掉的**请求** hash。
+            仅当 `fallback=true` 且来源已登记时出现；缺席且 `fallback=true`
+            对应 `fallback_state: source_uncovered`。
+        fallback_state:
+          type: string
+          enum: [none, previous, source_uncovered]
+          description: |
+            core 派生三态：`none` = 没有回退；`previous` = 回退且来源见
+            `fallback_from`；`source_uncovered` = 回退了但来源未覆盖
+            （独立状态，不可渲染成「没有回退」）。
 
     RawIngest:
       type: object

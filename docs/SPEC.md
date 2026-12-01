@@ -2973,6 +2973,14 @@ GET  /api/market/index            - Get market index data (core 本地供数，2
      date 只认 YYYY-MM-DD，语义是「该日或之前最近一根 bar」，**不是 PIT 快照**。
      响应仍是 `{"indices":[...]}`：pct 百分数刻度，turnover/prev_close 缺失给 null
      （不补零），库里没有行的 code 不产条目；未接库时路由仍注册、请求 503。
+GET  /api/datasets/:hash         - 数据集快照只读面（反代 data `GET /datasets/{hash}`）
+                                     `fallback` / `fallback_from` 原样透传；另补始终存在的
+                                     `fallback_state`（三态：none / previous / source_uncovered）。
+                                     「回退来源未覆盖」（fallback=true 但无 fallback_from）是独立状态，
+                                     不得按空串/默认值渲染成「没有回退」；
+                                     上游 200 缺显式 `fallback` ⇒ 502
+                                     `dataset_snapshot_contract_invalid`（不用零值冒充 false）；
+                                     data 的 404 snapshot_not_found / 500 snapshot_frozen 原状态码透传。
 ANY  /api/sync/*path              - Streaming reverse proxy to data-service
                                     `/api/sync/*` (job CRUD, workers, schedules).
                                     SSE at /api/sync/jobs/:id/progress is

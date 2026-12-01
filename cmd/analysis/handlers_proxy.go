@@ -115,6 +115,16 @@ func registerProxyRoutes(router *gin.Engine, httpClient *http.Client, v *viper.V
 		proxyRequest(c, http.MethodGet, dataServiceURL+"/api/evidence/"+url.PathEscape(hash), nil)
 	})
 
+	// CORE-V2-DATASET-SNAPSHOT-READ：数据集快照只读面。data 侧
+	// `GET /datasets/{hash}` 已回显快照回退的 `fallback` / `fallback_from`
+	// （D-08），core 这里补反代 + openapi 登记，并在响应上补显式
+	// `fallback_state`（none / previous / source_uncovered），
+	// 让「没有回退」与「回退来源未覆盖」不再靠零值区分。派生与校验在
+	// handlers_datasets.go。
+	router.GET("/api/datasets/:hash", func(c *gin.Context) {
+		proxyDatasetSnapshot(c, httpClient, dataServiceURL, logger)
+	})
+
 	router.GET("/api/ohlcv/:symbol", func(c *gin.Context) {
 		symbol := c.Param("symbol")
 		startDate := c.Query("start_date")

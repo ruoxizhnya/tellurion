@@ -69,6 +69,7 @@ var apiIndexDescByRoute = map[string]string{
 	"GET /api/strategies/:id":                           "单个策略详情",
 	"GET /api/signals":                                  "信号列表",
 	"POST /api/signals":                                 "提交信号（需 trader 角色）",
+	"GET /api/datasets/:hash":                           "数据集快照（反代 data-service，含快照回退三态）",
 	"GET /api/ohlcv/:symbol":                            "日线行情（反代 data-service）",
 	"POST /api/v1/ohlcv/bulk":                           "批量行情（反代 data-service）",
 	"GET /api/stocks/count":                             "股票数量（反代 data-service）",
