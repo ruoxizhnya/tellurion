@@ -23,69 +23,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"tellurion/pkg/storage"
 )
 
 // pitAuditTable 是越权审计表的库内坐标（sandbox schema，与因子账本分开）。
 const pitAuditTable = "sandbox.pit_audit_log"
 
-// PITAuditLogDDL 是 Migration 075 的权威 DDL（可重放：IF NOT EXISTS + DO 块）。
-//
-// 库级 CHECK 不是装饰：即使有人绕过 Go 直接 INSERT，空字符串也写不进来。
-var PITAuditLogDDL = []string{
-	`CREATE SCHEMA IF NOT EXISTS sandbox`,
-	`CREATE TABLE IF NOT EXISTS sandbox.pit_audit_log (
-		id          BIGSERIAL PRIMARY KEY,
-		caller      TEXT NOT NULL,
-		context_id  TEXT NOT NULL,
-		source      TEXT NOT NULL,
-		as_of       TIMESTAMPTZ NOT NULL,
-		path        TEXT NOT NULL,
-		detail      TEXT NOT NULL DEFAULT '',
-		rejected_at TIMESTAMPTZ NOT NULL,
-		recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
-	)`,
-	`DO $$
-	BEGIN
-		ALTER TABLE sandbox.pit_audit_log ADD COLUMN IF NOT EXISTS caller TEXT;
-		ALTER TABLE sandbox.pit_audit_log ADD COLUMN IF NOT EXISTS context_id TEXT;
-		ALTER TABLE sandbox.pit_audit_log ADD COLUMN IF NOT EXISTS source TEXT;
-		ALTER TABLE sandbox.pit_audit_log ADD COLUMN IF NOT EXISTS as_of TIMESTAMPTZ;
-		ALTER TABLE sandbox.pit_audit_log ADD COLUMN IF NOT EXISTS path TEXT;
-		ALTER TABLE sandbox.pit_audit_log ADD COLUMN IF NOT EXISTS detail TEXT NOT NULL DEFAULT '';
-		ALTER TABLE sandbox.pit_audit_log ADD COLUMN IF NOT EXISTS rejected_at TIMESTAMPTZ;
-		ALTER TABLE sandbox.pit_audit_log ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMPTZ NOT NULL DEFAULT now();
-
-		ALTER TABLE sandbox.pit_audit_log DROP CONSTRAINT IF EXISTS pit_audit_caller_present;
-		ALTER TABLE sandbox.pit_audit_log ADD CONSTRAINT pit_audit_caller_present
-			CHECK (btrim(caller) <> '');
-		ALTER TABLE sandbox.pit_audit_log DROP CONSTRAINT IF EXISTS pit_audit_context_present;
-		ALTER TABLE sandbox.pit_audit_log ADD CONSTRAINT pit_audit_context_present
-			CHECK (btrim(context_id) <> '');
-		ALTER TABLE sandbox.pit_audit_log DROP CONSTRAINT IF EXISTS pit_audit_source_present;
-		ALTER TABLE sandbox.pit_audit_log ADD CONSTRAINT pit_audit_source_present
-			CHECK (btrim(source) <> '');
-		ALTER TABLE sandbox.pit_audit_log DROP CONSTRAINT IF EXISTS pit_audit_path_present;
-		ALTER TABLE sandbox.pit_audit_log ADD CONSTRAINT pit_audit_path_present
-			CHECK (btrim(path) <> '');
-	END $$`,
-	`CREATE INDEX IF NOT EXISTS pit_audit_context_idx ON sandbox.pit_audit_log (context_id, rejected_at)`,
-	`CREATE OR REPLACE FUNCTION sandbox.pit_audit_log_append_only() RETURNS trigger AS $$
-	BEGIN
-		RAISE EXCEPTION 'sandbox.pit_audit_log is append-only: % is not allowed', TG_OP;
-	END;
-	$$ LANGUAGE plpgsql`,
-	`DO $$
-	BEGIN
-		DROP TRIGGER IF EXISTS pit_audit_no_update_delete ON sandbox.pit_audit_log;
-		CREATE TRIGGER pit_audit_no_update_delete
-			BEFORE UPDATE OR DELETE ON sandbox.pit_audit_log
-			FOR EACH ROW EXECUTE FUNCTION sandbox.pit_audit_log_append_only();
-		DROP TRIGGER IF EXISTS pit_audit_no_truncate ON sandbox.pit_audit_log;
-		CREATE TRIGGER pit_audit_no_truncate
-			BEFORE TRUNCATE ON sandbox.pit_audit_log
-			FOR EACH STATEMENT EXECUTE FUNCTION sandbox.pit_audit_log_append_only();
-	END $$`,
-}
+// PITAuditLogDDL 是 Migration 075 的 DDL 别名：权威文本在 pkg/storage
+// 并随 migrate() 一起执行（SPEC-R-01），本包只引用，不自建第二份可执行真相。
+var PITAuditLogDDL = storage.SandboxPITAuditLogSchemaDDL
 
 // EnsurePITAuditLogSchema 执行权威 DDL（幂等，可重放）。
 func EnsurePITAuditLogSchema(ctx context.Context, pool *pgxpool.Pool) error {

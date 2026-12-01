@@ -26,6 +26,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"tellurion/pkg/storage"
 )
 
 // freezeLogTable 是冻结事件日志的库内坐标（champion schema，独立于因子账本）。
@@ -43,63 +45,9 @@ const freezeChainLockKey int64 = 2026120101
 // 不符合状态机」。两者都让状态不可判定，但排查方向完全不同。
 var ErrFreezeChainBroken = errors.New("champion: 冻结日志哈希链断裂（行被改写或删除）")
 
-// FreezeLogSchemaDDL 是 Migration 074 的权威 DDL（可重放：IF NOT EXISTS + DO 块）。
-//
-// 触发器把「只追加」变成库级约束：任何 UPDATE / DELETE / TRUNCATE 都撞异常，
-// 而不是靠调用方自觉。哈希链与审计校验在读写路径里做（库不重算 sha256）。
-var FreezeLogSchemaDDL = []string{
-	`CREATE SCHEMA IF NOT EXISTS champion`,
-	`CREATE TABLE IF NOT EXISTS champion.v1_freeze_log (
-		seq           BIGINT PRIMARY KEY,
-		kind          TEXT NOT NULL,
-		strategy_id   TEXT NOT NULL,
-		identity_hash TEXT NOT NULL,
-		actor         TEXT NOT NULL,
-		reason        TEXT NOT NULL,
-		reference     TEXT NOT NULL DEFAULT '',
-		at            TIMESTAMPTZ NOT NULL,
-		prev_hash     TEXT NOT NULL,
-		row_hash      TEXT NOT NULL,
-		recorded_at   TIMESTAMPTZ NOT NULL DEFAULT now()
-	)`,
-	// 可重放：老库若有过半成品表，缺列补齐（不改已有列的类型/默认值）。
-	`DO $$
-	BEGIN
-		ALTER TABLE champion.v1_freeze_log ADD COLUMN IF NOT EXISTS seq BIGINT;
-		ALTER TABLE champion.v1_freeze_log ADD COLUMN IF NOT EXISTS kind TEXT;
-		ALTER TABLE champion.v1_freeze_log ADD COLUMN IF NOT EXISTS strategy_id TEXT;
-		ALTER TABLE champion.v1_freeze_log ADD COLUMN IF NOT EXISTS identity_hash TEXT;
-		ALTER TABLE champion.v1_freeze_log ADD COLUMN IF NOT EXISTS actor TEXT;
-		ALTER TABLE champion.v1_freeze_log ADD COLUMN IF NOT EXISTS reason TEXT;
-		ALTER TABLE champion.v1_freeze_log ADD COLUMN IF NOT EXISTS reference TEXT NOT NULL DEFAULT '';
-		ALTER TABLE champion.v1_freeze_log ADD COLUMN IF NOT EXISTS at TIMESTAMPTZ;
-		ALTER TABLE champion.v1_freeze_log ADD COLUMN IF NOT EXISTS prev_hash TEXT;
-		ALTER TABLE champion.v1_freeze_log ADD COLUMN IF NOT EXISTS row_hash TEXT;
-		ALTER TABLE champion.v1_freeze_log ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMPTZ NOT NULL DEFAULT now();
-		ALTER TABLE champion.v1_freeze_log DROP CONSTRAINT IF EXISTS v1_freeze_log_kind;
-		ALTER TABLE champion.v1_freeze_log ADD CONSTRAINT v1_freeze_log_kind
-			CHECK (kind IN ('freeze','unfreeze'));
-		ALTER TABLE champion.v1_freeze_log DROP CONSTRAINT IF EXISTS v1_freeze_log_seq_positive;
-		ALTER TABLE champion.v1_freeze_log ADD CONSTRAINT v1_freeze_log_seq_positive CHECK (seq > 0);
-	END $$`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS v1_freeze_log_seq_key ON champion.v1_freeze_log (seq)`,
-	`CREATE OR REPLACE FUNCTION champion.v1_freeze_log_append_only() RETURNS trigger AS $$
-	BEGIN
-		RAISE EXCEPTION 'champion.v1_freeze_log is append-only: % is not allowed', TG_OP;
-	END;
-	$$ LANGUAGE plpgsql`,
-	`DO $$
-	BEGIN
-		DROP TRIGGER IF EXISTS v1_freeze_log_no_update_delete ON champion.v1_freeze_log;
-		CREATE TRIGGER v1_freeze_log_no_update_delete
-			BEFORE UPDATE OR DELETE ON champion.v1_freeze_log
-			FOR EACH ROW EXECUTE FUNCTION champion.v1_freeze_log_append_only();
-		DROP TRIGGER IF EXISTS v1_freeze_log_no_truncate ON champion.v1_freeze_log;
-		CREATE TRIGGER v1_freeze_log_no_truncate
-			BEFORE TRUNCATE ON champion.v1_freeze_log
-			FOR EACH STATEMENT EXECUTE FUNCTION champion.v1_freeze_log_append_only();
-	END $$`,
-}
+// FreezeLogSchemaDDL 是 Migration 074 的 DDL 别名：权威文本在 pkg/storage
+// 并随 migrate() 一起执行（SPEC-R-01），本包只引用，不自建第二份可执行真相。
+var FreezeLogSchemaDDL = storage.ChampionFreezeLogSchemaDDL
 
 // EnsureFreezeLogSchema 执行权威 DDL（幂等，可重放）。
 func EnsureFreezeLogSchema(ctx context.Context, pool *pgxpool.Pool) error {

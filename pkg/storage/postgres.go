@@ -679,6 +679,10 @@ func allMigrationStatements() []string {
 	// Migration 073（V2.0 W3 / I-V13.P6）：审计动作列宽修正——069 扩了
 	// transition_rejected 枚举，053 建的列只有 VARCHAR(16)，被拒留痕写不进去。
 	migrations = append(migrations, FactorAuditActionWidthDDL...)
+	// Migration 074（V2.0 W3 / I-V44.P6）：V1 冻结事件日志（只追加 + 哈希链）。
+	migrations = append(migrations, ChampionFreezeLogSchemaDDL...)
+	// Migration 075（V2.0 W3 / I-V30.P6）：沙箱 PIT 越权审计（只追加 + 四要素 CHECK）。
+	migrations = append(migrations, SandboxPITAuditLogSchemaDDL...)
 	return migrations
 }
 
