@@ -33,7 +33,10 @@ const (
 	// 现在默认值只有一个来源：撮合用的 fees.FixedSlippageRate；引擎配置默认
 	// 从它派生，并且 NewEngine / NewEngineWithOptions 都把这个值显式交给执行
 	// 服务（未配置 ⇒ 0.1%，显式配 0.0001 ⇒ 0.01%，两条路径同值）。
-	// fees.DefaultSlippageRate（0.01%）仍作为模拟盘/paper 的建议值留在 contracts。
+	// fees.DefaultSlippageRate（0.01%）仍留在 contracts 作为模拟盘/paper 的建议值
+	// —— 这份「回测 0.1% / 模拟盘 0.01%」的差异已登记为缺陷
+	// CORE-V2-V40-SLIPPAGE-DEFAULT-SPLIT，外发单 CONTRACTS-V2-V40-SLIPPAGE-DEFAULT-SINGLE-TRUTH
+	// （要求单一默认或分域命名，判据见 docs/TASKS.md）。
 	DefaultSlippageRate = fees.FixedSlippageRate
 
 	// DefaultRiskFreeRate is the annual risk-free rate (3%, approx. Chinese bond yield)

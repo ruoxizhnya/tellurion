@@ -596,6 +596,12 @@ top-N 截断按 `(weight desc, symbol asc)` 裁决、缩放求和按 symbol 升�
 | tracker 内存路径（`ExecuteTrade`，止损/止盈出场与无执行服务时的撮合） | **与生产路径同值** | `backtest.DefaultSlippageRate` = `fees.FixedSlippageRate` |
 | paper（回放会话注入的替身） | 由该替身自己的配置决定；`fees.DefaultSlippageRate`（0.01%）是它的建议值 | contracts `fees`（不属本仓引擎默认） |
 
+> **已知差异（缺陷，已登记）**：paper 建议默认 0.01% 与引擎默认 0.1% 仍相差 10 倍 ⇒
+> 回测 → 模拟盘这一步的对比会带口径差，且从名字上看不出来。登记为
+> `CORE-V2-V40-SLIPPAGE-DEFAULT-SPLIT`，外发单 `CONTRACTS-V2-V40-SLIPPAGE-DEFAULT-SINGLE-TRUTH`
+> 要求「单一默认」或「分域命名（`PaperSlippageRate` / `BacktestSlippageRate`）」二选一，
+> 判据见 `docs/TASKS.md`。本仓不抹平、不镜像该差异。
+
 **接线语义**：`backtest.slippage_rate` 显式配置 ⇒ 两条路径都跟随该值（含 0.0001，
 即「显式配 0.01%」真的生效）；未配置 ⇒ 两条路径都是 0.1%。默认值只有一个定义
 （`fees.FixedSlippageRate`，撮合口径），`backtest.DefaultSlippageRate` 是它在本仓的

@@ -308,7 +308,38 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **同批收掉的缺陷（`滑点两套默认值`）**：`pkg/backtest/constants.go` 的 `DefaultSlippageRate` 改为别名 `fees.FixedSlippageRate`（0.1%，= 撮合口径），`engine.go` 的 `NewEngine` / `NewEngineWithOptions` 都把 config 的生效值显式交给执行服务（删掉 REV-19 的 `explicitSlippageRate` 与「传 0 让执行服务回落」）。效果：未配置 ⇒ 两条成交路径都 0.1%（生产进场数值不变）；显式配 0.0001 ⇒ 两条路径都 0.01%（此前 tracker 那条是否跟随纯属巧合）。**行为变更只有一处**：止损/止盈出场与无执行服务兜底路径从 0.01% 提到 0.1%（更保守），已写进 `docs/SPEC.md`「滑点口径」。
     - 用例：新 `pkg/backtest/slippage_caliber_test.go` 钉「未配置时 配置默认值 == 执行服务值 == 闸门读口值 == fees.FixedSlippageRate」、「显式 0.0001 两条路径同值」、两个构造器同默认；`constants_drift_test.go` 把该常量的别名目标改为 `fees.FixedSlippageRate` 并加 `NotEqual(fees.DefaultSlippageRate, ...)`；原 `engine_rev19_slippage_test.go` 被上述用例取代后删除（REV-19 的装配语义仍在，只是不再需要「抓默认值覆盖前的原始值」这套绕法）。
     - **破坏验证**：① 把 `DefaultSlippageRate` 改回 `fees.DefaultSlippageRate` ⇒ `TestSlippageCaliber_*` 与 constants 漂移守卫复红；② 删掉 `NewEngine` 里 `SlippageRate: config.SlippageRate` 那一行（回到「传 0 回落」）⇒ 两条 `TestSlippageCaliber_*` 复红。逐字节还原后复绿（在隔离 worktree `tw-v40-caliber` 做，共享树只留终态）。
-  - **顺带发现的残留（登记不修，属 contracts 仓）**：`fees.DefaultSlippageRate`（0.01%）仍留在 contracts 作为模拟盘/paper 的建议值；它是另一个消费者（paper 替身）的默认，不是引擎默认，故本仓不改。若主任要求「全系统只有一个滑点默认值」，那是一条 contracts 单。
+  - **顺带发现的残留（已升级为缺陷 + 外发单，见下两条）**：`fees.DefaultSlippageRate`（0.01%）仍留在 contracts，且仍是 `fees.DefaultAShareFees` 的默认 —— 「回测 0.1%、模拟盘 0.01%」的对比失真，登记为 `CORE-V2-V40-SLIPPAGE-DEFAULT-SPLIT`，外发给 `CONTRACTS-V2-V40-SLIPPAGE-DEFAULT-SINGLE-TRUTH`。
+
+### CORE-V2-V40-SLIPPAGE-DEFAULT-SPLIT · 缺陷：回测按 0.1%、模拟盘按 0.01%（同一名字两种含义）[P2] 🐞 已登记，等 contracts 单收口
+
+> 档 5（v2 门禁）· 来源：`CORE-V2-V40-LOCKED-PARAMS-ENTRY` 施工实测 · 归属：外发单 `CONTRACTS-V2-V40-SLIPPAGE-DEFAULT-SINGLE-TRUTH`（contracts 仓）· core 侧只剩「守卫与文档同步」这一步，无独立施工
+
+- **① 现象（可复现）**：core 引擎（回测/撮合）的默认滑点 = `fees.FixedSlippageRate` = **0.1%**（V-40 收成单一口径，`4fab448`）；contracts 的 `fees.DefaultSlippageRate` = **0.01%**，且它是 `fees.DefaultAShareFees.SlippageRate` 的默认（`contracts/fees/ashare.go:201,226`），`contracts/docs/API.md:153` 还写着它是「回测真实性旋钮」。后果：①回测 → 模拟盘这一步的对比天然带 10 倍滑点差，报告里看不出来源；②两个常量都叫「default slippage」，一个 0.01% 一个 0.1%，配置与文档读者无法从名字判断域。
+- **② 判定口径（什么算修好；A/B 二选一，不许含糊，也不许只写「已登记」）**：
+  - **A 单一默认**：全系统滑点默认只有一个值。判据：一条测试同时断言 paper 侧默认与引擎默认相等（contracts `fees.DefaultAShareFees.SlippageRate` == core `backtest.DefaultSlippageRate`），且 `docs/API.md` 不再保留第二套「回测默认」说法。
+  - **B 显式分域**：允许不同但**名字必须表达域**（如 `PaperSlippageRate` / `BacktestSlippageRate`），且有成文断言「二者不同是被批准的」。判据：contracts 侧测试断言两常量名→值逐一对应且互不别名，core 侧 drift 守卫改取分域名，`docs/API.md` 与 core `docs/SPEC.md` 两侧口径表互相指认。
+  - **反判据（任一成立即视为没修好）**：还能写出一句不误导人的「`fees.DefaultSlippageRate` 是回测默认」；或对比报告仍无法从默认值上看出两侧不同。
+- **③ 现状边界**：core 侧已无第二套默认（`DefaultSlippageRate = fees.FixedSlippageRate`，`pkg/backtest/slippage_caliber_test.go` + `constants_drift_test.go` 钉死）；本条**不改** contracts —— 两个常量在 `contracts/docs/api-surface.txt` 里是 frozen，改值/改名是 contracts 的 API 决策。
+- **④ 影响面**：paper/模拟盘成本估算（`fees.DefaultAShareFees`、回放替身）、回测 vs 模拟盘对比报告、`contracts/docs/API.md` 与 `api-surface.txt` 的 frozen 声明、core `docs/SPEC.md`「滑点口径」表。
+- **⑤ 验收**：contracts 单按其 A/B 判据落地；随后 core 侧把 `constants_drift_test.go` 的守卫目标与 `docs/SPEC.md` 表同步（本仓小改，不另立单）。
+- **⑥ 边界**：不改撮合算法；不引入第三套默认；core 不镜像 contracts 的常量值（只引用），也不在 core 里「抹平」两侧差异。
+
+### CONTRACTS-V2-V40-SLIPPAGE-DEFAULT-SINGLE-TRUTH · 外发需求单：滑点默认值单一化或分域命名 [P1] ⏸ 待派（contracts 仓）
+
+> 落点：`tellurion-contracts:fees`（`ashare.go` 常量与 `DefaultAShareFees`、`docs/API.md`、`docs/api-surface.txt`）· 发起：`CORE-V2-V40-SLIPPAGE-DEFAULT-SPLIT` · **本仓不动 contracts**，派单后在 contracts 仓立正式条目
+
+- **① 要什么（最小集，二选一，单内必须写明选了哪个）**：
+  - **A 对齐值**：`fees.DefaultSlippageRate` 改为引擎默认值 `0.001`，`DefaultAShareFees.SlippageRate` 随之为 0.001；同步改 `docs/API.md` 描述与 `api-surface.txt` 的 frozen 值。
+  - **B 分域命名**：`DefaultSlippageRate` 拆成 `PaperSlippageRate`（0.0001）与 `BacktestSlippageRate`（0.001），`DefaultAShareFees.SlippageRate` 取 paper 名；旧名保留 deprecation 别名还是直接删，由单内声明。
+  - **不许出现第三种**：同名两义；或文档说「回测默认 0.0001」而引擎跑 0.001。
+- **② 判据（可机械执行 + 破坏验证）**：
+  - A：`go test ./fees/` 一条断言 `DefaultSlippageRate == 0.001` 且 `DefaultAShareFees.SlippageRate == DefaultSlippageRate`；core 侧把 `constants_drift_test.go` 的守卫改回别名 `fees.DefaultSlippageRate` 后仍全绿（证明两侧同值）。
+  - B：`go test ./fees/` 一条断言两常量名→值对应（paper=0.0001、backtest=0.001）且 `DefaultAShareFees.SlippageRate == PaperSlippageRate`；core 侧守卫改取 `fees.BacktestSlippageRate` 后全绿。
+  - 破坏验证：把任一侧改回「同名两义」形态，上述判据必红。
+- **③ 影响面（须写进 contracts CHANGELOG）**：`fees.DefaultAShareFees` / `ApplyDefaults`（A 方案把 paper 成本估算滑点提高 10 倍，属可见的行为变更）、`docs/API.md:153-154`、`docs/api-surface.txt:507,511`（frozen 值/名字变更 = breaking，需要版本说明）、下游引用方（core 的 `constants_drift_test.go`、测试夹具里的 `fees.DefaultSlippageRate` 用例）。
+- **④ 约束与非目标**：不改撮合算法；不改 `StampTaxRateFor`；不新增第三套默认；A 方案若判 breaking，按 contracts 版本策略走 minor/major 声明，**不得静默改 frozen 值**。
+- **⑤ 交付物**：contracts 侧代码 + 一条判据测试 + CHANGELOG 行 + `docs/API.md` 口径表；core 侧由发起方在本仓跟一步「守卫 + SPEC 表」同步（不另立单）。
+- **⑥ 边界**：只在 contracts 仓落地；core 引擎默认（0.1%）已由主任批准，不在本单可改范围内。
 
 ### CORE-V2-V40-LOCKED-PARAMS-RECORD · 锁定值的持久化与执行侧复验 [P2] ⏸ 前置：需先定 provenance 记账落点
 
