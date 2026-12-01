@@ -1,23 +1,34 @@
 # E-V11-4 破坏验证日志（I-V11.P3：海选只有淘汰权）
 
 依据：设计 §3 的 E-V11-4 行（判据 = `go test ./cmd/analysis -run TestScreenNoPromotion -v`）。
-破坏验证在独立 worktree（`../tellurion-w3`，detached 于本仓 HEAD）里做。
+破坏验证在独立 worktree（`../tellurion-w3`，detached 于本仓 HEAD `c9ac027`）里做，
+不在共享工作树「改坏 → 跑 → 还原」。
 
-判据测试：`TestScreenNoPromotion`（`go test ./cmd/analysis -run "TestScreenNoPromotion" -count=1`）
+两层判据：
+- `cmd/analysis.TestScreenNoPromotion` —— 本进程路由表无审批/转正/生命周期端点，
+  几个猜得到的转正路径一律 404；
+- `pkg/mining.TestScreenSurfaceEliminationOnly` —— 海选面只有 `Screen` 一个方法，
+  跑完一轮账本最远到 `screened`，无证据包不能转正。
+
+（为什么拆两层：`internal/repoguard` 的未接线包白名单要求 `pkg/mining` 保持
+「无导入者」，在 cmd/analysis 的测试里导入它会让白名单立刻陈旧。合并成一处
+会把仓级门禁弄红，而不是把判据加强。）
 
 ## 基线
 
 ```
 $ go test ./cmd/analysis -run "TestScreenNoPromotion" -count=1     → exit 0
+$ go test ./pkg/mining -run "TestScreenSurfaceEliminationOnly" -count=1     → exit 0
 ```
 
-## 破坏 1：海选把候选直接推到 approved（转正捷径）
+## 破坏 1：给分析进程加一条转正端点
 
-文件：`pkg/mining/pipeline.go`
-原始 SHA256：`22AEB16B84BEBC98B1C496E183946A1DE76E21B850B4448EF15849E2B0B9B1B2`
+文件：`cmd/analysis/main.go`
+原始 SHA256：`6CD5CE2C977EA96184890188FD527CB71650FD424DCC63F4A44293915E212D40`
 
-改坏点：海选通过后的迁移目标 `domain.RegistrationScreened` 改为
-`domain.RegistrationApproved`（= 海选越过精验/审批直接转正）。
+改坏点：在 `registerRoutes` 开头插入
+`router.POST("/api/factor/registrations/approve", func(c *gin.Context) { c.JSON(200, gin.H{}) })`
+（= 海选/登记之后存在一条「直接转正」的 HTTP 捷径）。
 
 ```
 $ go test ./cmd/analysis -run "TestScreenNoPromotion" -count=1     → exit 1
@@ -26,17 +37,17 @@ $ go test ./cmd/analysis -run "TestScreenNoPromotion" -count=1     → exit 1
 失败举证：
 
 ```
-Test:       	TestScreenNoPromotion/跑完一轮海选账本最远只到_screened
-            	-(mining.ScreenVerdict) (len=8) "advanced"
-            	+(mining.ScreenVerdict) (len=10) "eliminated"
+factor_screen_guard_test.go:53:
+    Error:      Not equal:
+                expected: 404
+                actual  : 200
+    Test:       TestScreenNoPromotion/猜得到的转正路径一律_404
+    Messages:   /api/factor/registrations/approve 不该存在（转正没有捷径）
 FAIL
 ```
 
-（approved 迁移缺证据被拒 → 候选变成淘汰，说明「转正捷径」连证据关都过不去；
-门禁同时在方法集与路由表两侧盯「转正面是否存在」。）
-
-恢复：`git checkout -- pkg/mining/pipeline.go`
-还原后 SHA256：`22AEB16B84BEBC98B1C496E183946A1DE76E21B850B4448EF15849E2B0B9B1B2`
+恢复：`git checkout -- cmd/analysis/main.go`
+还原后 SHA256：`6CD5CE2C977EA96184890188FD527CB71650FD424DCC63F4A44293915E212D40`
 （与原始逐字节一致，两处 SHA256 相同）
 
 ```
