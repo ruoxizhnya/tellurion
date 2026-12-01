@@ -11,27 +11,32 @@ package risk
 //     推断与路由混在一起时，「路由错了」和「状态算错了」就分不开。
 //  2. **映射表从哪来**：由调用方在装配期构造（`NewRegimeRoutingTable`），来源应当是
 //     参数治理面（与 `PolicyFromSnapshot` 同源）。这里不发明配置格式，只做严格校验：
-//     每个状态至多一套包、版本必填、包声明的适用状态必须与键一致。
-//  3. **状态不可判时**：**拒绝**，不返回任何包。
-//     设计表 I-V08.P4 那格写的是「路由失败默认防守包」——本实现**不采用**：把「不知道
-//     处于什么状态」悄悄换成「用了安全的那套」，等于把不可判伪装成已裁决；一旦那套
-//     「防守包」在某类行情下并不防守，亏损会被记成「按设计执行过了」。谁要恢复默认包
-//     语义，必须先改本注释、`ErrRegimeUnknown` 的措辞与 `TestRegimeRouting` 的断言，
-//     不许只改代码。
+//     每个状态至多一套包、版本必填且不可复用、包声明的适用状态必须与键一致。
+//  3. **状态不可判时**：**默认拒**。若装配期显式声明了 `on_unknown: <pack_version>`，
+//     则用那套包兜底 —— 但结论里必须标注 `Fallback=true` 且
+//     `PackSource()=="fallback:on_unknown"`：这是兜底策略，不是对状态的判定。
+//
+// 设计表 I-V08.P4 验收列原写「路由失败默认防守包」。本实现**不内置**默认包（把
+// 「不知道处于什么状态」悄悄换成「用了安全的那套」，等于把不可判伪装成已裁决；一旦
+// 那套「防守包」在某类行情下并不防守，亏损会被记成「按设计执行过了」）。那句话被
+// **吸收成一个必须显式声明的配置项**：代码里没有默认包，运维要兜底就在装配期写清
+// 包版本，事故复盘时查得到「这一单走的是兜底」。改这段语义必须同时改
+// `TestRegimeRouting` 的断言，不许只改代码。
 //
 // 三条 null 语义（与 AD-9 的 Sentiment 同源纪律）：**空 ≠ 中性**。`Trend`/`Volatility`
-// 为空不是「默认 sideways/medium」，而是「没算出来」——必须拒。
+// 为空不是「默认 sideways/medium」，而是「没算出来」—— 按不可判处理（默认拒）。
 
 import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 )
 
 var (
-	// ErrRegimeUnknown 表示状态不可判（缺值/词表外）：路由拒答，不回落默认包。
+	// ErrRegimeUnknown 表示状态不可判（缺值/词表外）：未声明兜底时路由拒答。
 	ErrRegimeUnknown = errors.New("risk: 市场状态不可判 —— 不得回落到默认参数包（不知道 ≠ 用了安全的那套）")
 	// ErrRegimeNotMapped 表示状态可判但路由表没有对应项：静默跳过会让「没配」看起来像「配了」。
 	ErrRegimeNotMapped = errors.New("risk: 该市场状态没有对应的参数包 —— 映射缺项必须显式失败，不得静默")
@@ -108,20 +113,100 @@ func (p ParameterPack) clampCopy() ParameterPack {
 	return p
 }
 
+// UnknownRegimePolicy 是「状态不可判时怎么办」的显式策略（装配期配置项 `on_unknown`）。
+//
+// 两种合法取值：
+//   - `reject`（默认，零值）：拒绝，不返回任何包；
+//   - `<pack_version>`：用该版本参数包兜底 —— 但结论必须被标注为兜底，它不是判定。
+//
+// 兜底按**版本**寻址，不按状态寻址：状态本来就是「不知道」，拿状态当键只会在兜底里
+// 再造一次猜测。
+type UnknownRegimePolicy struct {
+	// PackVersion 非空 = 显式兜底；空 = 拒绝（默认）。
+	PackVersion string
+}
+
+// RejectUnknownRegime 是默认策略，等价于 `on_unknown: reject`。
+var RejectUnknownRegime = UnknownRegimePolicy{}
+
+// FallbackToPack 声明 `on_unknown: <pack_version>`：不可判时用这套包，并标注为兜底。
+func FallbackToPack(packVersion string) UnknownRegimePolicy {
+	return UnknownRegimePolicy{PackVersion: packVersion}
+}
+
+// String 渲染配置值（启动日志/审计用）。
+func (p UnknownRegimePolicy) String() string {
+	if p.PackVersion == "" {
+		return "reject"
+	}
+	return p.PackVersion
+}
+
+// ParseUnknownRegimePolicy 解析配置面的 `on_unknown` 取值。
+//
+// 空值不是「默认 reject」，而是配置写错：默认由**不写这一项**表达；写了空值说明人
+// 想配兜底却没配成，静默当 reject 会让人以为兜底生效了。
+func ParseUnknownRegimePolicy(raw string) (UnknownRegimePolicy, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return UnknownRegimePolicy{}, fmt.Errorf(
+			"risk: on_unknown 配置为空 —— 要么删掉该项（默认 reject），要么显式写 reject 或参数包版本")
+	}
+	if strings.EqualFold(value, "reject") {
+		return RejectUnknownRegime, nil
+	}
+	return FallbackToPack(value), nil
+}
+
+// RouteDecision 是路由结论：包 + 这次取包**是判定还是兜底**。
+//
+// `Fallback=true` 是硬标注：台账/审计必须能分清「按市场状态判出来的包」与「状态不可判
+// 时按配置兜的包」。只有 `Fallback=false` 的结论才算对状态做了裁决。
+type RouteDecision struct {
+	Pack           ParameterPack
+	Fallback       bool
+	FallbackReason string
+}
+
+const (
+	// PackSourceRegime 表示包按市场状态判出来。
+	PackSourceRegime = "routing:regime"
+	// PackSourceFallback 表示状态不可判，包来自显式声明的 on_unknown 兜底（**不是**判定）。
+	PackSourceFallback = "fallback:on_unknown"
+)
+
+// PackSource 返回取数来源，供台账/日志直接落库；兜底与判定必须是两个不同的值。
+func (d RouteDecision) PackSource() string {
+	if d.Fallback {
+		return PackSourceFallback
+	}
+	return PackSourceRegime
+}
+
 // RegimeRoutingTable 是「状态 → 参数包」的唯一映射面。
 //
-// 装配期（`NewRegimeRoutingTable`）就把歧义挡掉：重复键、空版本、包声明的状态与键
-// 不一致、词表外状态 —— 任一出现即构造失败。运行期只做查表，不做任何推断或回退。
+// 装配期（`NewRegimeRoutingTable`）就把歧义挡掉：重复键、重复版本、空版本、包声明的
+// 状态与键不一致、词表外状态、兜底声明的包不在表里 —— 任一出现即构造失败。
+// 运行期只做查表，不做任何推断。
 type RegimeRoutingTable struct {
-	packs map[RegimeKey]ParameterPack
+	packs     map[RegimeKey]ParameterPack
+	byVersion map[string]ParameterPack
+	onUnknown UnknownRegimePolicy
 }
 
 // NewRegimeRoutingTable 校验并构造路由表。
-func NewRegimeRoutingTable(packs []ParameterPack) (*RegimeRoutingTable, error) {
+//
+// `onUnknown` 是「状态不可判时怎么办」的显式声明：传 `RejectUnknownRegime`（或零值）
+// 即默认拒绝；传 `FallbackToPack(version)` 则不可判时用该版本的包兜底并被标注为兜底。
+func NewRegimeRoutingTable(packs []ParameterPack, onUnknown UnknownRegimePolicy) (*RegimeRoutingTable, error) {
 	if len(packs) == 0 {
 		return nil, fmt.Errorf("risk: 参数包路由表为空 —— 空表不是「都能路由」")
 	}
-	table := &RegimeRoutingTable{packs: make(map[RegimeKey]ParameterPack, len(packs))}
+	table := &RegimeRoutingTable{
+		packs:     make(map[RegimeKey]ParameterPack, len(packs)),
+		byVersion: make(map[string]ParameterPack, len(packs)),
+		onUnknown: onUnknown,
+	}
 	for _, pack := range packs {
 		if err := pack.Validate(); err != nil {
 			return nil, err
@@ -129,7 +214,19 @@ func NewRegimeRoutingTable(packs []ParameterPack) (*RegimeRoutingTable, error) {
 		if _, dup := table.packs[pack.Regime]; dup {
 			return nil, fmt.Errorf("risk: 状态 %s 配了多个参数包 —— 歧义不猜", pack.Regime)
 		}
+		if _, dup := table.byVersion[pack.Version]; dup {
+			return nil, fmt.Errorf(
+				"risk: 参数包版本 %s 被多套包复用 —— 兜底按版本寻址，版本重复即歧义", pack.Version)
+		}
 		table.packs[pack.Regime] = pack.clampCopy()
+		table.byVersion[pack.Version] = pack.clampCopy()
+	}
+	if onUnknown.PackVersion != "" {
+		if _, ok := table.byVersion[onUnknown.PackVersion]; !ok {
+			return nil, fmt.Errorf(
+				"risk: on_unknown 声明的兜底包 %s 不在表里 —— 兜底包不存在等于没有兜底（已配置版本：%s）",
+				onUnknown.PackVersion, joinVersions(table))
+		}
 	}
 	return table, nil
 }
@@ -147,35 +244,62 @@ func (t *RegimeRoutingTable) Keys() []RegimeKey {
 	return keys
 }
 
+// OnUnknown 返回装配时声明的兜底策略（启动日志用：`reject` 还是某个包版本）。
+func (t *RegimeRoutingTable) OnUnknown() UnknownRegimePolicy {
+	if t == nil {
+		return RejectUnknownRegime
+	}
+	return t.onUnknown
+}
+
 // Route 是**唯一入口**：给定市场状态，返回该状态的参数包。
 //
-// 失败口径（全部 fail-closed，三条都由 `TestRegimeRouting` 钉住）：
-//   - `regime == nil` 或键不在词表内 ⇒ `ErrRegimeUnknown`（不回落默认包）；
-//   - 表里没有该键 ⇒ `ErrRegimeNotMapped`（不静默）；
+// 失败口径（全部 fail-closed，每条都由 `TestRegimeRouting` 钉住）：
+//   - `regime == nil` 或键不在词表内（不可判）⇒ 默认 `ErrRegimeUnknown`；
+//     仅当装配期显式声明了 `on_unknown: <version>` 时返回兜底包，且 `Fallback=true`；
+//   - 表里没有该键（可判但缺项）⇒ `ErrRegimeNotMapped`（不静默，兜底也不接这一档：
+//     缺项是配置错，用兜底盖住等于让错配一直躺着）；
 //   - 包声明的状态/版本与查询不一致 ⇒ `ErrParameterPackMismatch`。
-func (t *RegimeRoutingTable) Route(regime *cdom.MarketRegime) (ParameterPack, error) {
+func (t *RegimeRoutingTable) Route(regime *cdom.MarketRegime) (RouteDecision, error) {
 	if t == nil {
-		return ParameterPack{}, fmt.Errorf("risk: 参数包路由表未装配 —— 缺路由不等于无约束")
+		return RouteDecision{}, fmt.Errorf("risk: 参数包路由表未装配 —— 缺路由不等于无约束")
 	}
 	if regime == nil {
-		return ParameterPack{}, fmt.Errorf("%w（regime 为 nil）", ErrRegimeUnknown)
+		return t.onUnknownDecision("regime 为 nil")
 	}
 	key := RegimeKey{Trend: regime.Trend, Volatility: regime.Volatility}
 	if err := key.Validate(); err != nil {
-		return ParameterPack{}, err
+		return t.onUnknownDecision(err.Error())
 	}
 	pack, ok := t.packs[key]
 	if !ok {
-		return ParameterPack{}, fmt.Errorf("%w（状态 %s；已配置：%s）",
+		return RouteDecision{}, fmt.Errorf("%w（状态 %s；已配置：%s）",
 			ErrRegimeNotMapped, key, joinKeys(t.Keys()))
 	}
 	if pack.Regime != key {
-		return ParameterPack{}, fmt.Errorf("%w（键 %s，包声明 %s）", ErrParameterPackMismatch, key, pack.Regime)
+		return RouteDecision{}, fmt.Errorf("%w（键 %s，包声明 %s）", ErrParameterPackMismatch, key, pack.Regime)
 	}
 	if pack.Version == "" {
-		return ParameterPack{}, fmt.Errorf("%w（状态 %s 的包没有版本）", ErrParameterPackMismatch, key)
+		return RouteDecision{}, fmt.Errorf("%w（状态 %s 的包没有版本）", ErrParameterPackMismatch, key)
 	}
-	return pack.clampCopy(), nil
+	return RouteDecision{Pack: pack.clampCopy()}, nil
+}
+
+// onUnknownDecision 处理「状态不可判」：未声明兜底即拒；声明了就返回兜底包并**标注**。
+//
+// 返回的兜底结论 `Fallback=true`、`FallbackReason` 非空 —— 两者一起构成「这不是判定」
+// 的凭据；任何一处丢失都会被 `TestRegimeRouting/兜底必须标注为兜底` 打红。
+func (t *RegimeRoutingTable) onUnknownDecision(reason string) (RouteDecision, error) {
+	if t.onUnknown.PackVersion == "" {
+		return RouteDecision{}, fmt.Errorf("%w（%s）", ErrRegimeUnknown, reason)
+	}
+	pack, ok := t.byVersion[t.onUnknown.PackVersion]
+	if !ok {
+		return RouteDecision{}, fmt.Errorf(
+			"risk: on_unknown 声明的兜底包 %s 不在表里 —— 兜底包不存在等于没有兜底（原因：%s）",
+			t.onUnknown.PackVersion, reason)
+	}
+	return RouteDecision{Pack: pack.clampCopy(), Fallback: true, FallbackReason: reason}, nil
 }
 
 // joinKeys 渲染键列表（错误信息里点名「配了哪些」，便于定位缺项）。
@@ -191,6 +315,16 @@ func joinKeys(keys []RegimeKey) string {
 		out += key.String()
 	}
 	return out
+}
+
+// joinVersions 渲染已配置的包版本（升序；兜底声明写错时点名可用版本）。
+func joinVersions(t *RegimeRoutingTable) string {
+	versions := make([]string, 0, len(t.byVersion))
+	for version := range t.byVersion {
+		versions = append(versions, version)
+	}
+	sort.Strings(versions)
+	return strings.Join(versions, ", ")
 }
 
 // contains 报告 values 是否包含 v。
