@@ -38,6 +38,12 @@ package repoguard
 //
 // 施工纪律：破坏验证一律在独立 worktree / 临时副本里做（`git worktree add`），不要在
 // 共享工作树里改坏→还原，并发会话会看到假红。骨架见 reports/v2/COVERAGE.md。
+//
+// 提交纪律（并行会话共用工作树时）：**共享 main 只增不改** —— 不 amend、不 rebase、不 reset
+// 别人已推的提交；要修提交信息就新起一笔，或等没有并行施工的窗口再动。推送被拒（远端被并发
+// 推送改写）时，把本笔 cherry-pick 到远端 head 的临时 worktree 里再推，然后本地
+// `git reset --keep` 对齐；**不要** `reset --hard` / `checkout -- .`，那会把别人在途的改动扫掉。
+// 理由：这个工作树同时有多个会话在编辑，任何「改历史」的动作都会改变别人脚下的事实。
 
 import (
 	"fmt"
