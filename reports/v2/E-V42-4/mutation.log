@@ -65,8 +65,49 @@ exit code : 1
   - 还原后：`3786CC0D54C92FCAFB2862A5FB2BF05346EC8DD505CF9FD3F06FD2BBCD4EFF07`
 - 还原后复绿：`go test ./pkg/router -count=1` → `ok tellurion/pkg/router`，exit code : 0
 
+## M4 · 把「无增益仍启用」写回去（门禁不再看增益）
+
+- 改坏：`pkg/router/enable.go` 里 `gainOK := report.Passed && report.Gain > cfg.MinGain`
+  改成 `gainOK := true` —— 门禁不再看 OOS 增益（设计 §3 E-V42-4 点名的失败态）。
+- 命令与结果：
+
+```
+$ go test ./pkg/router -run TestEnablement -v
+--- FAIL: TestEnablementRejectsNoGain (0.00s)
+--- FAIL: TestEnablementComputedIsNotActive (0.00s)
+exit code : 1
+```
+
+- SHA256（`pkg/router/enable.go`）：
+  - 改坏前：`AE7AA94E59A240EBD9DEF1A5A0856952BFF72C20BDD2BA1E6F9ED0BDCAFDA50D`
+  - 改坏后：`947AEBAB3333A794F1C0CFCE6FA7540EE969BE330762700DC86BBD0DB5E0EF79`
+  - 还原后：`AE7AA94E59A240EBD9DEF1A5A0856952BFF72C20BDD2BA1E6F9ED0BDCAFDA50D`
+- 还原后复绿：`go test ./pkg/router` → `ok tellurion/pkg/router`，exit code : 0
+
+## M5 · 后处理顺序对调（cap 与 round 互换）
+
+- 改坏：`pkg/router/postprocess.go` 的 `PostProcessSteps()` 从
+  `{normalize, cap, round, renormalize}` 改成 `{normalize, round, cap, renormalize}`
+  （管线按这个列表驱动执行，所以这就是真的换了顺序）。
+- 命令与结果：
+
+```
+$ go test ./pkg/router -run "TestEnablement|TestPostProcess" -v
+--- FAIL: TestPostProcessOrderIsPinned (0.00s)
+--- FAIL: TestPostProcessSwappedOrderDiffers (0.00s)
+--- FAIL: TestPostProcessFixedOrderNumbers (0.00s)
+exit code : 1
+```
+
+- SHA256（`pkg/router/postprocess.go`）：
+  - 改坏前：`87E85514BDF218CC284E5B177C939A616B32716977D7C62F5998D58EEC957FCB`
+  - 改坏后：`CE77A0B5DE73EA7D4BC01300111B964B9EA37F4ED4516A1E6DFC7321327B241A`
+  - 还原后：`87E85514BDF218CC284E5B177C939A616B32716977D7C62F5998D58EEC957FCB`
+- 还原后复绿：`go test ./pkg/router` → `ok tellurion/pkg/router`，exit code : 0
+- 备注：对调后结果确实不同（alpha 0.4648 → 0.4673），所以这一步不是摆设，顺序必须钉住。
+
 ## 汇总
 
-- 三刀都由真实用例判红（exit code 非 0，输出含 `FAIL`），还原后全部 exit code 0。
+- 五刀（M1–M5）都由真实用例判红（exit code 非 0，输出含 `FAIL`），还原后全部 exit code 0。
 - 每刀还原后的 SHA256 与改坏前的相同 —— 文件是**逐字节**还原的，不是「重新写一遍看起来一样」。
 - 本日志只证明门禁会红、会复绿；权重与增益数字在 `blend-oos.md`，两者不互相顶替。

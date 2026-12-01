@@ -79,20 +79,63 @@ base       = trainBase (t < 120) / evalBase (t ≥ 120)
 
 ## 4. 边界与未覆盖（如实登记，不合并声称）
 
-- **P4 后处理顺序腿未做**：`pkg/risk/manager.go` 的「陈旧的预测 → V-35 冷静期 → V-33 边界 →
-  V-34 流动性 → V-36 熔断」不在本单（`pkg/risk` 正被 contracts v0.17.0 迁移占用）。E-V42-4 的
-  P4 腿必须另开产物，不得用本报告顶替。
-- **启用仍不可判**：`I-V42.P6` 的四条件（质量 / 可解释 / 校准 / V2 参数包）里，参数包不存在，
-  按设计保持「不可判」。本报告不构成「可以启用路由」的结论。
+- **P4 只做了「权重段」**：`pkg/router` 的归一→上限→取整→再归一已定序并钉住（见 §6）；
+  `pkg/risk/manager.go` 的「陈旧的预测 → V-35 冷静期 → V-33 边界 → V-34 流动性 → V-36 熔断」
+  **仍未做**（`pkg/risk` 正被 contracts v0.17.0 迁移占用），必须另开产物，不得用本报告顶替。
+- **启用门禁已落，但只覆盖三条可执行判据**：`Gate` 判 OOS 增益、分段不重叠、摘要可复算
+  （见 §6）。设计 P6 里的第四条「V2 参数包存在」至今不成立（参数包不存在），本门禁**不看它、
+  也不假装它通过** —— 谁要真启用，必须自己补那一条。
 - **无生产消费者**：`pkg/router` 当前只有用例与报告调用；生产接线（P4/P6）落地后
   `internal/repoguard` 的 `unwiredPackages` 条目会由护栏自己报成陈旧并删除。
 - **夹具不是行情**：§2 的序列是合成数据，从未接触真实价格/成交。真实数据的 OOS 增益、
   交易成本、容量与滑点都不在本报告结论范围内。
 
-## 5. 复现
+## 5. 启用门禁（P6，三条可执行判据）
+
+`Gate(report, cfg)` 对一份 OOS 报告判三条，**任一不成立即不得启用**（不是警告后继续）：
+
+| 判据 | 不成立时 | 夹具上的证据 |
+|---|---|---|
+| `oos_gain` | 增益 ≤ 启用门槛，或报告本身 `Passed=false` | 训练/评估反转的序列 ⇒ `ErrNoOOSGain`，门禁红（M4 反证） |
+| `segments_disjoint` | 训练段压进评估段 / 越界 / 空段 | `Eval.Start = Train.End - 1` ⇒ 判据红 |
+| `digest_verifiable` | 权重被改、或不是 `BlendWeights` 算出来的 | 改一位权重 ⇒ `ErrDigestMismatch` |
+
+「启用」与「算出来」是两件事：`BlendOOS` 只产出**候选报告**，不带任何启用态；执行面只接受
+`Active`，而 `Active` 只能由 `Activate(report, en)` 用一份 `Enabled()` 的门禁凭证换出，
+且凭证与报告按**权重摘要 + 评估段指纹**双向绑定（拿 A 的凭证启 B 返回 `ErrEnablementMismatch`）。
+零值 `Active` 未启用、拿不到权重、`Route` 直接 `ErrNotEnabled`。
+
+判据实跑：`go test ./pkg/router -run TestEnablement -v`（6 个用例，含「无增益不得启用」
+「分段重叠不得启用」「摘要不可复算不得启用」「算出来不等于生效」「凭证不匹配」）。
+
+## 6. 权重后处理顺序（P4 权重段）
+
+管线固定为 **归一 → 上限 → 取整 → 再归一**，顺序只有一个来源（`PostProcessSteps()`），
+`PostProcess` 按这个列表驱动执行，不存在「列表写 A、代码跑 B」。同一组输入（λ=1，
+似然 62:20:12:6）、`MaxWeight=0.3333`、`Grid=0.01`：
+
+| 策略 | 归一后 | 上限后 | 取整后 | 再归一后（最终） |
+|---|---|---|---|---|
+| alpha | 0.620000 | 0.333300 | 0.330000 | **0.464789** |
+| beta | 0.200000 | 0.200000 | 0.200000 | **0.281690** |
+| gamma | 0.120000 | 0.120000 | 0.120000 | **0.169014** |
+| delta | 0.060000 | 0.060000 | 0.060000 | **0.084507** |
+
+- **顺序不可交换**：把 cap 与 round 对调（round 先做）得到 alpha = 0.467289…
+  与控制组差 2.5e-3；用例 `TestPostProcessSwappedOrderDiffers` 直接断言这个差 > 1e-4，
+  `TestPostProcessOrderIsPinned` 断言步骤列表本身。对调后三条用例一起红（M5 反证）。
+- 两条如实登记的后果（代码里也写着）：**小于半格的权重会被取整归零**（0.0004 / grid=0.01 ⇒ 0，
+  不偷偷保底）；**上限作用在再归一前的中间向量上**，再归一会把被压掉的份额按比例放回，
+  所以被压过的策略最终仍可能超上限（上表 alpha 0.4648 > 0.3333）—— `Breaches` 如实点名，
+  要不要因此拒绝由调用方裁决，后处理不替它决定。
+- 判据实跑：`go test ./pkg/router -run TestPostProcess -v`（6 个用例：顺序、固定数字、
+  对调必不同、归零、入口校验、可复算）。
+
+## 7. 复现
 
 ```bash
 go test ./pkg/router -run TestBlend -v -count=1        # 融合 + OOS + 反偷看 + 失败态
 go test ./pkg/router -run TestRoute -v -count=1        # 权重 → 预算的确定性路由
+go test ./pkg/router -run "TestEnablement|TestPostProcess" -v   # P6 启用门禁 + P4 后处理顺序
 go test ./internal/repoguard -run TestV2Evidence -v    # 本登记与 mutation.log 的门禁
 ```
