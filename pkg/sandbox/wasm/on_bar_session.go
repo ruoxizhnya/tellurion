@@ -267,6 +267,11 @@ func (sp *OnBarSession) OnBar(ctx context.Context, bc *BarContext) error {
 	// 单 bar 发射预算按「一次 on_bar 调用」重置（QT-26）：重放与重新执行
 	// 是两次调用，各自受一次 MaxSignalsPerBar 约束。
 	bc.resetEmissionBar()
+	// I-V30.P5：每个 bar 换一张截断到当前日期的 as-of 视图；建不起来就不执行
+	// （fail-closed），不让策略在没有受约束数据面的情况下跑。
+	if err := bc.installPIT(sp.sandbox.pitAuditSink(), "wasm:on_bar", bc.PITCaller, bc.PITContextID); err != nil {
+		return classifyExecutionError(contracts.ErrContractBreach, err)
+	}
 	return sp.guardedCall(ctx, func(c context.Context) error {
 		_, err := sp.sandbox.CallWithTimeout(withBarContext(c, bc), sp.inst, "on_bar", uint64(uint32(bc.T)))
 		return err
@@ -290,6 +295,10 @@ func (sp *OnBarSession) Finalize(ctx context.Context, bc *BarContext) ([]byte, e
 	}
 	bc.inFinalize = true
 	defer func() { bc.inFinalize = false }()
+	// finalize 期间同样只给 as-of 视图（与最后一次 on_bar 同一时点）
+	if err := bc.installPIT(sp.sandbox.pitAuditSink(), "wasm:finalize", bc.PITCaller, bc.PITContextID); err != nil {
+		return nil, classifyExecutionError(contracts.ErrContractBreach, err)
+	}
 	var out []byte
 	err := sp.guardedCall(ctx, func(c context.Context) error {
 		results, err := sp.sandbox.CallWithTimeout(withBarContext(c, bc), sp.inst, "finalize")

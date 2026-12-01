@@ -45,6 +45,7 @@ import (
 
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
 	"tellurion/pkg/domain"
+	"tellurion/pkg/sandbox"
 )
 
 // HostModuleName 是 host 导入函数的模块名，wasm 二进制 import 它。
@@ -92,6 +93,21 @@ type BarContext struct {
 	axisDays []int32
 	barDays  [][]int32
 	barIndex []map[int32]int
+
+	// ─── I-V30.P5：as-of 视图（每 bar 重建）──────────────────────────
+	//
+	// pit 是当前 bar 的沙箱视图；pitBars 是同一帧的可见前缀（避免每次
+	// get_bar 都从视图拷一份）。pitStamp 标识帧代次，供索引缓存判断失效。
+	pit      *sandbox.Frame
+	pitBars  [][]domain.OHLCV
+	pitStamp int
+	// indexStamp 是 barDays/barIndex 缓存对应的帧代次。
+	indexStamp int
+
+	// PITCaller / PITContextID 是越权审计的归因字段（调用方 / 上下文）。
+	// 留空时宿主填默认值，但审计质量取决于调用方是否如实填写。
+	PITCaller    string
+	PITContextID string
 
 	// ─── 单 bar 发射记账（QT-26）───────────────────────────────────
 	lastEmissionBar int32
@@ -174,18 +190,19 @@ func (bc *BarContext) marketScope() bool { return len(bc.Axis) > 0 }
 // ensureIndexes 建「日期 → bar 下标」的预建索引（QT-24 ④）。
 // 幂等；Bars 追加后调用方应把 barDays/barIndex 置 nil 再触发重建。
 func (bc *BarContext) ensureIndexes() {
+	bars := bc.activeBars()
 	if len(bc.axisDays) != len(bc.Axis) {
 		bc.axisDays = make([]int32, len(bc.Axis))
 		for i, d := range bc.Axis {
 			bc.axisDays[i] = dayKey(d)
 		}
 	}
-	if len(bc.barIndex) == len(bc.Bars) && len(bc.barDays) == len(bc.Bars) {
-		// 缓存只在「每个 symbol 的可见 bar 数没变」时有效。provider 逐日
-		// 追加 Bars 是常态，用长度判定即可（不比较内容，避免每 bar O(n)）。
+	if bc.indexStamp == bc.pitStamp && len(bc.barIndex) == len(bars) && len(bc.barDays) == len(bars) {
+		// 缓存只在「每个 symbol 的可见 bar 数没变」且**帧代次未变**时有效。
+		// 接过 as-of 视图后，帧每 bar 重建，用代次判定比比长度更可靠。
 		stale := false
-		for i := range bc.Bars {
-			if len(bc.barDays[i]) != len(bc.Bars[i]) {
+		for i := range bars {
+			if len(bc.barDays[i]) != len(bars[i]) {
 				stale = true
 				break
 			}
@@ -194,12 +211,13 @@ func (bc *BarContext) ensureIndexes() {
 			return
 		}
 	}
-	bc.barDays = make([][]int32, len(bc.Bars))
-	bc.barIndex = make([]map[int32]int, len(bc.Bars))
-	for i, bars := range bc.Bars {
-		days := make([]int32, len(bars))
-		idx := make(map[int32]int, len(bars))
-		for j, bar := range bars {
+	bc.indexStamp = bc.pitStamp
+	bc.barDays = make([][]int32, len(bars))
+	bc.barIndex = make([]map[int32]int, len(bars))
+	for i, series := range bars {
+		days := make([]int32, len(series))
+		idx := make(map[int32]int, len(series))
+		for j, bar := range series {
 			k := dayKey(bar.Date)
 			days[j] = k
 			if _, ok := idx[k]; !ok {
@@ -219,7 +237,8 @@ func dayKey(t time.Time) int32 {
 
 // barAt 返回 (symbol_idx, 绝对下标) 的 bar；不存在（越界/停牌/未上市）返回 false。
 func (bc *BarContext) barAt(symbolIdx, idx int32) (*domain.OHLCV, bool) {
-	if symbolIdx < 0 || int(symbolIdx) >= len(bc.Bars) {
+	bars := bc.activeBars()
+	if symbolIdx < 0 || int(symbolIdx) >= len(bars) {
 		return nil, false
 	}
 	if idx < 0 {
@@ -235,13 +254,13 @@ func (bc *BarContext) barAt(symbolIdx, idx int32) (*domain.OHLCV, bool) {
 		if !ok {
 			return nil, false
 		}
-		return &bc.Bars[symbolIdx][at], true
+		return &bars[symbolIdx][at], true
 	}
-	bars := bc.Bars[symbolIdx]
-	if int(idx) >= len(bars) {
+	series := bars[symbolIdx]
+	if int(idx) >= len(series) {
 		return nil, false
 	}
-	return &bars[idx], true
+	return &series[idx], true
 }
 
 // currentDate 返回当前 bar 的日期（UTC 零点）。
@@ -261,6 +280,14 @@ func (bc *BarContext) currentDate() (time.Time, bool) {
 // visibleSeriesLen 返回**可见长度**：日期 ≤ Axis[T] 的 bar 数（§7.1 硬约束）。
 // symbol scope 没有 Axis，可见长度 = min(len, T+1) —— 同样不暴露未来 bar。
 func (bc *BarContext) visibleSeriesLen(symbolIdx int32) int32 {
+	// I-V30.P5：接过 as-of 视图后，可见长度直接来自视图前缀 —— 不再靠
+	// T+1 算术「保证不越界」，而是 as-of 之后的数据不在手里。
+	if bc.pitBars != nil {
+		if symbolIdx < 0 || int(symbolIdx) >= len(bc.pitBars) {
+			return 0
+		}
+		return int32(len(bc.pitBars[symbolIdx]))
+	}
 	if symbolIdx < 0 || int(symbolIdx) >= len(bc.Bars) {
 		return 0
 	}

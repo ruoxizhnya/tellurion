@@ -44,6 +44,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"tellurion/pkg/sandbox"
 )
 
 // DefaultMaxMemory is the default per-instance memory limit (64 MB).
@@ -163,16 +165,38 @@ type WASMSandbox struct {
 	runtime Runtime
 	config  Config
 	log     zerolog.Logger
+	// pitAudit 是 as-of 视图的审计落地（I-V30.P5）。未注入时用
+	// sandbox.UnavailableAuditSink：越权拒绝照旧，但帧会带着「没留痕」失败。
+	pitAudit sandbox.AuditSink
 }
 
 // NewSandbox creates a WASMSandbox with the given runtime and config.
 // If config fields are zero, defaults are applied.
 func NewSandbox(runtime Runtime, config Config) *WASMSandbox {
 	return &WASMSandbox{
-		runtime: runtime,
-		config:  config.withDefaults(),
-		log:     zerolog.Nop(),
+		runtime:  runtime,
+		config:   config.withDefaults(),
+		log:      zerolog.Nop(),
+		pitAudit: sandbox.UnavailableAuditSink{},
 	}
+}
+
+// SetPITAuditSink 注入 PIT 越权审计的落地面（生产接 sandbox.PGAuditSink）。
+//
+// 传 nil 会退回 UnavailableAuditSink（写入恒失败），而不是静默丢弃审计。
+func (s *WASMSandbox) SetPITAuditSink(sink sandbox.AuditSink) {
+	if sink == nil {
+		sink = sandbox.UnavailableAuditSink{}
+	}
+	s.pitAudit = sink
+}
+
+// pitAuditSink 返回当前审计落地（永不为 nil）。
+func (s *WASMSandbox) pitAuditSink() sandbox.AuditSink {
+	if s.pitAudit == nil {
+		return sandbox.UnavailableAuditSink{}
+	}
+	return s.pitAudit
 }
 
 // SetLogger installs a logger for sandbox diagnostics.

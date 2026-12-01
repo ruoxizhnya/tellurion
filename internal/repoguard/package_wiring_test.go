@@ -101,13 +101,10 @@ var unwiredPackages = map[string]string{
 	// 不再有导入者。包本体留在 core（通用基础设施），agent 经 module 依赖使用。
 	"tellurion/pkg/sandbox/runner":      "copilot build 沙箱 runner；消费者（cmd/ai 的 adapter）已随 AI 拆仓迁入 agent 仓",
 	"tellurion/pkg/sandbox/staticcheck": "LLM 生成代码的 staticcheck 校验；消费者已随 AI 拆仓迁入 agent 仓",
-	// 2026-12-01（CORE-V2-W5-V30-P5P6）：pkg/sandbox **根包**是 I-V30.P5/P6 的沙箱 PIT
-	// 越权拒绝与审计落库（Frame / AuditSink / PITAuditLogDDL，Migration 075）。
-	// 查过判据：它确实零导入者（pkg/sandbox/wasm 里没有任何 PIT / audit 引用），
-	// 所以这是「能力先落、宿主未接」的**真实缺口**，不是判据过时，也不是已接线的误报。
-	// 接线条件：WASM 宿主的 on-bar 取数改走 sandbox.Frame（as-of 截断 + 四条越权拦截），
-	// 拒绝路径写 sandbox.pit_audit_log；接上后本条目会由本护栏报成陈旧并删除。
-	"tellurion/pkg/sandbox": "I-V30.P5/P6 沙箱 PIT 视图与越权审计落库；宿主侧（pkg/sandbox/wasm 的 on-bar 取数与审计写入）尚未接线",
+	// 2026-12-01（CORE-V2-W5-V30-P5P6）：pkg/sandbox **根包**已从本表移除 ——
+	// WASM 宿主的 on-bar 取数已改走 sandbox.Frame（as-of 截断），越权路径写
+	// sandbox.pit_audit_log（pkg/sandbox/wasm/pit_wiring.go），因此它有了生产
+	// 导入者。本护栏的规则在这里再次生效：白名单只列「当前无人用」的包。
 	// 2026-11-30（CORE-V2-P2A-A）：pkg/strategy/monitor 已从本表移除 —— 它重新
 	// 有了生产导入者（pkg/backtest 的 run 收尾监控），不再是死代码。这正是本
 	// 护栏「白名单条目一旦有人用就变陈旧、必须删掉」的那条规则在起作用。
