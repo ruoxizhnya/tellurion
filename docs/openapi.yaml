@@ -2608,6 +2608,89 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /api/risk/router_decision:
+    post:
+      tags: [Risk]
+      summary: V-42 routing decision (read-only)
+      description: |
+        Runs the assembled V-42 production pipeline on a real OHLCV range:
+
+        1. the server determines the market state with the same
+           `RiskManager.DetectRegime` used by the risk endpoints (external
+           `StatePayload` is not accepted);
+        2. the configured model artifact produces discrete option
+           probabilities, `BlendWeights`, and `PostProcessSteps()`-ordered
+           clipping;
+        3. the OOS gate and the four P6 preconditions (OOS gain, calibration,
+           latency budget, parameter pack) are evaluated.
+
+        A routing decision is **not** an order. `allocations` is present only
+        when every precondition passes and `Activate` produced an `Active`.
+        Missing model artifact or OHLCV store → `503`; an uncovered market
+        state → `422`; blockers are returned as explicit strings, never
+        silently downgraded to `enabled=true`.
+      operationId: routerDecision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [symbol, start_date, end_date, budget, tick]
+              properties:
+                symbol:
+                  type: string
+                  example: 600000.SH
+                start_date:
+                  type: string
+                  format: date
+                end_date:
+                  type: string
+                  format: date
+                budget:
+                  type: number
+                  description: Route budget; must be a positive integer multiple of `tick`.
+                  example: 1000000
+                tick:
+                  type: number
+                  description: Minimum budget increment (positive).
+                  example: 0.01
+      responses:
+        '200':
+          description: Routing decision (`allocations` is absent when `enabled=false`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  symbol:
+                    type: string
+                  regime:
+                    $ref: '#/components/schemas/MarketRegime'
+                  router:
+                    type: object
+                    description: Full decision log (state, probabilities, blend, gate, preconditions, blockers).
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: No OHLCV rows for the requested symbol/range.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Market state not determinable or not covered by the model artifact.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Router model artifact or OHLCV store not wired (fail-closed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   /api/risk/check_stoploss:
     post:
       tags: [Risk]

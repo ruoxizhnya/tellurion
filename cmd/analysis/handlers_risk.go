@@ -14,6 +14,7 @@ import (
 	"github.com/rs/zerolog"
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 	"tellurion/pkg/risk"
+	"tellurion/pkg/router"
 )
 
 import "tellurion/pkg/domain"
@@ -42,6 +43,14 @@ type RiskHandler struct {
 	// 返回 503，绝不把「读不到」渲染成「未接管」。
 	takeover      breakerTakeoverStore
 	takeoverScope string
+	// routerEngine 是 V-42 的生产启用管线（`I-V42.P1` / `I-V42.P6`）。
+	// nil = 未配置模型工件：决策端点 503，不返回候选权重，更不返回分配。
+	routerEngine routerDecisionEngine
+}
+
+// routerDecisionEngine 是 `*router.Pipeline` 的窄接口（便于 handler 单测）。
+type routerDecisionEngine interface {
+	Decide(req router.DecideRequest) (router.Decision, error)
 }
 
 // breakerTakeoverStore 是熔断接管只读面的最小依赖（*wiring.BreakerTakeoverStore
@@ -84,6 +93,13 @@ func (h *RiskHandler) WithBreakerTakeover(store breakerTakeoverStore, scope stri
 	return h
 }
 
+// WithRouterEngine 注入 V-42 的生产启用管线（`I-V42.P1` / `I-V42.P6`）。
+// engine 为 nil 时保持「未装配 ⇒ 503」，绝不返回「未启用但可执行」的权重。
+func (h *RiskHandler) WithRouterEngine(engine routerDecisionEngine) *RiskHandler {
+	h.routerEngine = engine
+	return h
+}
+
 // RegisterRoutes wires the risk endpoints under /api/risk on the
 // supplied router group. The legacy root-level paths
 // (/calculate_position, /detect_regime, /check_stoploss, /risk_metrics)
@@ -99,6 +115,9 @@ func (h *RiskHandler) RegisterRoutes(router *gin.Engine) {
 		riskGroup.GET("/metrics", h.riskMetrics)
 		// V-36.P3：接管态只读面（没有 legacy 根路径 —— 这是新增事实面）。
 		riskGroup.GET("/breaker", h.breakerTakeover)
+		// V-42.P1/P6：路由决策只读面（模型工件 → 后处理 → 门禁 → Activate → Route）。
+		// 没有 legacy 根路径：这是新的生产事实面，不是旧 risk 服务的兼容别名。
+		riskGroup.POST("/router_decision", h.routerDecision)
 	}
 
 	// Legacy compatibility routes — original cmd/risk/main.go
@@ -256,6 +275,124 @@ func (h *RiskHandler) detectRegimeByRange(c *gin.Context, ctx context.Context, r
 		return
 	}
 	c.JSON(http.StatusOK, regime)
+}
+
+// routerDecisionRequest 是 V-42 路由决策的线上形状。
+//
+// 它刻意不接受外部 `StatePayload`（设计：外部状态默认禁止）。状态由服务端在
+// 真实行情区间上用同一个 `RiskManager.DetectRegime` 算出来；调用方只给标的、
+// 区间、预算与最小变动单位。
+type routerDecisionRequest struct {
+	Symbol    string  `json:"symbol" binding:"required"`
+	StartDate string  `json:"start_date" binding:"required"`
+	EndDate   string  `json:"end_date" binding:"required"`
+	Budget    float64 `json:"budget" binding:"required"`
+	Tick      float64 `json:"tick" binding:"required"`
+}
+
+// routerDecision 是 V-42 的生产启用链读面。
+//
+// 失败口径（不伪装成「没有决策」）：
+//   - 模型工件未装配 ⇒ 503；
+//   - 取数面未接线 ⇒ 503；区间无行 ⇒ 404；
+//   - 状态不可判 / 模型未覆盖该状态 ⇒ 422；
+//   - 预算/步长非法 ⇒ 400；
+//   - 任一启用条件不成立 ⇒ 200 + enabled=false + blockers 逐条点名，
+//     allocations 缺席（没有通过四条件的权重不得变成预算）。
+func (h *RiskHandler) routerDecision(c *gin.Context) {
+	if h.routerEngine == nil {
+		httpserver.Fail(c, http.StatusServiceUnavailable,
+			"V-42 router model not configured (router.model_path is empty); no routing decision is produced")
+		return
+	}
+	if h.manager == nil {
+		httpserver.Fail(c, http.StatusServiceUnavailable,
+			"risk manager not wired; market state cannot be determined")
+		return
+	}
+	if h.ohlcv == nil {
+		httpserver.Fail(c, http.StatusServiceUnavailable,
+			"OHLCV store unavailable for router_decision; cannot determine market state")
+		return
+	}
+
+	var req routerDecisionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpserver.Fail(c, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	startDate, err := time.Parse("2006-01-02", req.StartDate)
+	if err != nil {
+		httpserver.Fail(c, http.StatusBadRequest, "invalid start_date: use YYYY-MM-DD")
+		return
+	}
+	endDate, err := time.Parse("2006-01-02", req.EndDate)
+	if err != nil {
+		httpserver.Fail(c, http.StatusBadRequest, "invalid end_date: use YYYY-MM-DD")
+		return
+	}
+	if startDate.After(endDate) {
+		httpserver.Fail(c, http.StatusBadRequest, "start_date must not be after end_date")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+
+	rows, err := h.ohlcv.GetOHLCV(ctx, req.Symbol, startDate, endDate)
+	if err != nil {
+		h.logger.Error().Err(err).Str("symbol", req.Symbol).
+			Str("start_date", req.StartDate).Str("end_date", req.EndDate).
+			Msg("router_decision range query failed")
+		httpserver.FailCause(c, http.StatusInternalServerError, "failed to load OHLCV for router_decision", err)
+		return
+	}
+	if len(rows) == 0 {
+		httpserver.Failf(c, http.StatusNotFound,
+			"no OHLCV rows for symbol %q between %s and %s", req.Symbol, req.StartDate, req.EndDate)
+		return
+	}
+
+	regime, err := h.manager.DetectRegime(ctx, rows)
+	if err != nil {
+		httpserver.Error(c, http.StatusInternalServerError, err)
+		return
+	}
+	trend := strings.TrimSpace(regime.Trend)
+	volatility := strings.TrimSpace(regime.Volatility)
+	if trend == "" || volatility == "" {
+		httpserver.Fail(c, http.StatusUnprocessableEntity,
+			"market state is not determinable (trend/volatility is empty); router does not fall back to a default state")
+		return
+	}
+	state := trend + "|" + volatility
+
+	decision, err := h.routerEngine.Decide(router.DecideRequest{
+		State:  state,
+		Budget: req.Budget,
+		Tick:   req.Tick,
+	})
+	switch {
+	case err == nil:
+	case errors.Is(err, router.ErrUnknownState):
+		httpserver.Fail(c, http.StatusUnprocessableEntity, err.Error())
+		return
+	case errors.Is(err, router.ErrInvalidBudget), errors.Is(err, router.ErrInvalidTick):
+		httpserver.Fail(c, http.StatusBadRequest, err.Error())
+		return
+	case errors.Is(err, router.ErrModelNotConfigured):
+		httpserver.Fail(c, http.StatusServiceUnavailable, err.Error())
+		return
+	default:
+		httpserver.Error(c, http.StatusInternalServerError, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"symbol": req.Symbol,
+		"regime": regime,
+		"router": decision,
+	})
 }
 
 // checkStopLossRequest mirrors the original cmd/risk request shape.

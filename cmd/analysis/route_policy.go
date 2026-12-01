@@ -60,6 +60,9 @@ var analysisRoutePolicy = authz.Policy{
 		"POST /api/risk/calculate_position", // 仓位计算：纯函数，不落库
 		"POST /api/risk/check_stoploss",     // 止损判定：纯函数
 		"POST /api/risk/detect_regime",      // regime 识别：纯函数
+		// V-42.P1/P6：路由决策只读面 —— 只读行情、只算权重与门禁账，不写库、
+		// 不下单。模型工件未装配时 503；未通过四条件时 allocations 缺席。
+		"POST /api/risk/router_decision",
 		// legacy 别名与上面三条同一 handler，**不能**因为「旧路径」就另立口径。
 		"POST /calculate_position",
 		"POST /check_stoploss",

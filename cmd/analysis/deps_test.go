@@ -45,6 +45,8 @@ func TestServerDeps_HasExpectedFields(t *testing.T) {
 		"PluginLoader",
 		"AuthSvc",
 		"RiskManager",
+		// V-42.P1（I-V42.P6）：模型工件 → 后处理 → 门禁 → Activate → Route 的生产管线。
+		"RouterEngine",
 		// P1a④（ODR-075 D1）：手工下单的同步裁决闸门。
 		"RiskGate",
 		// V-42.P4（E-V42-7）：带 as-of 的参考价取数口 + 交易日历（输入新鲜度）。

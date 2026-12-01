@@ -39,17 +39,11 @@ func Route(b Blend, budget, tick float64) ([]Allocation, error) {
 	if err := b.Verify(); err != nil {
 		return nil, err
 	}
-	if math.IsNaN(tick) || math.IsInf(tick, 0) || tick <= 0 {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidTick, tick)
-	}
-	if math.IsNaN(budget) || math.IsInf(budget, 0) || budget <= 0 {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidBudget, budget)
+	if err := validateBudgetTick(budget, tick); err != nil {
+		return nil, err
 	}
 	raw := budget / tick
 	units := math.Round(raw)
-	if math.Abs(raw-units) > 1e-9*math.Max(1, math.Abs(raw)) {
-		return nil, fmt.Errorf("%w: budget=%v tick=%v 不是整数倍", ErrInvalidBudget, budget, tick)
-	}
 	total := int64(units)
 	if total <= 0 {
 		return nil, fmt.Errorf("%w: budget=%v 不足一个 tick", ErrInvalidBudget, budget)
@@ -101,3 +95,26 @@ func Total(alloc []Allocation) float64 {
 	}
 	return sum
 }
+
+// validateBudgetTick 是预算/步长的唯一校验口。
+//
+// `Route` 与 `Pipeline.Decide` 共用它：决策管线在**未启用**时也要对非法预算返回
+// 400，而不是因为「反正不路由」就把错误输入放过去。
+func validateBudgetTick(budget, tick float64) error {
+	if math.IsNaN(tick) || math.IsInf(tick, 0) || tick <= 0 {
+		return fmt.Errorf("%w: %v", ErrInvalidTick, tick)
+	}
+	if math.IsNaN(budget) || math.IsInf(budget, 0) || budget <= 0 {
+		return fmt.Errorf("%w: %v", ErrInvalidBudget, budget)
+	}
+	raw := budget / tick
+	units := math.Round(raw)
+	if math.Abs(raw-units) > 1e-9*math.Max(1, math.Abs(raw)) {
+		return fmt.Errorf("%w: budget=%v tick=%v 不是整数倍", ErrInvalidBudget, budget, tick)
+	}
+	if int64(units) <= 0 {
+		return fmt.Errorf("%w: budget=%v 不足一个 tick", ErrInvalidBudget, budget)
+	}
+	return nil
+}
+

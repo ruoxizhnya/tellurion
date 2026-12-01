@@ -10,7 +10,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 >
 > 状态：`⬜ 待做` / `🔶 进行中` / `⛔ 阻塞（有未解除前置）` / `⏸ 挂起（外部依赖或已裁决暂不实施；**不计入开放项**，重开须另立单并满足该条「重开条件」）` / `❌ 作废（主任裁决不做或前提证伪；**不计完成、不计入开放项**，留裁决记录）` / `✅ 完成（附日期，随即移入归档）`
 
-> **挂起计数（判据维护，勿手改）**：§一 9 · §二 0 · §三 0 · §四 0 · §五 0 · §六 5 · 合计 14
+> **挂起计数（判据维护，勿手改）**：§一 8 · §二 0 · §三 0 · §四 0 · §五 0 · §六 5 · 合计 13
 > 口径 = 各分区内 `### ` 条目标题含 `⏸` 的条数；判据 = `internal/repoguard/tasks_census_test.go`，手改数字一位即红并点名差在哪几条。下方 2026-11-12 的「18 条」是历史审计快照，不作现状读。
 
 > **台账口径订正（2026-11-12 复核查出）**：
@@ -315,7 +315,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **未覆盖（如实）**：guest 的 import 面不带时间戳（只有 t_offset），真实越权只能由**宿主** as-of 视图构造（本单按此证）；审计写入失败导致 run 失败沿用沙箱既有语义（`Frame.Close`），本单未改；未跑活栈 e2e（本机栈与真库不是同一套）。
   - **核查记录（2026-12-01）**：`git grep "wasm.NewSandbox("` 生产调用仅 `pkg/backtest/wasm_signal_provider.go:140`；`git grep "sandbox.NewFrame("` 生产调用仅 `pkg/sandbox/wasm/pit_wiring.go:59`（宿主内部，每 bar 建帧）；无其它入口。接单前默认 sink 为 `UnavailableAuditSink`，越权会拒绝并让帧失败（`Frame.Close` 报审计失败），但**不写库**。
 
-### CORE-V2-W5-V42-ROUTER-PROD-WIRING · `pkg/router` 的生产接线（后处理顺序 + 启用凭证）[P1] ⏸ 2026-12-01
+### CORE-V2-W5-V42-ROUTER-PROD-WIRING · `pkg/router` 的生产接线（后处理顺序 + 启用凭证）[P1] ✅ 2026-12-01
 
 > 档 5（v2 门禁）· 来源：2026-12-01 上级裁决「先查清生产侧有没有定义好的接线位置：有就按设计的两个唯一来源接；没有就登记事实与重开条件，不造假入口」· 前置：`pkg/router` 能力已落（`49d303c` 融合腿、`c5295c0` 后处理定序与启用门禁）
 
@@ -329,7 +329,16 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   1. `I-V42.P4` 的四闸门顺序在 `pkg/risk` 单点落地并版本化（含判据 `TestPostprocessOrder`，顺序变更可被检出）；
   2. 出现第一个生产 `Blend` 生产者（`V-42.P1` 或 `I-V42.P2` 的产物进入生产路径）。
 - **核查记录（2026-12-01）**：`git grep "tellurion/pkg/router"` 只命中白名单与报告；`pkg/risk` 无归一/上限/取整/再归一链（全仓 `math.Round(<weight>/grid)` 只命中 `pkg/router/postprocess.go:153`）；champion 阶段闸门消费的是策略登记面投来的 `OOSConclusion`（`internal/champion/stage_gate.go:113-125`、`cmd/analysis/handlers_champion.go:235-239`），不是 `router` 的 OOS 报告与启用凭证。
-- **重开条件①已满足（2026-12-01）**：`I-V42.P4` 的闸门顺序已在 `pkg/risk` 单点落地并版本化（`GateOrderSteps()` 唯一顺序源 + `gate-order-v1` + `GateOrderHash()`，判据 `TestPostprocessOrder`/`TestGateOrderGolden`，裁决见 `docs/design/adr-046-amendment-gate-order.md`）。**条目仍挂起**：重开条件②（生产 `Blend` 生产者）未成立，不得据此解挂。
+- **重开条件①已满足（2026-12-01）**：`I-V42.P4` 的闸门顺序已在 `pkg/risk` 单点落地并版本化（`GateOrderSteps()` 唯一顺序源 + `gate-order-v1` + `GateOrderHash()`，判据 `TestPostprocessOrder`/`TestGateOrderGolden`，裁决见 `docs/design/adr-046-amendment-gate-order.md`）。该条已由下方施工记录解挂（重开条件②以「先建生产 `Blend` 生产者」的方式落地）。
+- **施工记录（2026-12-01，重开条件②）**：
+  - **生产端（`I-V42.P1`）**：新增 [`pkg/router/model.go`](pkg/router/model.go) / [`runtime.go`](pkg/router/runtime.go)。模型工件是**数据**（`spec.carrier/runtime/version/weights_source/weights_digest/hardware/latency_budget_ms` + `options` + `states` + 冻结 `validation`/`calibration`/`parameter_pack`），严格 JSON 解码；`Runtime.Produce(state)` 按状态取离散概率，经 `BlendWeights`（λ=0，模型先验）与 `PostProcess`（唯一顺序源）产出候选权重，并记录延迟是否在预算内。状态键由调用方传入，未覆盖一律 `ErrUnknownState`，不回落默认模型。
+  - **启用链（`I-V42.P6`）**：新增 [`pkg/router/pipeline.go`](pkg/router/pipeline.go)。唯一顺序：推理 → `PostProcess` → `Gate`（三条判据）→ 四条件（OOS/校准/延迟/参数包）→ `Activate` → `Active.Route`；另加「冻结报告权重摘要 == 当前后处理权重摘要」防止验证后改模型。任一条件缺失返回 `enabled=false` + 逐条 `blockers`，`allocations` 缺席；`Activate` 仍是唯一产出 `Active` 的入口。
+  - **生产装配**：新增 [`cmd/analysis/wiring/router_model.go`](cmd/analysis/wiring/router_model.go)，`router.model_path`（`ROUTER_MODEL_PATH`）为空 = 未配置；配置了但工件不合法 = 启动失败。新增只读 `POST /api/risk/router_decision`（[`handlers_risk.go`](cmd/analysis/handlers_risk.go)）：服务端用同一 `RiskManager.DetectRegime` 在真实行情区间上判定状态（**不接受外部 `StatePayload`**），再调启用链；模型未装配/取数面未接线 503、无行情 404、状态不可判或未覆盖 422、预算/步长非法 400。路由策略/能力表/OpenAPI 已同步。
+  - **分层裁决（为什么选只读决策面，而不是 `pkg/risk/manager.go` 仓位链）**：`pkg/router` 的 `Blend` 是对「选项」的组合权重，`manager.CalculatePosition` 是单信号权重，两者不是同一对象；更关键的是 P6 第四条件（V2 参数包存在）在本仓**没有生产目录**，接进仓位链等于绕过第四条件并把 V1 基线改成「未验证的路由权重」。因此本单只让生产端与门禁在只读决策面真实跑起来，执行面仍只认 `Active`；不伪造参数包，也不为了摘护栏条目造一个装饰性消费者。
+  - **启用现状（诚实口径）**：装配层当前传 `packs=nil`（没有参数包目录），因此 `parameter_pack` 条件恒为 false、`enabled=false`、`allocations` 缺席 —— 这是设计 §V-42 P6 的真实状态，不是遗漏。四条件齐全时 `Activate`/`Route` 可工作，已有夹具用例覆盖；生产要真正启用，仍需 V2 参数包目录（以及工件携带的真实 OOS/校准证据）。本单**没有**随仓发布默认模型工件：没有 `router.model_path` 时端点 503。
+  - **护栏**：[`internal/repoguard/package_wiring_test.go`](internal/repoguard/package_wiring_test.go) 已删除 `tellurion/pkg/router` 条目；生产导入者 = `cmd/analysis` 的装配与决策端点，`TestEveryPackageHasAConsumer` 保持绿。
+  - **破坏验证（独立 worktree `%TEMP%\wt-router-verify`，逐刀改坏→跑→还原并核对 SHA256）**：① `PostProcessSteps()` 的 cap/round 对调 → `TestPostProcessOrderIsPinned`、`TestPostProcessFixedOrderNumbers`、`TestRuntimeProducePostProcessOrderAndWeights`、`TestPipelineEnableRequiresAllConditions` 红；② 删 `Activate` 的 `Enabled()` 检查 → `TestActivateRejectsDisabledEnablement` 红；③ `parameterPackCondition` 在无目录时返回 true → `TestPipelineRefusesWithoutPackCatalog` 红；④ 跳过冻结权重摘要比对 → `TestPipelineRefusesWhenConditionsMissing/validation_digest_stale` 红；⑤ 忽略延迟预算 → `TestPipelineRefusesLatencyOverBudget` 红；⑥ 放行概率合计≠1 → `TestModelArtifactValidation/probabilities_do_not_sum_to_1` 红。
+  - **验证**：`go test ./pkg/router ./internal/repoguard`、`SKIP_DB_TESTS=1 go test ./cmd/analysis/...` 绿；全量 `go test ./...` 在独立 worktree 运行（共享工作树有另一会话未跟踪的空文件 `pkg/backtest/walkforward/zz_golden_tmp_test.go` 阻断编译，未触碰）。
 
 ### CORE-V2-V17-ARRIVAL-LEDGER-WRITE · 实盘订单 → 权威账本的写点 [P1] ✅ 2026-12-01（`0a2b03a`）
 

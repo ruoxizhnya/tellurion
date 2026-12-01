@@ -233,6 +233,14 @@ func main() {
 	ds := buildDataServices(store, engine, ak.Wiring.Adapter, logger, newEngine, m, marketRouter)
 	pluginLoader := initStrategyAndPlugins(v, logger)
 
+	// V-42.P1（E-V42-5）：生产模型工件的装配。`router.model_path` 为空 =
+	// 未配置（决策端点 503）；配置了但工件不合法 = 启动失败（不带坏工件跑）。
+	// 参数包目录当前没有生产来源，传 nil：P6 第四条件保持 false，Activate 拒绝。
+	routerEngine, err := wiring.BuildRouterRuntime(v, logger, nil)
+	if err != nil {
+		logger.Fatal().Err(err).Msg("invalid router.model_path config")
+	}
+
 	// AI 拆仓阶段 1（ADR-027 §5 第 8 步前置切片）：Copilot / pipeline /
 	// explore / tools 四族 handler 随 ai-service 迁出，本服务对这四族
 	// 路由改 HTTP 反代（见 handlers_ai_proxy.go），前端零改动。装配侧
@@ -251,6 +259,7 @@ func main() {
 		PluginLoader:    pluginLoader,
 		AuthSvc:         authSvc,
 		RiskManager:     riskManager,
+		RouterEngine:    routerEngine,
 		RiskGate:        ak.Wiring.RiskGate,
 		QuoteReader:     ak.Wiring.PortfolioReader,
 		TradingCalendar: ak.Wiring.Adapter,
@@ -528,6 +537,10 @@ func registerRoutes(router *gin.Engine, deps *ServerDeps) {
 	// 启动时也读一次并落日志：重启后进程必须知道自己是否仍在接管态；unknown 要
 	// 响亮记录（不是「干净启动」）。
 	riskHandler := NewRiskHandler(deps.RiskManager, deps.Logger)
+	// V-42.P1/P6：只有装配了模型工件才挂决策引擎；nil 时端点 503，不伪造决策。
+	if deps.RouterEngine != nil {
+		riskHandler.WithRouterEngine(deps.RouterEngine)
+	}
 	if deps.Store != nil {
 		takeoverStore := wiring.NewBreakerTakeoverStore(deps.Store)
 		riskHandler.WithBreakerTakeover(takeoverStore, risk.TakeoverScopeDefault)

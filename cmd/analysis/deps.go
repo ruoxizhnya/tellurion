@@ -71,6 +71,11 @@ type ServerDeps struct {
 	// RiskManager — in-process risk manager (P1-15, /api/risk/*).
 	RiskManager *risk.RiskManager
 
+	// RouterEngine — V-42 `I-V42.P1` 的生产启用管线（模型工件 → 后处理 → 门禁 →
+	// Activate → Route）。nil = 未配置 `router.model_path`：决策端点 503，
+	// 不返回候选权重，更不返回分配。
+	RouterEngine routerDecisionEngine
+
 	// RiskGate — 订单报送前的同步裁决闸门（P1a④，ODR-075 D1）。
 	// 手工下单（POST /api/execution/orders）在调用 trader 之前必须过它；
 	// nil = 未装配 —— 该端点 fail-closed 返回 503，不做无闸门报送。
