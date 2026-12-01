@@ -1,0 +1,61 @@
+# E-V32-3 · 盘前缺数据保守降级（I-V32.P5）破坏验证
+
+- 条目：I-V32.P5 `pkg/risk/overnight.go`（`Policy.ApplyOvernightDegrade`）
+- 判据命令：`go test ./pkg/risk -run TestOvernightDegrade -v`
+- 验证环境：**独立 worktree** `%TEMP%\wt-v31`（`git worktree add` 于基线 `e74771a`，
+  注入本次改动后在副本内变异），共享工作树只留终态。
+- 验证日：2026-12-01
+
+## 这条钉什么
+
+「隔夜数据缺失 ⇒ 保守降仓，不是放行」在行为层的可验证面：
+
+1. `halt` 把当日仓位上限降为 0；`degrade` 按乘数下调（(0,1]，等于加仓的值被词典拒）；
+2. `conservative_default` 缺省取最保守的 halt（少写字段不会少降一档险）；
+3. 数据齐备时不降级（恢复需数据恢复）；
+4. 降级必须留痕：触发者、缺失项、时点、降前/降后上限缺一即拒绝执行；
+5. 未配置 `overnight_budget` 时拒绝调用（缺数据不得当作无规则放行）。
+
+## 两处变异（各自注入、跑完即还原）
+
+1. **降级乘数恒为 1（等于放行）**：`multiplier := p.Overnight.ConservativeCapMultiplier()` →
+   `multiplier := 1.0` ⇒ halt / degrade / 缺省姿态三条子用例红（仓位上限未下调）。
+2. **跳过触发者审计校验**：`if record.TriggeredBy == "" {` → `if false {`
+   ⇒ 无触发者的降级被放行，`降级留痕不完整 ⇒ 拒绝执行` 子用例红。
+
+## 四要素留痕
+
+```
+pkg/risk/overnight.go   baseline sha256: 4A8362EAFD5E97EDA71AB38DBBB1B5881E37A378F9F901A8AC33523985AC3815
+
+===== M1 / multiplier forced to 1 (allow) : exit 1 =====
+--- FAIL: TestOvernightDegrade (0.00s)
+    --- FAIL: TestOvernightDegrade/halt：缺数据_⇒_仓位上限降为_0，不是放行 (0.00s)
+        overnight_degrade_test.go:64: halt 必须把当日仓位上限降为 0
+        overnight_degrade_test.go:65: 降级只能朝保守方向
+    --- FAIL: TestOvernightDegrade/degrade：缺数据_⇒_按乘数降仓 (0.00s)
+    --- FAIL: TestOvernightDegrade/conservative_default_缺省_⇒_最保守的_halt (0.00s)
+FAIL
+FAIL	tellurion/pkg/risk
+
+===== M1 restore =====
+overnight.go sha256: 4A8362EAFD5E97EDA71AB38DBBB1B5881E37A378F9F901A8AC33523985AC3815
+逐字节一致（与 baseline 相同）
+
+===== M2 / skip triggered_by audit check : exit 1 =====
+--- FAIL: TestOvernightDegrade (0.00s)
+    --- FAIL: TestOvernightDegrade/降级留痕不完整_⇒_拒绝执行 (0.00s)
+        overnight_degrade_test.go:120: 没有触发者的降级不可审计
+FAIL
+FAIL	tellurion/pkg/risk
+
+===== M2 restore =====
+overnight.go sha256: 4A8362EAFD5E97EDA71AB38DBBB1B5881E37A378F9F901A8AC33523985AC3815
+逐字节一致（与 baseline 相同）
+
+===== 复绿 =====
+go test ./pkg/risk -run TestOvernightDegrade -v
+PASS
+ok  	tellurion/pkg/risk
+exit 0
+```

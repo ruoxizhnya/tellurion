@@ -38,6 +38,9 @@ type Policy struct {
 	// Blacklist 是 `governance_blacklist` 可选族（V-31.P4 / ADR-046 D1）。
 	// nil = 本部署未启用黑名单；非 nil 时任何解析/读取失败都必须 fail-closed。
 	Blacklist *BlacklistPolicy
+	// Overnight 是 `overnight_budget` 可选族（V-32.P4/P5 / ADR-046 D1）。
+	// nil = 本部署未启用隔夜预算；非 nil 时缺数据按 conservative_default 降仓。
+	Overnight *OvernightPolicy
 }
 
 // DefaultRiskManagerConfig 是未接入 risk 服务时的出厂值（原 config 默认值）。
@@ -132,6 +135,7 @@ func PolicyFromSnapshot(data []byte) (Policy, error) {
 		takeProfit takeProfitParams
 		regime     regimeParams
 		blacklist  *BlacklistPolicy
+		overnight  *OvernightPolicy
 		seen       = map[contractsrisk.RuleType]bool{}
 	)
 	for _, r := range snap.Rules {
@@ -156,6 +160,8 @@ func PolicyFromSnapshot(data []byte) (Policy, error) {
 		case contractsrisk.RuleTypeGovernanceBlacklist:
 			// 可选族（ADR-046 D1）：出现即严格解析；失败不回落成「未启用」。
 			blacklist, err = parseBlacklistPolicy(r)
+		case contractsrisk.RuleTypeOvernightBudget:
+			overnight, err = parseOvernightPolicy(r.Params)
 		default:
 			// Snapshot.Verify 已拒未知类型；这里只是防御式穷尽。
 			err = fmt.Errorf("unknown rule type %q", r.Type)
@@ -198,6 +204,7 @@ func PolicyFromSnapshot(data []byte) (Policy, error) {
 		RiskRulesHash: snap.RiskRulesHash,
 		Scope:         scope,
 		Blacklist:     blacklist,
+		Overnight:     overnight,
 	}
 	if err := p.Validate(); err != nil {
 		return Policy{}, err
@@ -240,6 +247,11 @@ func (p Policy) Validate() error {
 	}
 	if p.Blacklist != nil {
 		if err := p.Blacklist.Validate(); err != nil {
+			return err
+		}
+	}
+	if p.Overnight != nil {
+		if err := p.Overnight.Validate(); err != nil {
 			return err
 		}
 	}

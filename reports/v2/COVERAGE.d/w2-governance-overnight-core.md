@@ -19,3 +19,7 @@ E-V31-3 / E-V32-3 在设计 §3 的验收物就是 `go test -run` 自身。
 - `E-V31-3` — 回测名单 PIT：决策时点早于名单 `as_of` 即报错（事后名单不得回灌）；
   条目按公告时间生效；未生效/过期/已移除不拦截；畸形名单与不可判时点一律报错
   （`pkg/backtest` 入口 `TestBlacklistPIT`，破坏验证留痕）
+- `E-V32-3` — 盘前缺数据保守降级：`halt` 降为 0、`degrade` 按乘数降仓，
+  缺省姿态取最保守 halt；数据齐备不降级；触发者/缺失项/时点缺一即拒绝；
+  未配置规则时拒绝调用（缺数据不当放行）；`ApplyOvernightDegrade` 返回审计记录
+  （`pkg/risk` 入口 `TestOvernightDegrade`，破坏验证留痕）
