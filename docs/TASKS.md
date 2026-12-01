@@ -239,6 +239,23 @@ verified-by: 2026-12-01 V2.0 W0 core 侧 14 条落地（`3162b50`…`191015f`，
   - 运行时复验（重建镜像 + recreate 一套新栈，admin 口令与 token 未保留、按 runbook §5.1 重建即可）：单窗 `HTTP=200 SIZE=2095`、多窗 `200 SIZE=16284`、小票池 `200 SIZE=33458`（5 窗），`avg_degradation=null` + `{"metric":"avg_degradation","reason":"train_sharpe ≈ 0 ⇒ 分母 ≈ 0 ⇒ 比值无定义"}`，`windows[0].oos_vs_train=null` 且带自己的清单。修复前同一台栈上三种形状全部 `200 + Content-Length: 0`。
   - 证据：`reports/realauth-2026-12-01/summary.md` §6 与 `wf-verify.log`。
 
+### CORE-WALKFORWARD-LEAKAGE-ENTRY · 生产 WFA 入口：隔离带强制 + 服务端测试窗锁 + 报告自证（含跨仓消费者破坏性变更）[P1] 🔶 core 腿已落，消费方待跟
+
+> 来源：2026-12-01 对抗复核（临时仓 `tw-adv-v27` @ `40b8151`，`adv_purge_embargo_test.go` / `adv_oos_lock_test.go`）· 依赖：无
+
+- **① 目标**：`POST /api/walkforward` 与 `/api/batch` 的 walk-forward 一律带**真**隔离带；未锁定测试窗的 WFA 报告不得声称「OOS 有效」；批量侧 WFA 失败必须是**任务失败**。
+- **② 上下文（三处 fail-open）**：(a) `cmd/analysis/handlers_walkforward.go` 与 `pkg/backtest/batch/batch.go` 都不设 `PurgeEmbargo`/`TestWindowLock` ⇒ 所有真实 WFA 报告折间 gap 恒为 0；(b) `batch.runSingleTask` 把 `wfErr` 只写成一条 Debug（"Walk-forward skipped for this task"）后任务仍 completed ⇒ 泄漏触发的作废退化成「少一份报告」；(c) 锁可选且可重铸 —— `OOSLock.Digest` 是无密钥自算指纹，客户端把 `test_days` 改大后重铸一把自洽的锁，`Verify` 照样放行。
+- **③ 要求**：① 缺隔离带（缺字段 / 两项皆 0 / 负数）⇒ 400 且不产出报告，不代填魔数默认值；② 测试窗锁由服务端按同一份交易日历签发并进程内登记，**不接受客户端递交的锁**（带 `test_window_lock` 直接 400），同一身份（策略⊕股票池⊕起止日期）改参即拒；③ 每份报告带 `leakage_control` 自证块（生效隔离带 + 来源、锁 Digest/折数/签发时间、`oos_valid`/`oos_status`）；④ 批量 `run_walk_forward=true` 要求 `wf_purge_days + wf_embargo_days ≥ 1`，批量不签发锁 ⇒ 结果显式 `oos_valid=false`/`unlocked` + 警告；⑤ WFA 任一失败（含引擎未装配、股票池为空、日历取不到）⇒ 该任务 `failed`。
+- **④ 约束与非目标**：只动 `cmd/analysis`、`pkg/backtest/batch`、`docs/openapi.yaml` 与对应测试；不动 `pkg/ledger` / `pkg/risk` / `pkg/mining` / `internal/repoguard/**` / `pkg/backtest/walkforward`；不引入存储（`walk_forward_reports` 持久化已退役）；不改回测数值语义。
+- **⑤ 验收（可机械执行）**：`TestADV_BandCanNeverBeSkippedSilently`（隔离带缺失/为 0/为负 ⇒ 400 且零窗口请求）、`TestADV_LockOmission_CannotBypass`（摘掉锁的改参请求仍被拒且不再跑窗口）、`TestADV_LockForgery_ClientLockRejected`（库内自洽的伪造锁 ⇒ 入口 400）、`TestADV_BandAndLockAreAttested`（报告 Digest 与同日历同参数独立算出的锁一致）、`TestADV_BatchWalkForwardRequiresBand` / `...FailureFailsTask` / `...BandIsAppliedAndUnlocked` 常驻绿；破坏验证：去掉 handler 的 `purge_embargo` 守卫 ⇒ 隔离带用例复红，把批量 `wfErr` 改回 Debug ⇒ 任务失败用例复红（临时 worktree 内做，共享树只留终态）。
+- **⑥ 边界 / 跨仓消费方（破坏性变更）**：`POST /api/walkforward` 现在要求 `purge_embargo`、带 `test_window_lock` 直接 400；`/api/batch` 的 `run_walk_forward=true` 需要 `wf_purge_days`/`wf_embargo_days`。**待跟**：`tellurion-ui:UI-WALKFORWARD-LEAKAGE-ENTRY`（`web/src/pages/WalkForwardBatch.vue` 的 `handleWalkForward` 未带 `purge_embargo`；批量 tab 未带 `wf_purge_days`/`wf_embargo_days`）、`tellurion-agent:AGENT-WALKFORWARD-LEAKAGE-ENTRY`（`pkg/ai/tools/builtin/walkforward_tool.go` 未带 `purge_embargo`，部署后该工具会 400）。core 侧不改这两仓；锁记录的已知边界（进程内存、重启后首跑重签、身份键不含 `strategy_params`/数据版本）写进 openapi 与代码注释。
+
+- **施工记录（2026-12-01，`e4e13ac`）**：`cmd/analysis/walkforward_leakage.go` 新增自证块与服务端锁登记（`LeakageControl` / `oosLockRegistry`：按身份签发、复判、失败回滚）；`handlers_walkforward.go` 强制 `purge_embargo`（缺/0/负 ⇒ 400）、拒收客户端 `test_window_lock`、成功响应并入 `leakage_control`（先让报告自己的 `MarshalJSON` 处理 NaN/Inf，再挂自证块，不破坏 `null + undefined_metrics` 口径）；`pkg/backtest/batch` 增 `wf_purge_days`/`wf_embargo_days` 与 `Run` 守卫、WFA 失败判任务失败、结果带未锁定自证块。
+  - **判据（实跑）**：`go test ./pkg/backtest/batch/ ./cmd/analysis/ -count=1` → `ok 0.129s` / `ok 6.696s`（含 `TestADV_BandCanNeverBeSkippedSilently` / `TestADV_LockOmission_CannotBypass` / `TestADV_LockForgery_ClientLockRejected` / `TestADV_BandAndLockAreAttested` / `TestADV_BatchWalkForward*`）。
+  - **破坏验证（临时 worktree `tw-leak-verify` @ `e4e13ac`，用完即删，共享树只留终态）**：① 把 handler 的 `purge_embargo` 守卫拆掉 ⇒ `TestADV_BandCanNeverBeSkippedSilently` 复红（缺隔离带的请求从 400 变 500）；② 把 `runSingleTask` 的 `wfErr` 改回「只记 Debug、照常 completed」⇒ `TestADV_BatchWalkForwardFailureFailsTask` 与 `...ConfigMissingIsTaskFailure` 复红（`got "completed"`）。两处逐字节还原后复绿。
+  - **顺带发现（登记不实施，属 contracts 仓）**：`domain.WalkForwardParams` 没有 json tag，`encoding/json` 只做大小写不敏感匹配 ⇒ 原 handler 直接绑 `backtest.WalkForwardRequest` 时，openapi/前端/agent 发的 `walk_forward_params`（snake_case）**整段被静默丢弃**、按默认 250/60/60 跑。本单在 handler 侧新增线上形状 DTO（`walkForwardRequestPayload`）显式绑定，使「请求里写的窗口参数」真的生效；contracts 加 tag 属另一仓，未动。
+
+
 ### CORE-S1-EXIT-EVIDENCE · S1 出口整链验收：无人干预连续 100 次实验 [P1] ⏸ 前置不成立（等隔离全栈 + LLM 配额）
 
 > 档 2（产品设计）· 来源：01-product-design P1-1 · 顺序 2-1 · 依赖：agent 探索循环、data 数据面、risk、orchestration；开工前先证伪 LLM 配额与数据覆盖
