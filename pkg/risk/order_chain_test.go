@@ -184,6 +184,44 @@ func TestFreshnessGate(t *testing.T) {
 	})
 }
 
+// TestOrderChainVerdict 钉死总体结论：不许只给逐门明细让调用方自己推。
+//
+// 判据（上级裁决）：把总体标记去掉、或让「全空」渲染成正常（adjudicated），本用例必红。
+func TestOrderChainVerdict(t *testing.T) {
+	t.Parallel()
+
+	t.Run("全空 ⇒ not_adjudicated，并显式说明未经任何闸门裁决", func(t *testing.T) {
+		chain, err := NewOrderChain(OrderChainConfig{})
+		require.NoError(t, err)
+		decision, err := chain.Evaluate(OrderChainRequest{Source: SourceManualOrder, Symbol: "000001.SZ"})
+		require.NoError(t, err)
+
+		assert.Equal(t, ChainVerdictNotAdjudicated, decision.Verdict(),
+			"适用集里没有任何一道真的判过 ⇒ 空不等于通过")
+		assert.Contains(t, decision.Summary(), "未经任何风控闸门裁决",
+			"总体结论必须是一句能读的话，不能只是个枚举值")
+		assert.False(t, decision.Allowed == false && decision.Verdict() == ChainVerdictAdjudicated,
+			"结论与放行/拒绝不得互相矛盾")
+	})
+
+	t.Run("全过 ⇒ adjudicated，并报出评估门数", func(t *testing.T) {
+		chain, req := freshStrategyChain(t)
+		decision, err := chain.Evaluate(req)
+		require.NoError(t, err)
+		assert.Equal(t, ChainVerdictAdjudicated, decision.Verdict())
+		assert.Contains(t, decision.Summary(), "6 道")
+	})
+
+	t.Run("被拒 ⇒ rejected，且总结点名那道门", func(t *testing.T) {
+		chain, req := freshStrategyChain(t)
+		tripChainBreaker(t, chain)
+		decision, err := chain.Evaluate(req)
+		require.NoError(t, err)
+		assert.Equal(t, ChainVerdictRejected, decision.Verdict())
+		assert.Contains(t, decision.Summary(), string(GateBreaker))
+	})
+}
+
 // tripChainBreaker 把熔断状态机推到接管态。
 func tripChainBreaker(t *testing.T, chain *OrderChain) {
 	t.Helper()

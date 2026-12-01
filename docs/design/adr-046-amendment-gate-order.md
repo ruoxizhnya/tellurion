@@ -64,9 +64,34 @@
 2. 未评估的闸门**不得**因为缺输入就把整单 fail-closed 拒掉 —— 那是用一个假入口换一个假拒绝。
 3. 「声明适用却没配置」是**装配错误**（`Evaluate` 返回 error），不是跳过；因此把某道门改成适用而不接触发源，会让调用点直接 503。
 
-**P0 前置单 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES`**（登记在 `docs/TASKS.md`）：补的是**触发源/取数口**，不是补一个默认值 —— 预测与行情时戳、权益曲线观测生产者、冷却触发源、日度换手记账面、杠杆口径、ADT 取数口。
+**总体结论必须与逐门明细并列**（`OrderChainDecision.Verdict()` / `Summary()`，HTTP 响应字段 `risk_chain.verdict` / `risk_chain.summary`）：
 
-## 6. 行为会变的调用点（逐条给判据）
+| verdict | 含义 |
+|---|---|
+| `adjudicated` | 至少一道门真的评估过且全部通过 |
+| `rejected` | 被某道门拒绝 |
+| `not_adjudicated` | 适用集里**没有任何一道门真的判过**：本次订单未经任何风控闸门裁决 |
+
+理由：一个 201 加六个 `not_evaluated`，读起来仍然像「过了」。空必须被显式说成空，不能让调用方从六个字段自己推。
+
+**当前事实（2026-12-01，不许被误读）**：`POST /api/execution/orders` 是唯一的生产订单入口，它的 `verdict` 今天是 `not_adjudicated` —— 这条入口上零风控闸门在判。P0 前置单 `CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` 按「唯一生产订单入口目前零风控」登记，重开条件以实盘/仿真通道开启前的硬门禁为首。
+
+## 6. `CheckOrder` 不是这条链的一环（能拦什么、拦不住什么）
+
+`ExecutionHandler.createOrder` 在链之前调用 `risk.RiskEngine.CheckOrder`。它**是订单级硬规则**，与闸门链并列而不同层（ADR-046 §5.4），不得被当作「已经过了一道闸门」。
+
+| `CheckOrder` 拦得住 | `CheckOrder` 拦不住 |
+|---|---|
+| 非整手/零/负数量（`rule=quantity`） | 输入新鲜度：过期的预测/行情照样能下单 |
+| 停牌/不可交易标的（`rule=halted`） | 熔断接管态：账户已接管仍能手工开仓 |
+| 单票权重上限（按持仓市值口径） | 冷静期：「这只票刚出过事」没有短期约束 |
+| 价格非正/缺失等入参硬错 | 换手预算：当天已成交多少不影响下一笔 |
+| — | 流动性：单笔占当日成交量比例不设限（无 ADT） |
+| — | 组合级杠杆与「参数包是否该存在」 |
+
+因此：`verdict=not_adjudicated` 的订单即使通过了 `CheckOrder`，也**没有**经过新鲜度/熔断/冷静期/换手/边界/流动性任何一道裁决。响应里的 `risk_chain` 与 `CheckOrder` 的 `rule` 是两套字段，不得互相代替。
+
+## 7. 行为会变的调用点（逐条给判据）
 
 1. **`Firewall.Admit`**（`e2e/v2/firewall_test.go`）：失败顺序变为 新鲜度 → 熔断 → 冷静期 → 换手 → 边界 → 流动性。判据：同一请求同时触发熔断与越界时 `Gate == breaker`；`TestPostprocessOrder` 逐条覆盖。
 2. **`ClipToBudget`**（`pkg/risk/turnover_budget_test.go`）：换手现在先于边界/流动性。判据：预算不足且权重越界时，`Clip.Reasons[0]` 以 `turnover_budget→` 开头。
@@ -76,7 +101,7 @@
 
 行为变了就是变了：没有为了保旧行为把顺序改回去。
 
-## 7. 判据（改坏必须真的红）
+## 8. 判据（改坏必须真的红）
 
 | 判据 | 用例 | 破坏方式与实测 |
 |---|---|---|
@@ -88,12 +113,19 @@
 | 换手先于边界 | `TestPostprocessOrder` | 超预算超权重 ⇒ 首条理由 `turnover_budget→` |
 | 适用集删除即红 | `TestGatePresetGolden` | 逐门钉死适用集与不适用原因；删门/改数组即红 |
 | 未评估不得冒充通过 | `TestOrderChainManualPreset`、`TestExecution_OrderChainReachedFromHTTP` | 任一门渲染成 `pass` 即红 |
+| 总体结论不得缺失、空不得渲染成正常 | `TestOrderChainVerdict`、`TestExecution_OrderChainReachedFromHTTP` | 把「全空」改成 `adjudicated` ⇒ 两处同红（`expected not_adjudicated, actual adjudicated`）；响应里去掉 `verdict` ⇒ 解出空串即红 |
 | 旧版本重算拒绝 | `TestClipProvenance/闸门顺序版本与当前不一致` | `ErrGateOrderIncomparable` |
 
 破坏验证在隔离副本上做，逐字节还原（文件 SHA256 前后一致）。
 
-## 8. 明确不做
+## 9. 明确不做
 
 - 不给 `Firewall` 的门配默认值（「缺一道门 ≠ 这道门放行」）。
-- 不把 `CheckOrder` 与闸门链合并：前者裁订单（数量/停牌/单票权重），后者裁参数包意图的整链（ADR-046 §5.4）。
+- 不把 `CheckOrder` 与闸门链合并：前者裁订单（数量/停牌/单票权重），后者裁参数包意图的整链（ADR-046 §5.4）；见 §6 的「拦得住/拦不住」对照。
 - 不为凑「HTTP 端到端」给手工单造 ADT/时戳/熔断触发源；缺的触发源按 P0 前置单登记。
+- 不把 `not_adjudicated` 包装成「通过但未评估」：总体结论只有三种取值，空集永远显式写成空。
+
+## 10. 修订记录
+
+- 2026-12-01 初版：两类闸门、单点、顺序版本化、适用集第三态、P0 前置单。
+- 2026-12-01 补：总体结论（`adjudicated/rejected/not_adjudicated`）必须与逐门明细并列 —— 六道空着不等于通过；P0 单措辞改为「唯一生产订单入口目前零风控」，重开条件以实盘/仿真通道开启前的硬门禁为首；新增 §6「`CheckOrder` 拦得住/拦不住」。

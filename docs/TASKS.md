@@ -321,6 +321,25 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 
 - **施工记录（2026-12-01，提交 `313a532`）**：① `cmd/analysis/route_policy.go` 把 `POST /api/walkforward` 从 Trader 移入 Service 并写裁决注释；`route_policy_rev17_test.go` 新增 `TestRoutePolicy_WalkForwardIsServiceTier`（只挂中间件+策略层的裸路由：service⇒200、viewer⇒403），原「Service 档恰好一条」改为钉住两条。② `pkg/auth/middleware.go` 白名单补 `/healthz`；`cmd/analysis/healthz_test.go` 新增 `TestHealthzIsReachableUnderRealAuth`（真鉴权下 /healthz、/readyz 必须 200；非公开路径仍 401）。③ `docker-compose.yml` analysis-service 段注入 `DATA_SERVICE_TOKEN: ${CORE_DATA_SERVICE_TOKEN:-}`、ai-service 段注入 `DATA_SERVICE_TOKEN: ${DATA_SERVICE_TOKEN:-}`。④ `deploy/compose/real-auth.override.yml`：project `tellurion-realauth`，端口 9081/9085/9086/9090/9091、PG 55432，独立卷 `realauth-pgdata`（`!override` 覆盖宿主端口，避免与 `tellurion-next` 的 8081/15432 相撞）。⑤ 真栈实测：无 token `POST /api/backtest` ⇒ 401；`service:agent` 打 `/api/walkforward` 与 `/api/backtest` ⇒ 均非 403（400 = 过了策略层、倒在参数校验）；`service:agent` 打 `/api/execution/orders` ⇒ 403；启动 `listing_seed windows=5925 delisted=344`、`auth: JWT enabled`；3 轮 explore 6 条 attempt：4 completed / 2 invalid（`type=custom` YAML、`zero_trades`）/ 0 环境失败，`ai.ai_costs` 8 calls、$0.016303。证据与失败分类见 [`reports/realauth-2026-12-01/summary.md`](../reports/realauth-2026-12-01/summary.md)。
 
+- **重验记录（2026-12-01 第二批：重建镜像后复验）**：
+  - **姿态（一条里写全，便于按同一口径复跑）**：compose project `tellurion-realauth`，`-f docker-compose.yml -f deploy/compose/real-auth.override.yml`；容器 `pg`（`127.0.0.1:55432`）/ `data-service`（9081）/ `analysis-service`（9085）/ `ai-service`（9086）/ `strategy`（9090）/ `broker`（9091）；库是本栈自带 `postgres:16-alpine` 的 `tellurion`（`market` schema 从 `tellurion-next` **只读** dump 恢复），**不是** `tellurion-next` 的 `15432`，也没碰它的容器/`.env`。
+  - **env**：`JWT_SECRET`（进程内存随机 48 字，签完即弃、不落盘不打印）、`CORE_DATA_SERVICE_TOKEN` / `DATA_SERVICE_TOKEN` / `CORE_SERVICE_TOKEN` / `STRATEGY_ASSET_TOKEN`（`tools/issue_service_token.go` 签：`service:core`=`data:read`、`service:agent`=`run:execute,run:read`）、`AUTH_INSECURE=false`。两服务启动日志均 `auth: JWT enabled`，core 另有 `listing_seed windows=5925 delisted=344`（=`service:core` 读 data 生效）。
+  - **镜像代次（这条决定了结论的适用范围）**：首轮结论来自 2026-11-30T19:46 的旧镜像，而两仓之后都有 runtime 变更（agent `212ef12` 委员会交付前开会 / `b516f49` diag；core `5ae5858`、`7f04bc0` walkforward、`107d829` backtest）⇒ 先 `docker compose build analysis-service ai-service data-service` 重建，再跑。**下面的结论只对这批重建镜像成立**，重建时间与两仓 HEAD 记在 `reports/realauth-2026-12-01/summary.md §7`。
+  - **鉴权面（成立）**：无 token / 错 token 打 core `POST /api/backtest`、ai `POST /api/explore/runs` ⇒ 全 401（`missing Authorization header` / `invalid or expired token`）；`service:agent` 打 `/api/backtest` ⇒ 400（过策略层）、`/api/execution/orders` ⇒ 403（Trader 档没被顺手放宽）；`service:agent` 能直接起 explore（空 body ⇒ 400 binding = 已过鉴权）。
+  - **无人干预（两轮 max_tries=1，2026-10-01..11-13，`stock_pool=["csi300"]`；一轮服务身份 seed 2001、一轮 admin JWT seed 2002）**：两轮都**启动成功**，但两条 attempt 都倒在同一点 —— `HTTP 400 code=bad_request：initial_capital 必填且必须为正有限值（未填与 0 都拒，不再默认 1e6），得到 0`；`ai.experiments` 两行 `status=failed`，原因同文。
+  - **判定**：**鉴权这一段在真鉴权下成立**（凭证、档位、探针、读面全通；全程无鉴权失败：data-service 32,506 次读 0 次 401/403，core 侧 401/403 只有我自己打的负向探针）；**但「无人干预跑完一次实验」在当前 HEAD 不成立**，卡点与鉴权无关，是 `CORE-AGENT-BACKTEST-INITIAL-CAPITAL-DRIFT`（agent 的 `pkg/ai/client.BacktestRequest` 没有 `initial_capital`，core AD-3 起必填）。本单不修，已另立条目 —— 不用手工补参数把证据糊过去。
+  - 附：旧镜像下状态响应 `admission` 为 `null`；重建后两轮都是 `rejected`（`212ef12` 之后委员会在交付前开会），与 AD-3 失败一致。
+
+### CORE-AGENT-BACKTEST-INITIAL-CAPITAL-DRIFT · agent 的 explore 回测请求缺 `initial_capital`，AD-3 之后必然 400 [P1] 🔴 2026-12-01
+
+> 来源：`CORE-S1-UNATTENDED-AUTH-PATH` 第二批重验（重建镜像后实测）· 跨仓：修在 `tellurion-agent`
+
+- **① 判定**：契约漂移，不是鉴权也不是环境。core 侧 `contracts.BacktestRequest.Validate()` 与 [engine.go:671-679](file:///c:/Users/ruoxi/Workspace/tellurion/pkg/backtest/engine.go#L671-L679) 自 AD-3 起要求 `initial_capital` 为正有限值（未填与 0 都拒、不再兜 1e6）；agent 侧 `pkg/ai/client/backtest_client.go:178` 的 `BacktestRequest` 结构**没有这个字段** ⇒ 出网请求恒缺该键，第一次回测就 400。
+- **② 证据（2026-12-01，真鉴权隔离栈，镜像按当时 HEAD 重建）**：两轮 explore（服务身份一轮 / admin JWT 一轮）attempt 均 `failed`，错误原文「用户输入错误（client.RunBacktest）：回测请求（HTTP 400，code=bad_request） —— core 以 4xx 拒绝：initial_capital 必填…得到 0」，`ai.experiments` 两行同因；同上栈的负向/正向鉴权探针全绿，说明卡点是请求形状而非凭证。open 姿态同样会红。
+- **③ 要求（修复口径）**：① 本金来源必须**单一且可追** —— 取 agent 侧 `pkg/ai/yaml` 生成配置里已有的 `backtest.initial_capital`（现按意图默认 1e6），不另造常量、不在 explore handler 里替用户填；② 出网 body 必须带 `initial_capital`（`omitempty` 不得吃掉它）；③ 判据：单测钉住「出网 body 含 `initial_capital` 且 > 0」，破坏验证 = 去掉该字段 ⇒ 用例红；④ 真栈一轮 explore 的 attempt 到 `completed`（或研究级 `invalid`），且 `ai.experiments` 有终态。
+- **④ 约束与非目标**：不在 core 侧恢复 1e6 兜底（AD-3 的裁决就是删掉它）；不改 walk-forward 的必填口径；不用「驱动脚本手工补字段」代替修复。
+- **⑤ 边界**：修在 `tellurion-agent`（客户端与 runner）；core 只消费，本仓不动作。
+
 ### CORE-WALKFORWARD-REPORT-NONFINITE · walk-forward 报告含 NaN 时被吞成「200 + 空 body」 [P1] ✅ 2026-12-01
 
 > 档 3（实现）· 来源：`CORE-S1-UNATTENDED-AUTH-PATH` 的真实链路补测（真鉴权隔离栈）· 顺序 2-2 · 依赖：无

@@ -39,6 +39,8 @@ func TestExecution_OrderChainReachedFromHTTP(t *testing.T) {
 	var resp struct {
 		RiskChain *struct {
 			Preset           string `json:"preset"`
+			Verdict          string `json:"verdict"`
+			Summary          string `json:"summary"`
 			GateOrderVersion string `json:"gate_order_version"`
 			GateOrderHash    string `json:"gate_order_hash"`
 			Evaluated        int    `json:"evaluated"`
@@ -53,6 +55,14 @@ func TestExecution_OrderChainReachedFromHTTP(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.NotNil(t, resp.RiskChain, "接线后响应必须带链结论（没有它就只能靠猜）")
+
+	// 总体结论：六道门全空时必须显式标成「未经任何风控闸门裁决」。
+	// 去掉这条标记、或把全空渲染成正常，本断言必红。
+	assert.Equal(t, string(risk.ChainVerdictNotAdjudicated), resp.RiskChain.Verdict,
+		"适用集里一道门都没判过，总体结论不得是 adjudicated")
+	assert.NotEqual(t, string(risk.ChainVerdictAdjudicated), resp.RiskChain.Verdict)
+	assert.Contains(t, resp.RiskChain.Summary, "未经任何风控闸门裁决",
+		"总体结论必须与逐门明细并列给出，不能只给明细")
 
 	assert.Equal(t, string(risk.SourceManualOrder), resp.RiskChain.Preset)
 	assert.Equal(t, risk.GateOrderVersion, resp.RiskChain.GateOrderVersion,

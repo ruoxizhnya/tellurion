@@ -156,6 +156,75 @@ func (d OrderChainDecision) Assessment(gate Gate) (GateAssessment, bool) {
 	return GateAssessment{}, false
 }
 
+// ChainVerdict 是整链的**总体结论**：不许只给逐门明细、让调用方自己推。
+//
+// 为什么必须有它：六道门全 `not_evaluated` 时，明细读起来仍然像「过了」。
+// 「本次订单未经任何风控闸门裁决」是一个必须显式出现的事实，不能被逐门状态稀释。
+type ChainVerdict string
+
+const (
+	// ChainVerdictAdjudicated 表示至少一道门真的评估过且全部通过。
+	ChainVerdictAdjudicated ChainVerdict = "adjudicated"
+	// ChainVerdictRejected 表示被某道门拒绝。
+	ChainVerdictRejected ChainVerdict = "rejected"
+	// ChainVerdictNotAdjudicated 表示适用集里**没有任何一道门真的判过** ——
+	// 本次订单未经任何风控闸门裁决（空不等于通过）。
+	ChainVerdictNotAdjudicated ChainVerdict = "not_adjudicated"
+)
+
+// Verdict 返回总体结论（由逐门状态派生，唯一口径）。
+func (d OrderChainDecision) Verdict() ChainVerdict {
+	evaluated := 0
+	for _, gate := range d.Gates {
+		switch gate.Status {
+		case GateStatusReject:
+			return ChainVerdictRejected
+		case GateStatusPass:
+			evaluated++
+		}
+	}
+	if evaluated == 0 {
+		return ChainVerdictNotAdjudicated
+	}
+	return ChainVerdictAdjudicated
+}
+
+// Summary 返回可直接进响应/日志的一句总体结论（与 `Verdict` 同源，禁止另写一套措辞）。
+func (d OrderChainDecision) Summary() string {
+	switch d.Verdict() {
+	case ChainVerdictRejected:
+		if d.Gate == "" {
+			return "订单被闸门链拒绝"
+		}
+		return fmt.Sprintf("订单被 %s 闸门拒绝", d.Gate)
+	case ChainVerdictNotAdjudicated:
+		return fmt.Sprintf("本次订单未经任何风控闸门裁决（来源 %s：%d 道门全部未评估）",
+			d.Preset, notEvaluatedCount(d.Gates))
+	default:
+		return fmt.Sprintf("订单经 %d 道风控闸门评估并通过（来源 %s）", evaluatedCount(d.Gates), d.Preset)
+	}
+}
+
+func evaluatedCount(gates []GateAssessment) int {
+	n := 0
+	for _, gate := range gates {
+		if gate.Status == GateStatusPass || gate.Status == GateStatusReject {
+			n++
+		}
+	}
+	return n
+}
+
+func notEvaluatedCount(gates []GateAssessment) int {
+	n := 0
+	for _, gate := range gates {
+		if gate.Status == GateStatusNotEvaluated {
+			n++
+		}
+	}
+	return n
+}
+
 // Evaluate 执行整条链（否决类在前，裁剪类在后，顺序来自 `GateOrderSteps()`）。
 func (c *OrderChain) Evaluate(req OrderChainRequest) (OrderChainDecision, error) {
 	if c == nil {

@@ -112,16 +112,20 @@ func WithExecutionOrderChain(chain *risk.OrderChain) ExecutionHandlerOption {
 	return func(h *ExecutionHandler) { h.orderChain = chain }
 }
 
-// riskChainReport 是闸门链在本次订单上的结论：逐门给出状态（含未评估的第三态）。
+// riskChainReport 是闸门链在本次订单上的结论：**总体结论 + 逐门明细**。
 //
-// 为什么响应里要有它：未评估的闸门**不得**因为「客户端看不见」就被读成通过。
+// 为什么必须两样都有：六道门全 `not_evaluated` 时，只给明细读起来仍然像「过了」。
+// 总体结论由 `risk.OrderChainDecision.Verdict/Summary` 派生（唯一口径），
+// 空集必须显式标成「本次订单未经任何风控闸门裁决」，不许让调用方自己从六个字段推。
 type riskChainReport struct {
-	Preset           risk.OrderSource       `json:"preset"`
-	GateOrderVersion string                 `json:"gate_order_version"`
-	GateOrderHash    string                 `json:"gate_order_hash"`
-	Evaluated        int                    `json:"evaluated"`
-	NotEvaluated     int                    `json:"not_evaluated"`
-	Gates            []risk.GateAssessment  `json:"gates"`
+	Preset           risk.OrderSource      `json:"preset"`
+	Verdict          risk.ChainVerdict     `json:"verdict"`
+	Summary          string                `json:"summary"`
+	GateOrderVersion string                `json:"gate_order_version"`
+	GateOrderHash    string                `json:"gate_order_hash"`
+	Evaluated        int                   `json:"evaluated"`
+	NotEvaluated     int                   `json:"not_evaluated"`
+	Gates            []risk.GateAssessment `json:"gates"`
 }
 
 // createOrderResponse 保持与 `trading.OrderResult` 的既有字段一致（嵌入展平），
@@ -151,6 +155,8 @@ func (h *ExecutionHandler) evaluateOrderChain(req createOrderRequest) (*riskChai
 	}
 	report := &riskChainReport{
 		Preset:           decision.Preset,
+		Verdict:          decision.Verdict(),
+		Summary:          decision.Summary(),
 		GateOrderVersion: decision.GateOrderVersion,
 		GateOrderHash:    decision.GateOrderHash,
 		Gates:            decision.Gates,
