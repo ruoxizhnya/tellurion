@@ -125,6 +125,11 @@ var engineFieldWhitelist = []string{
 	// 它本身无状态（PGAuditSink 只持连接池），不是 run 私有的可变态 ——
 	// 与 wasmArtifacts / riskRulesProvider 同型，故不进 engineSeedFields。
 	"pitAuditSink",
+	// V-36：阈值熔断的装配期声明（阈值）与落库端口（接管存储）。两者都是
+	// 装配期一次注入、run 内只读；状态机按 run 在 runContext 里构造（日期必须
+	// 严格递增，共享会让并发 run 互相拒绝观测），作用域也是 run 级
+	// `backtest:<runID>`，绝不写实盘的 account:default。
+	"breakerCfg", "breakerTakeoverStore",
 	// 种子（run 各拷一份）
 	"cache", "factor", "fundamentals", "dailyBasic", "listing", "intraday",
 	// 进程级

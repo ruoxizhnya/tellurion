@@ -10,6 +10,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -31,10 +32,16 @@ func TestPGAuditSink(t *testing.T) {
 	pool := testenv.OpenPoolForTest(t)
 	require.NoError(t, EnsurePITAuditLogSchema(ctx, pool))
 
+	// 本用例的隔离键：`go test ./...` 会并行跑多个包，而 `pkg/backtest` /
+	// `cmd/analysis` 的 PIT 用例也往同一张表写。按 context_id 圈定本用例的行，
+	// 不再全表 DELETE / 全表 count —— 全表口径会让别的包的合法行把
+	// 「缺要素不得落行」判成红（2026-12-01 全量跑的实际失败）。
+	contextID := fmt.Sprintf("replay-42-%d", time.Now().UnixNano())
+
 	reset := func() {
 		_, err := pool.Exec(ctx, `ALTER TABLE sandbox.pit_audit_log DISABLE TRIGGER USER`)
 		require.NoError(t, err)
-		_, err = pool.Exec(ctx, `DELETE FROM sandbox.pit_audit_log`)
+		_, err = pool.Exec(ctx, `DELETE FROM sandbox.pit_audit_log WHERE context_id = $1`, contextID)
 		require.NoError(t, err)
 		_, err = pool.Exec(ctx, `ALTER TABLE sandbox.pit_audit_log ENABLE TRIGGER USER`)
 		require.NoError(t, err)
@@ -44,7 +51,7 @@ func TestPGAuditSink(t *testing.T) {
 
 	record := AuditRecord{
 		Caller:     "plugin:evil-strategy",
-		ContextID:  "replay-42",
+		ContextID:  contextID,
 		Source:     "feed:mock",
 		AsOf:       time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC),
 		Path:       PathWindowOverreach,
@@ -54,7 +61,8 @@ func TestPGAuditSink(t *testing.T) {
 
 	countRows := func() int {
 		var count int
-		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM sandbox.pit_audit_log`).Scan(&count))
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT count(*) FROM sandbox.pit_audit_log WHERE context_id = $1`, contextID).Scan(&count))
 		return count
 	}
 
@@ -127,7 +135,7 @@ func TestPGAuditSink(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, sink.Append(ctx, record))
 
-		_, err = pool.Exec(ctx, `UPDATE sandbox.pit_audit_log SET detail = 'tampered'`)
+		_, err = pool.Exec(ctx, `UPDATE sandbox.pit_audit_log SET detail = 'tampered' WHERE context_id = $1`, contextID)
 		require.Error(t, err, "审计表必须拒绝 UPDATE")
 		require.True(t, strings.Contains(err.Error(), "append-only"), "实际 %v", err)
 		require.Equal(t, 1, countRows())

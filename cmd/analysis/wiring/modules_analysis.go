@@ -257,6 +257,12 @@ func (m *StrategyRuntimeModule) Init(context.Context) error {
 	engine.SetPITAuditSink(d.PITAuditSink)
 	engine.SetDataAdapter(d.DataEngine.Adapter)
 	engine.SetRiskManager(d.RiskEngine.RiskManager)
+	// V-36：阈值熔断的**权益观测生产者**。回测/研究侧本来就有权益曲线
+	// （Tracker.RecordDailyValue / GetTotalValue），所以阈值触发可以真的判、
+	// 真的落库；未登记维度在启动与每个 run 的日志里点名「不可判」。
+	if err := AttachBreakerObserver(engine, d.RiskEngine.Policy, d.Store, m.logger); err != nil {
+		return fmt.Errorf("kernel: 熔断观测接线失败: %w", err)
+	}
 	// QT-51：trading.LiveTrader → execution.ExecutionPort 的适配只在装配层做。
 	// SVC-CORE-BROKER-RETIRE 之后 Trader 就是 broker HTTP 通道本身，
 	// 没有第二实现，也没有内存撮合回退。

@@ -182,6 +182,12 @@ func main() {
 		// 窗口引擎共用同一个 Trader 适配结果。
 		wiring.AttachLiveTrader(eng, executionTrader)
 		eng.SetStore(store)
+		// V-36：与主引擎同一条熔断观测接线（阈值 → 每交易日 Observe → 触发落库）。
+		// 只接主引擎的话，walk-forward / 批量那条路仍会「阈值不可判」，而批量
+		// 恰恰是最容易跑出大回撤的路径。
+		if err := wiring.AttachBreakerObserver(eng, ak.Wiring.RiskPolicy, store, logger); err != nil {
+			return nil, err
+		}
 		// CORE-LISTING-SEED-UNWIRED：窗口引擎与主引擎共用同一份上市日历
 		// 快照。漏掉这一条，walk-forward 的每个窗口都会退回「按今天名单
 		// 回测历史」—— 而主引擎看起来已经修好了偏差，更难发现。

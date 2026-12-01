@@ -301,6 +301,18 @@ type Engine struct {
 	// nil = 未注入：沙箱退回 UnavailableAuditSink（越权照旧拒绝，但库里无痕），
 	// 该状态必须在日志与就绪态里可见，不当作「一切正常」。
 	pitAuditSink sandbox.AuditSink
+
+	// breakerCfg 是 V-36 阈值熔断的**装配期**阈值声明；nil = 本部署未接
+	// 权益观测生产者（阈值维不可判，绝不能读成「未超限」）。
+	//
+	// 状态机本身按 run 在 runContext 里构造（观测日期要求严格递增，挂共享
+	// Engine 上会让并发 run 互相拒绝观测），所以 Engine 只留不可变配置。
+	breakerCfg *risk.BreakerConfig
+
+	// breakerTakeoverStore 是接管态的持久化端口（生产实现由装配层注入，
+	// 本包不认识 pgxpool）。nil = 未接线：`SetBreakerObserver` 直接拒绝 ——
+	// 触发必须落库，内存翻标志不算接管。
+	breakerTakeoverStore risk.TakeoverStore
 }
 
 // BacktestState is defined in state.go (P1-20) with internal locking
@@ -1010,6 +1022,18 @@ func (e *Engine) newBacktestState(backtestID string, req BacktestRequest, stockP
 	}
 }
 
+// breakerDrawdownOf 把权益曲线折成熔断观测要的**正数跌幅**（0.3 = 跌 30%）。
+//
+// 唯一公式仍是 `metrics.CalculateMaxDrawdown`（ADR-048 D1/D2；该函数按负数返回，
+// 0 = 从未跌破峰值）。放在 engine.go 而不是 breaker_observer.go：repoguard 的
+// `TestAnalyticsImplementationStaysFrozenInCore` 冻结了 core 里允许 import
+// `pkg/backtest/metrics` 的文件面，本文件已在快照内，新文件不在 —— 这不是
+// 口径变更，只是把调用放在已登记的文件里。
+func breakerDrawdownOf(values []cdom.PortfolioValue) float64 {
+	dd, _ := metrics.CalculateMaxDrawdown(values)
+	return -dd
+}
+
 // formatDrawdownDate 把「最深回撤日」格式化成 API 的 YYYY-MM-DD。
 //
 // nil（或零值）表示**全期无回撤**（metrics.CalculateMaxDrawdown 的口径）⇒ 输出空串，
@@ -1177,6 +1201,13 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 	// Release 是 no-op，而台账撤账（retireRun）必须无条件发生 ——
 	// 把它写在 if 里面，等于「闸关着的时候 run 的缓存账永远留在看板上」。
 	defer rc.close()
+
+	// V-36：阈值熔断的观测生产者按 run 构造（状态机的日期必须严格递增）。
+	// 已声明接线却构造失败 ⇒ run 失败：跑一份「看起来有熔断、实际不观测」的
+	// 结果，比不跑更糟。
+	if err := rc.attachBreaker(state.ID); err != nil {
+		return nil, err
+	}
 
 	// QT-14：provider 会话的 Begin/End 在 RunUniverse 冻结之后（QT-26 的 WASM
 	// provider 需要 Axis + RunUniverse 才能建立 symbol_idx）。收尾 defer 见下。
@@ -1575,6 +1606,14 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 		}
 
 		state.Tracker.RecordDailyValue(date, pricesCache)
+
+		// V-36：阈值熔断的权益观测生产者 —— 每交易日一次（权益取上面刚记录的
+		// 那条曲线点；回撤走 metrics.CalculateMaxDrawdown 唯一口径，日亏按相邻
+		// 两日权益差）。触发会同步落库；落库失败 = run 失败，不许吞。
+		if err := rc.observeBreaker(ctx, state, date, logger); err != nil {
+			return nil, err
+		}
+
 		state.Tracker.AdvanceDay(date)
 
 		for _, symbol := range universe {

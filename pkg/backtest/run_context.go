@@ -120,6 +120,17 @@ type runContext struct {
 	// cooldownCtl 是止损成交的**判据接线**（I-V35.P1）。nil = 未接判据：
 	// 止损仍走旧口径（任何一笔都触发），并在日志里逐次标出「未经判据」。
 	cooldownCtl *risk.CooldownController
+
+	// breaker 是本 run 私有的熔断状态机（V-36 阈值触发生产者）。
+	//
+	// 与 cooldown 同一个理由挂在 runContext：`BreakerState` 要求观测日期严格
+	// 递增，挂共享 Engine 上会让并发 run 互相拒绝观测；接管存储与作用域也按
+	// run 派生（`backtest:<runID>`），绝不写实盘的 `account:default`。
+	// nil = 本部署未接熔断观测（装配层已声明不可判）。
+	breaker *risk.BreakerState
+
+	// breakerTripLogged 保证「已触发并落库」只打一次 Error（后续观测不再刷屏）。
+	breakerTripLogged bool
 }
 
 // advanceCooldown 推进本 run 的冷静期逻辑时钟一格（= 一个交易日）。
