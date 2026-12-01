@@ -7,7 +7,7 @@
 
 ## [T] 单测证据
 
-- `E-V40-1` — 锁定参数的**校验结论**必须可读且两路各说各的：同步/技能车道 `verified`（锁定值与实际参数在同一请求内逐键比过），异步回测车道 `unverifiable`（执行在 worker 进程，锁定块到不了那里，内部状态名 `locked_params_unverifiable`），本列引入前的存量行 `unrecorded`（不得回落成 `verified`）。判据：`go test ./cmd/analysis -run TestLockedParams -v`（13 条，其中 `TestLockedParamsVerification_{SyncLaneIsVerified,AsyncAcceptIsUnverifiable,TaskFaceIsUnverifiable,LegacyRowIsUnrecorded}`）+ `go test ./internal/orchestrationworker -count=1`（worker 成功行与失败行都必须是 `unverifiable`）+ `go test ./pkg/storage -run "TestBacktestResultLockVerificationDDL|TestSaveBacktestResultRequiresLockVerification" -v`（Migration 076 三值 CHECK、`DEFAULT 'unrecorded'`、写入期强制表态）。破坏验证：摘掉异步回执标注 / 两路都报 `verified` / 存量行回落 `verified` 三种改坏各自必红，还原后逐字节一致并回绿 —— 见本编号证据目录的 `mutation.log`。
+- `E-V40-1` — 锁定参数的**校验结论**必须可读且两路各说各的：同步/技能车道 `verified`（锁定值与实际参数在同一请求内逐键比过），异步回测车道 `unverifiable`（执行在 worker 进程，锁定块到不了那里，内部状态名 `locked_params_unverifiable`），本列引入前的存量行 `unrecorded`（不得回落成 `verified`）。判据：`go test ./cmd/analysis -run TestLockedParams -v`（15 条，其中 `TestLockedParamsVerification_{SyncLaneIsVerified,AsyncAcceptIsUnverifiable,TaskFaceIsUnverifiable,LegacyRowIsUnrecorded}`）+ `go test ./internal/orchestrationworker -count=1`（worker 成功行与失败行都必须是 `unverifiable`）+ `go test ./pkg/storage -run "TestBacktestResultLockVerificationDDL|TestSaveBacktestResultRequiresLockVerification" -v`（Migration 076 三值 CHECK、`DEFAULT 'unrecorded'`、写入期强制表态）。破坏验证：摘掉异步回执标注 / 两路都报 `verified` / 存量行回落 `verified` 三种改坏各自必红，还原后逐字节一致并回绿 —— 见本编号证据目录的 `mutation.log`。
 
 ## 备注（不计入登记）
 

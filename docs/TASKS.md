@@ -451,7 +451,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - 结果面：`run.backtest_results.locked_params_verification`（Migration 076，`verified` / `unverifiable` / `unrecorded` 三值 CHECK，列默认 `unrecorded` 只服务存量行与旁路 SQL）；`storage.SaveBacktestResult` **写入期强制表态**，空值 / `unrecorded` 直接拒（错误点名字段与两条车道的正确取值）。
   - 写入口径：同步与技能车道（走 core 同步入口）由 `job.SaveSyncResult` 写 `verified`；worker 异步车道由 `ResultStoreSink` 与 `Executor.recordFailure` 写 `unverifiable`。签名加参数，编译期强制每个写入点想一次「我是哪条车道」。
   - 读面：`GET /api/backtest/{id}` 的 `locked_params_verification`、异步 202 回执的同名字段、任务面 `jobMapFromTaskState` / `jobMapFromTaskView` 的同名字段；`openapi.yaml` 已同步。存量行（无该键）由 `job.mapToJobRecord` 显式回落 `unrecorded`。
-  - 判据：`go test ./cmd/analysis -run TestLockedParams -v`（13 条，其中 4 条 `TestLockedParamsVerification_*`）、`go test ./internal/orchestrationworker -count=1`、`go test ./pkg/backtest/job -count=1`、`go test ./pkg/storage -run "TestBacktestResultLockVerificationDDL|TestSaveBacktestResultRequiresLockVerification" -v`；破坏验证见 `reports/v2/E-V40-1/mutation.log`（三种改坏：摘掉异步标注 / 两路都报 verified / 空值回落 verified）。
+  - 判据：`go test ./cmd/analysis -run TestLockedParams -v`（15 条，其中 4 条 `TestLockedParamsVerification_*`）、`go test ./internal/orchestrationworker -count=1`、`go test ./pkg/backtest/job -count=1`、`go test ./pkg/storage -run "TestBacktestResultLockVerificationDDL|TestSaveBacktestResultRequiresLockVerification" -v`；破坏验证见 `reports/v2/E-V40-1/mutation.log`（三种改坏：摘掉异步标注 / 两路都报 verified / 空值回落 verified）。
   - (a) 的登记：ADR-043 §7「未来消费者要求一条 API 拿到状态必须回到本条评审」之下，追加「锁定块进 run 身份面」的**重开条件**（tellurion-docs 同批提交）。
 
 - **重开条件复核（2026-12-01 裁决前记录；结论已被上面的裁决与交付覆盖，保留作证据）**：
