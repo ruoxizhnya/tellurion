@@ -34,3 +34,26 @@ mutation-exit=1
 | 改坏点 | 改坏后 | 还原后 | 复绿 |
 |---|---|---|---|
 | 成本维度判等 | exit 1 + FAIL（滑点/费率漂移被放行） | sha256 与改坏前逐字节一致 | exit 0 |
+
+## 破坏 —— 换手上限三态化（AD-10 同族，2026-12-01）
+
+本次把 `ShadowCaliber.TurnoverCap` / `ShadowSpec.TurnoverCap` 由 `float64` 改成 `*float64`，
+口径对齐 `contracts` v0.17.0 的 `risk.ParameterBounds.DailyTurnoverCap`（AD-10）：`nil` = 未配置 ⇒
+拒跑，显式 `0` / 负数 / NaN / Inf = 非法，**不留「0 = 不限」的口子**。每条改动配一条改坏判据。
+
+- worktree：`git worktree add C:\Users\ruoxi\AppData\Local\Temp\wt-turnover --detach HEAD`（HEAD `8bbc3a6`）+ 本次两文件；主工作树源文件全程未改坏。
+- 改坏前文件 sha256（`shadow_spec.go`）：`6486CDD8A0CA0BF0A49BDF6CBAC34E64FD82EB9291EF76B6F38B8ED5003C31AC`
+- 命令（每条）：`go test ./pkg/backtest/walkforward -run TestShadowSpec -count=1`
+- 每条改坏后**逐条还原**并复跑：还原后 sha256 与改坏前逐字节一致，复绿 `exit 0`（六条全同）。
+
+| # | 改动对应的判据 | 改坏手法 | 改坏后 | 还原 / 复绿 |
+|---|---|---|---|---|
+| M1 | nil = 未配置 ⇒ 拒跑（不得读成「不限」） | `caliberTurnoverCap` 的 nil 分支改为 `return 0, nil` | exit 1：`未配置（nil）拒跑` 得 nil 错（An error is expected but got nil）；`候选侧未配置` 变成 `换手上限 0.3 → 0` 而非「口径不可用」 | 逐字节还原 → exit 0 |
+| M2 | 显式 `0` 非法（0 不是不限） | 合法域判断 `<= 0` 改成 `< 0` | exit 1：`显式 0 非法` 得 nil 错 | 逐字节还原 → exit 0 |
+| M3 | NaN / Inf 非法 | 条件改为 `false && (IsNaN || IsInf) \|\| *v <= 0`（关掉 NaN/Inf 检查） | exit 1：`NaN 非法`、`Inf 非法` 两条均得 nil 错 | 逐字节还原 → exit 0 |
+| M4 | 锁档存**值副本**，不共享调用方指针 | `spec.TurnoverCap = &cap` 改回 `= c.TurnoverCap` | exit 1：`锁档存副本` 用例 Not equal（锁档跟着调用方指针漂到 0.99），且 `lock.Verify(原口径)` 报「被改写」 | 逐字节还原 → exit 0 |
+| M5 | Verify 必须逐值比对换手维度 | `if !equalTurnoverCap(...)` 改成 `if false && !equalTurnoverCap(...)` | exit 1：`改换手上限拒绝并点名`、`多处同时改`（错误里缺「换手上限」）、`锁档存副本` 三条红 | 逐字节还原 → exit 0 |
+| M6 | 生效值指纹渲染与三态化前逐字节一致 | 指纹 `turnover:%s` + `formatTurnoverCap(...)` 改回 `turnover:%v` + 传指针 | exit 1：`锁档指纹与三态化前逐字节一致` Not equal（Hash 换新） | 逐字节还原 → exit 0 |
+
+失败条件对应设计 §3 的「口径被改」：换手这道闸任一侧被读松（nil 当不限 / 0 当不限 / NaN 放行），
+影子对照的 Δ 就不再只归因于策略本身 —— M1~M3 正是把这三种「读松」各自钉红。

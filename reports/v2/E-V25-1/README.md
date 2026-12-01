@@ -14,14 +14,31 @@
 | 标的池 | `StockPool` ∪ `Universe` + `IndexCode` | **排序去重后的集合**（顺序不同不算漂移） |
 | 成本 | `Fees`（按费率名排序）+ `Slippage` + `CostModel` | 费率名排序后逐项比（map 迭代顺序不算漂移） |
 | 撮合 | `FillTiming` + `PriceLimitRule` + `TPlus` + `LotSize` | 逐字段 |
-| 换手 | `ShadowCaliber.TurnoverCap` | 精确比 |
+| 换手 | `ShadowCaliber.TurnoverCap`（`*float64`，三态） | 逐值比 |
+
+### 1.1 换手上限的三态口径（AD-10 同族，2026-12-01 对齐）
+
+本锁的换手上限与 `contracts` v0.17.0 的 `risk.ParameterBounds.DailyTurnoverCap`
+（AD-10）**同族同口径**，不是「换个地方写一遍」的两套语义：
+
+| 取值 | 语义 | 本锁行为 |
+|---|---|---|
+| `nil` | 未配置 | **拒绝锁定 / 拒跑**（口径未定义 ≠ 口径一致；未配置 ≠ 不限） |
+| `> 0` | 生效上限 | 锁定并逐值比对 |
+| `0` / 负数 / NaN / Inf | 非法 | **拒绝锁定**（`0` 不是「不限」的另一种写法） |
+
+- 锁档 `ShadowSpec.TurnoverCap` 同样是 `*float64` 且**存值副本**：锁档后调用方改自己那份
+  指针不会带动锁档（口径「发出后改不动」由本包保证，不靠调用方自觉）。
+- 生效值的指纹渲染与三态化前 `turnover:%g` 逐字节一致 —— 三态化只改校验，不改已锁口径的 Hash。
+- 判据命令：`go test ./pkg/backtest/walkforward -run 'TestShadowSpec' -count=1 -v`
+  （`TestShadowSpec_TurnoverCapThreeState` 钉三态与副本语义）。
 
 刻意**不**把 `run_spec_hash` 当判据：它含策略制品与策略参数，而影子对照的候选与基线
 本就是不同策略——拿 hash 判「同口径」会把合法的影子对照全部判红。
 
 ## 2. 三条边界（都有用例钉住）
 
-- 口径未定义（无时间窗 / 无票池）⇒ **拒绝锁定**，不允许把「没配」当「一致」；
+- 口径未定义（无时间窗 / 无票池 / 换手上限未配置）⇒ **拒绝锁定**，不允许把「没配」当「一致」；
 - 口径锁被就地改写（Hash 自洽校验失败）⇒ 拒绝，不依赖调用方自觉；
 - 同口径但书写顺序不同（票池顺序、费率 map 顺序）⇒ 放行，不制造假红。
 

@@ -2,13 +2,19 @@ package walkforward
 
 // V-25.P2 · 同口径锁的执法测试（E-V25-1 的 core 腿）。
 //
-// 钉住三件事：
+// 钉住四件事：
 //  1. 五项口径（时间窗/标的池/成本/撮合/换手）任一被改 ⇒ 任务失败并**点名**；
 //  2. 同口径但表达顺序不同的输入（票池顺序、费率 map 迭代顺序）⇒ 放行，
 //     不能因为 map/切片顺序造成假红；
-//  3. 口径未定义（无时间窗/无票池）⇒ 拒绝锁定，不允许把「没配」当「一致」。
+//  3. 口径未定义（无时间窗/无票池/无换手上限）⇒ 拒绝锁定，不允许把「没配」当「一致」；
+//  4. 换手上限三态（AD-10 同族）：nil = 未配置 ⇒ 拒跑，显式 0 / 负数 / NaN / Inf = 非法，
+//     **0 不是「不限」**。
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -40,7 +46,7 @@ func shadowTestCaliber() ShadowCaliber {
 			EngineVersion:  "test-1",
 			Seed:           7,
 		},
-		TurnoverCap: 0.30,
+		TurnoverCap: ptrF64(0.30),
 	}
 }
 
@@ -118,7 +124,7 @@ func TestShadowSpec(t *testing.T) {
 
 	t.Run("改换手上限拒绝并点名", func(t *testing.T) {
 		c := base
-		c.TurnoverCap = 0.60
+		c.TurnoverCap = ptrF64(0.60)
 		err := lock.Verify(c)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "换手上限")
@@ -128,7 +134,7 @@ func TestShadowSpec(t *testing.T) {
 		c := base
 		c.RunSpec.End = base.RunSpec.End.AddDate(0, 0, 5)
 		c.RunSpec.Slippage = 0.003
-		c.TurnoverCap = 0.9
+		c.TurnoverCap = ptrF64(0.9)
 		err := lock.Verify(c)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "时间窗")
@@ -154,7 +160,7 @@ func TestShadowSpec(t *testing.T) {
 
 	t.Run("口径锁被就地改写拒绝", func(t *testing.T) {
 		tampered := lock
-		tampered.TurnoverCap = 99
+		tampered.TurnoverCap = ptrF64(99)
 		err := tampered.Verify(base)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "改写")
@@ -190,9 +196,108 @@ func TestShadowSpec_LockRejectsUndefinedCaliber(t *testing.T) {
 
 	t.Run("换手为负", func(t *testing.T) {
 		c := shadowTestCaliber()
-		c.TurnoverCap = -0.1
+		c.TurnoverCap = ptrF64(-0.1)
 		_, err := LockShadowCaliber(c)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "换手上限")
+	})
+}
+
+// TestShadowSpec_TurnoverCapThreeState 钉住换手上限的三态口径。
+//
+// 语义与 contracts v0.17.0 `risk.ParameterBounds.DailyTurnoverCap`（AD-10）同族：
+// nil = 未配置 ⇒ 拒跑；> 0 = 上限；`0` / 负数 / NaN / Inf = 非法。**不给「0 等于
+// 不限」留口子** —— 影子对照的 Δ 对换手敏感，任一侧把闸读松，Δ 就不再归因于策略。
+func TestShadowSpec_TurnoverCapThreeState(t *testing.T) {
+	t.Run("未配置（nil）拒跑，不当不限", func(t *testing.T) {
+		c := shadowTestCaliber()
+		c.TurnoverCap = nil
+		_, err := LockShadowCaliber(c)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "换手上限")
+		assert.Contains(t, err.Error(), "未配置")
+		assert.Contains(t, err.Error(), "不等于「不限」")
+	})
+
+	t.Run("显式 0 非法，不是不限", func(t *testing.T) {
+		c := shadowTestCaliber()
+		c.TurnoverCap = ptrF64(0)
+		_, err := LockShadowCaliber(c)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "换手上限")
+		assert.Contains(t, err.Error(), "0 / 负数都不是「不限」")
+	})
+
+	t.Run("负值非法", func(t *testing.T) {
+		c := shadowTestCaliber()
+		c.TurnoverCap = ptrF64(-0.1)
+		_, err := LockShadowCaliber(c)
+		require.ErrorContains(t, err, "换手上限")
+	})
+
+	t.Run("NaN 非法", func(t *testing.T) {
+		c := shadowTestCaliber()
+		c.TurnoverCap = ptrF64(math.NaN())
+		_, err := LockShadowCaliber(c)
+		require.ErrorContains(t, err, "换手上限")
+	})
+
+	t.Run("Inf 非法", func(t *testing.T) {
+		for _, inf := range []float64{math.Inf(1), math.Inf(-1)} {
+			c := shadowTestCaliber()
+			c.TurnoverCap = ptrF64(inf)
+			_, err := LockShadowCaliber(c)
+			require.ErrorContains(t, err, "换手上限")
+		}
+	})
+
+	t.Run("正值生效且逐值比对", func(t *testing.T) {
+		lock, err := LockShadowCaliber(shadowTestCaliber())
+		require.NoError(t, err)
+		require.NotNil(t, lock.TurnoverCap)
+		assert.Equal(t, 0.30, *lock.TurnoverCap)
+		require.NoError(t, lock.Verify(shadowTestCaliber()))
+	})
+
+	t.Run("锁档存副本：调用方改指针不改锁档", func(t *testing.T) {
+		c := shadowTestCaliber()
+		lock, err := LockShadowCaliber(c)
+		require.NoError(t, err)
+
+		*c.TurnoverCap = 0.99 // 调用方在锁档后改自己那份指针
+
+		require.NotNil(t, lock.TurnoverCap)
+		assert.Equal(t, 0.30, *lock.TurnoverCap,
+			"锁档必须存值副本：跟着调用方的指针漂移就等于「口径发出后还能改」")
+		require.NoError(t, lock.Verify(shadowTestCaliber()), "原口径仍应判同口径")
+
+		err = lock.Verify(c)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "换手上限")
+		assert.Contains(t, err.Error(), "0.3 → 0.99")
+	})
+
+	t.Run("候选侧未配置：Verify 报口径不可用，不判同口径", func(t *testing.T) {
+		lock, err := LockShadowCaliber(shadowTestCaliber())
+		require.NoError(t, err)
+
+		c := shadowTestCaliber()
+		c.TurnoverCap = nil
+		err = lock.Verify(c)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "口径不可用")
+		assert.Contains(t, err.Error(), "未配置")
+	})
+
+	// 三态化只改「怎么校验」，不改「已锁口径的指纹」：生效值的渲染必须与迁移前
+	// 的 `turnover:%g` 逐字节一致，否则已有的锁档 Hash 会集体换新。
+	t.Run("锁档指纹与三态化前逐字节一致", func(t *testing.T) {
+		lock, err := LockShadowCaliber(shadowTestCaliber())
+		require.NoError(t, err)
+
+		legacy := fmt.Sprintf("window:%s;universe:%s;cost:%s;matching:%s;turnover:%g;",
+			lock.TimeWindow, lock.Universe, lock.Cost, lock.Matching, *lock.TurnoverCap)
+		sum := sha256.Sum256([]byte(legacy))
+		assert.Equal(t, hex.EncodeToString(sum[:]), lock.Hash)
 	})
 }
