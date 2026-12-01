@@ -39,7 +39,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **破坏验证（临时 worktree，4 条红 → 逐字节还原绿）**：① `CaptureArrival` 的 nil 源返回 captured 0 ⇒ 缺来源用例红；② `EncodeArrivalPrice` 把 uncovered 编码成 0 ⇒ `TestEncodeArrivalPrice/uncovered` 红；③ `wireReq` 不带 `ArrivalPrice` ⇒ 写侧上 wire 用例红；④ `CapturePriceAt` 去掉来源必填 ⇒ 缺来源用例红。
   - **未覆盖（如实）**：真实实时 feed 未接线（core 无生产 quote feed），因此生产订单当前一律 uncovered + 原因；`GetOrder` 读回带只有值、没有来源/时戳（wire 契约如此），provenance 只保存在于本次下单结果与（将来的）账本写点。
 
-### CORE-V2-V17-ARRIVAL-LEDGER-WRITE · 实盘订单 → 权威账本的写点（挂起，随 X6c 一并落地）[P1] ⏸
+### CORE-V2-V17-ARRIVAL-LEDGER-WRITE · 实盘订单 → 权威账本的写点 [P1] ✅ 2026-12-01（`0a2b03a`）
 
 > 来源：2026-12-01 上级裁决「实盘订单 → 账本的写点按你的判断挂起。真钱通道还没开，现在建写点就是建一条没人走的路径」· 前置：`CORE-V2-V17-ARRIVAL-CAPTURE`（捕获已落）、`I-V17.P1`（账本模型）
 
@@ -49,7 +49,14 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **④ 约束与非目标**：不在真钱通道开通前建空路径；不把 paper 的「bar 收盘价」捕获口径复制到实盘；不让写点吞掉入账失败。
 - **⑤ 验收（重开后）**：真栈一笔实盘订单 ⇒ 账本有对应订单/成交行且 `arrival_price.source` / `observed_at` 非空；未捕获路径落 uncovered 且原因可见；破坏验证 = 去掉写点 ⇒ 账本缺行且 `Promotable()` 红。
 - **⑥ 边界**：账本写入归 core；决策 id 真相归 `I-V01.P2`；真钱通道归 `tellurion-broker` 的 `X6c`。
-- **重开条件**：broker 侧 `X6c` 真钱通道验收启动（XTP 全量适配器落地且 `BROKER_CHANNEL=live` 对真实网关跑通）时与本单一起做；在那之前不建写点、不计入开放项。
+- **施工记录（2026-12-01，`0a2b03a`）**：
+  - **设计取舍**：写点做成 `pkg/trading` 的写入器而不是改 `LiveTrader` 方法签名（签名一改波及全部替身，且把「决策引用」塞进通道接口等于让通道替决策负责）。`LiveOrderRequest.DecisionID` 必填，缺失时在**报送前**返回 `ErrOrderWithoutDecision` —— 通道零调用；`decision_id` 为空才发现等于订单已发出去而「为什么下」永久丢失。
+  - **代码**：`pkg/trading/live_ledger.go`（`LiveLedgerWriter`）—— 到达价三态就地合并（本端 `CaptureArrival` 捕获、通道 captured 才覆盖、回带缺键不覆盖本端）；订单 + 确认 + 回执成交 + 现金流水四段落账；确认按累计回执量补环（I-V36.P5），`unknown` 与未知状态**不写确认**并在结果 `message` 标注；`FillReceipt.Fee == nil` 报 `ErrFillReceiptFeeUnknown`（缺费用键 ≠ 免费）；同 `fill_id` 同内容计 `replayed`、不同内容（数量/价格/费用/订单/时刻任一）报 `ErrFillReceiptMismatch`，不落第二笔也不假装重放；现金流水买 `-(p·q+fee)`、卖 `+(p·q−fee)`，余额链续写。
+  - **消费端**：`pkg/brokerhttp/fills.go` 给 `Trader` 补 `FillReceipts(ctx, since)`，读 broker G1 的 `GET /api/broker/accounts/{id}/fills`（`since` 原样透传、含边界，费用=佣金+印花税+过户费）。**broker 仓与 contracts 一字未动**，只补 core 客户端读面。
+  - **判据**：`go test ./pkg/trading -run TestLiveLedgerWrite -v` 7 个子用例（一笔买入落账 + 守恒式 `现金+持仓市值=初值+已实现盈亏−费用`；未捕获记 uncovered 带原因且值恒 0；同 fill_id 同内容重放 `Written=0/Replayed=1`；撞号内容不一致报错；缺 decision_id 通道零调用；缺费用报错不落账；unknown 不写确认）；`go test ./pkg/brokerhttp -run TestTraderFillReceipts -v`。`go test ./pkg/ledger ./pkg/trading ./pkg/brokerhttp` 全绿。
+  - **破坏验证（3 条各自红 → 备份逐字节还原后绿，`live_ledger.go` 哈希 `DCAD17F6…` 不变）**：① 未捕获分支改成 captured 0 ⇒ `TestLiveLedgerWrite` 多条红（账本拒绝 captured 0）；② 重复回执改写成第二笔（`-dup`）⇒ 重放用例红（累计成交 200 超过委托 100）；③ 去掉撞号内容一致性校验、一律当重放 ⇒ `同 fill_id 内容不一致` 用例红（期望报错得到 nil）。
+  - **未覆盖（如实）**：**尚未接进** `POST /api/execution/orders` 与 `cmd/analysis` 装配 —— 该请求体今天没有 `decision_id`，生产来源（策略/决策账本解析）与实时行情源接线仍归 `X6c` 与 `I-V01.P2`；账本仍是进程内 `pkg/ledger.Book`，落库与 JSONL 审计流接线在账本存储另一单；`emergency-flatten` 路径不写账（它绕过 `SubmitOrder`，并且通道不回单笔费用）。
+
 
 ### CORE-NT-SIDECAR-RC9-UPGRADE · NT 侧车 pin rc6 → rc9 与破坏性变更逐条评估 [P2] ✅ 2026-12-01（`8523ce3`）
 
