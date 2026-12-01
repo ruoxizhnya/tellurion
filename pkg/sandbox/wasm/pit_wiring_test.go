@@ -8,6 +8,7 @@ package wasm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -104,6 +105,12 @@ func TestPITHostDataBoundedByAsOf(t *testing.T) {
 }
 
 // TestPITHostAuditLandsInTable 证明越权审计真的落到 sandbox.pit_audit_log。
+//
+// 并发口径（2026-12-01 全量跑实测）：本用例原先靠「关掉只追加触发器 + 全表
+// DELETE」清场，而 `go test ./...` 并行跑包时另一条真库用例（pkg/backtest 的
+// PIT 装配腿）也在同一张表上写 —— 两边会互相踩触发器状态（DELETE 被拒）。
+// 表本来就是只追加的，判据只要"我这次写的行在"，所以改成 **每次运行一个
+// 唯一 context_id**、只读回自己那几行，不再动全局触发器状态。断言不变。
 func TestPITHostAuditLandsInTable(t *testing.T) {
 	if testenv.DatabaseDSN() == "" {
 		testenv.SkipNoDB(t)
@@ -114,24 +121,15 @@ func TestPITHostAuditLandsInTable(t *testing.T) {
 	if err := sandbox.EnsurePITAuditLogSchema(ctx, pool); err != nil {
 		t.Fatalf("EnsurePITAuditLogSchema: %v", err)
 	}
-	// 测试专用清空（临时禁用只追加触发器）。
-	if _, err := pool.Exec(ctx, `ALTER TABLE sandbox.pit_audit_log DISABLE TRIGGER USER`); err != nil {
-		t.Fatalf("disable trigger: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `DELETE FROM sandbox.pit_audit_log`); err != nil {
-		t.Fatalf("delete: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `ALTER TABLE sandbox.pit_audit_log ENABLE TRIGGER USER`); err != nil {
-		t.Fatalf("enable trigger: %v", err)
-	}
 
 	sink, err := sandbox.NewPGAuditSink(pool)
 	if err != nil {
 		t.Fatalf("NewPGAuditSink: %v", err)
 	}
+	contextID := fmt.Sprintf("replay-audit-%d", time.Now().UnixNano())
 	bc, days := pitBarsForTest()
 	bc.PITCaller = "strategy:momentum@v1"
-	bc.PITContextID = "replay-audit-1"
+	bc.PITContextID = contextID
 	if err := bc.installPIT(sink, "wasm:on_bar", bc.PITCaller, bc.PITContextID); err != nil {
 		t.Fatalf("installPIT: %v", err)
 	}
@@ -146,7 +144,7 @@ func TestPITHostAuditLandsInTable(t *testing.T) {
 		t.Fatalf("审计应已落库：%v", err)
 	}
 
-	records, err := sink.ReadByContext(ctx, "replay-audit-1")
+	records, err := sink.ReadByContext(ctx, contextID)
 	if err != nil {
 		t.Fatalf("ReadByContext: %v", err)
 	}

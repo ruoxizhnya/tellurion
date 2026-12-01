@@ -51,6 +51,7 @@ import (
 	"tellurion/pkg/marketdata"
 	"tellurion/pkg/msgbus"
 	"tellurion/pkg/risk"
+	"tellurion/pkg/sandbox"
 	"tellurion/pkg/storage"
 	"tellurion/pkg/trading"
 )
@@ -85,6 +86,12 @@ type AnalysisWiring struct {
 	// （broker HTTP 通道）经装配层适配，walk-forward 窗口工厂用它保证
 	// 与主引擎走同一条执行通道。
 	ExecutionPort execution.ExecutionPort
+	// PITAuditSink 是沙箱 PIT 越权审计的落地面（CORE-V2-W5-V30-P6）。
+	//
+	// 在这里构造一次（store 的连接池），主引擎经 StrategyRuntimeDeps 拿到它，
+	// walk-forward 的窗口引擎经本字段拿到**同一个实例** —— 只在主引擎注入
+	// 会让批量回测那条路继续"拒绝发生、库里无痕"。
+	PITAuditSink sandbox.AuditSink
 }
 
 // AnalysisKernel 聚合 Boot 成功后的内核与产物检索结果。
@@ -159,6 +166,16 @@ func assembleKernel(v *viper.Viper, store *storage.PostgresStore, logger zerolog
 		return nil, fmt.Errorf("kernel: 构造 marketdata.Router 失败: %w", err)
 	}
 
+	// CORE-V2-W5-V30-P6：PIT 越权审计的落地面，构造一次（复用 store 的连接池）。
+	//
+	// 构造失败 = 启动失败：审计写不进去的服务等于把"有痕的缺口"搬回来 ——
+	// 越权会被拒绝、Frame.Close 报审计失败，但 sandbox.pit_audit_log 永远不会
+	// 有行。所以这里 fail-fast，**不**静默退回 UnavailableAuditSink。
+	pitAuditSink, auditErr := sandbox.NewPGAuditSink(store.DB())
+	if auditErr != nil {
+		return nil, fmt.Errorf("kernel: PIT 越权审计落地面不可用（拒绝会留不下痕，服务不启动）: %w", auditErr)
+	}
+
 	// strategy-runtime（第 7 位）：引擎构造 + 全部 Set* 注入在模块 Init 内
 	// 完成（依赖前序产物，缺失即 fail-fast，见 modules_analysis.go）。
 	strategyMod := wiring.NewStrategyRuntimeModule(v, logger, &wiring.StrategyRuntimeDeps{
@@ -167,6 +184,8 @@ func assembleKernel(v *viper.Viper, store *storage.PostgresStore, logger zerolog
 		RiskEngine: riskMod,
 		ExecEngine: execMod,
 		Router:     mdRouter,
+		// CORE-V2-W5-V30-P6：主引擎的审计落地面（已构造好的接口，不传池）。
+		PITAuditSink: pitAuditSink,
 		// CORE-V2-P1A：数据版本取数口与取数面同址（Boot 前解析的那一个）。
 		DataServiceURL: dataServiceBase,
 	})
@@ -251,6 +270,7 @@ func assembleKernel(v *viper.Viper, store *storage.PostgresStore, logger zerolog
 		PortfolioReader: portfolioReader,
 		ExecutionTrader: execMod.Trader,
 		ExecutionPort:   execPort,
+		PITAuditSink:    pitAuditSink,
 	}
 
 	logger.Info().

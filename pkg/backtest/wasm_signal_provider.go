@@ -33,6 +33,7 @@ import (
 
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 	contracts "github.com/ruoxizhnya/tellurion-contracts/engine"
+	"tellurion/pkg/sandbox"
 	"tellurion/pkg/sandbox/wasm"
 	"tellurion/pkg/strategy"
 )
@@ -68,6 +69,10 @@ type wasmSignalProvider struct {
 	artifact WASMArtifact
 	shardCfg wasmShardConfig
 	logger   zerolog.Logger
+	// audit 是 PIT 越权审计的落地面（CORE-V2-W5-V30-P6），由装配方经
+	// Engine.SetPITAuditSink 注入。nil = 未注入：BeginRun 保留
+	// UnavailableAuditSink 的失败语义并打 Warn，不静默。
+	audit sandbox.AuditSink
 
 	mu      sync.Mutex
 	rt      *wasm.WazeroRuntime
@@ -101,8 +106,8 @@ var (
 	_ strategy.SessionLifecycle = (*wasmSignalProvider)(nil)
 )
 
-func newWASMSignalProvider(artifact WASMArtifact, shardCfg wasmShardConfig, logger zerolog.Logger) *wasmSignalProvider {
-	return &wasmSignalProvider{artifact: artifact, shardCfg: shardCfg, logger: logger}
+func newWASMSignalProvider(artifact WASMArtifact, shardCfg wasmShardConfig, logger zerolog.Logger, audit sandbox.AuditSink) *wasmSignalProvider {
+	return &wasmSignalProvider{artifact: artifact, shardCfg: shardCfg, logger: logger, audit: audit}
 }
 
 // Stateful 声明为有状态：会话随 run 开关（QT-14 强制实现 SessionLifecycle）。
@@ -139,6 +144,17 @@ func (p *wasmSignalProvider) BeginRun(ctx context.Context, meta strategy.RunMeta
 	}
 	sb := wasm.NewSandbox(rt, wasm.Config{MaxMemoryBytes: wasm.DefaultMaxMemory})
 	sb.SetLogger(p.logger)
+	// CORE-V2-W5-V30-P6：把装配方注入的审计落地面交给沙箱。未注入时**不调**
+	// SetPITAuditSink（它会把 nil 变成 UnavailableAuditSink，看起来像已接线），
+	// 而是保留沙箱默认值并在此打 Warn：越权仍会拒绝、帧会带着"没留痕"失败，
+	// 但库里不会有行 —— 这句话必须出现在日志里。
+	if p.audit != nil {
+		sb.SetPITAuditSink(p.audit)
+	} else {
+		p.logger.Warn().Str("artifact", p.artifact.Name).Str("run_id", meta.RunID).
+			Msg("WASM run has no PIT audit sink — overreach will be rejected but never recorded " +
+				"(sandbox.pit_audit_log stays empty; wiring: Engine.SetPITAuditSink)")
+	}
 
 	// Verify（先于实例化）：import 白名单 + 协议族自证 + 声明版本交叉校验。
 	// QT-25 起用工厂：编译 / 族判定 / 静态镜像只做一次，symbol scope 的

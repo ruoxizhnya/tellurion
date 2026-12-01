@@ -681,6 +681,10 @@ func (rc *runContext) newSignalProvider(strategyName string) strategy.SignalProv
 	injected := rc.e.signalProvider
 	budget := rc.e.wasmShardBudget
 	observer := rc.e.wasmShardObserver
+	// CORE-V2-W5-V30-P6：审计落地面同样是装配期只读依赖。这里取出的是接口，
+	// 本包不认识 PG —— 生产装配方注入 sandbox.PGAuditSink，nil 表示未注入
+	// （provider 在 BeginRun 里保留 UnavailableAuditSink 的失败语义并打 Warn）。
+	auditSink := rc.e.pitAuditSink
 	rc.e.mu.RUnlock()
 	if hasArtifact {
 		// QT-25：分片并发默认跟随本 run 的取数并行度（configured_workers）；
@@ -688,7 +692,7 @@ func (rc *runContext) newSignalProvider(strategyName string) strategy.SignalProv
 		if budget.Workers <= 0 {
 			budget.Workers = rc.workers
 		}
-		return newWASMSignalProvider(artifact, wasmShardConfig{Budget: budget, Observer: observer}, rc.e.logger)
+		return newWASMSignalProvider(artifact, wasmShardConfig{Budget: budget, Observer: observer}, rc.e.logger, auditSink)
 	}
 	if injected != nil {
 		return injected

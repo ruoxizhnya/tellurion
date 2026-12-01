@@ -10,7 +10,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 >
 > 状态：`⬜ 待做` / `🔶 进行中` / `⛔ 阻塞（有未解除前置）` / `⏸ 挂起（外部依赖或已裁决暂不实施；**不计入开放项**，重开须另立单并满足该条「重开条件」）` / `❌ 作废（主任裁决不做或前提证伪；**不计完成、不计入开放项**，留裁决记录）` / `✅ 完成（附日期，随即移入归档）`
 
-> **挂起计数（判据维护，勿手改）**：§一 10 · §二 0 · §三 0 · §四 0 · §五 0 · §六 6 · 合计 16
+> **挂起计数（判据维护，勿手改）**：§一 9 · §二 0 · §三 0 · §四 0 · §五 0 · §六 6 · 合计 15
 > 口径 = 各分区内 `### ` 条目标题含 `⏸` 的条数；判据 = `internal/repoguard/tasks_census_test.go`，手改数字一位即红并点名差在哪几条。下方 2026-11-12 的「18 条」是历史审计快照，不作现状读。
 
 > **台账口径订正（2026-11-12 复核查出）**：
@@ -203,25 +203,6 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
   - **破坏验证（独立 worktree，五条改坏全红、逐字节还原后复绿）**：① `Restore` 把已用写 0 ⇒ 真库回填用例红（42500 vs 0）；② 同日不再核对权益 ⇒ 新权益回填用例红（期望 error 得到 nil）；③ `EnsureOpen` 读账失败即开账 ⇒ `TestEnsureOpenFailsClosedOnLoadError` 红；④ 摘掉 `EnsureOpen` 的日历裁决 ⇒ 休市拒开账与日历故障两条红；⑤ `Reconcile` 容差放到无穷 ⇒ 真库「库内多记」用例红。证据：`reports/v2/E-V35-4/mutation-restore.log`。
   - **未做/边界（如实登记）**：本单**不接线** —— 换手门仍未 `Reset`/`Consume`，手工单仍未适用该门；`EnsureOpen` 的权益来源（组合状态机）与日比例来源（策略参数）由接线单装配。
 
-### CORE-V2-W5-V42-TURNOVER-WIRING · 手工单接入换手：账本读面 + strict 判据（第五道）[P0] ✅ 2026-12-01
-
-> 档 5（v2 门禁）· 来源：2026-12-01 上级「接第四道：换手。前置已经齐了（`Restore` 回填、`Reconcile` 核对、`EnsureOpen` 惰性开账）」· 关联：`CORE-V2-W5-V42-TURNOVER-LEDGER`（账本）、`CORE-V2-W5-V42-TURNOVER-RESTORE`（回填 + 惰性开账）、`CORE-V2-W5-V42-MANUAL-ORDER-SOURCES` ② 的换手一行
-
-- **① 目标**：把换手门在手工单路径上从 `not_evaluated` 变成**按账本真判**：未开账 / 账读不到 / 内存已用与库内 `SUM(notional)` 不一致 ⇒ `reject`（三者理由必须分得开，都不许写成「超限」）；明确开账且未超限 ⇒ `pass`（reason 点名哪一天、开账权益、已用/上限）；超限 ⇒ `reject` 并点名已用/上限/剩余/本单名义额。
-- **② 上下文（施工前实测）**：`runGate(GateTurnover)` 只吃内存 `c.budget` 并走 `applyTurnover` 的**裁剪**语义；`commitTurnover` 只在 `turnoverActive` 时 `Consume`；`pkg/risk` 不 import `pkg/turnover`（错误哨兵不打通），账本适配只能放 `cmd/analysis/wiring`；手工单 handler 已给 `TargetWeight/Price/Equity` 与唯一 `DecisionTime`。
-- **③ 要求（已按此施工）**：① 账本非 nil ⇒ strict（不裁剪、不碰 `clipState`、不 `Consume`），账本是真相；② 装配声明适用却缺账本读面 ⇒ 装配错误 503（策略 run 例外）；③ 账户与日度比例是部署事实、**不写代码默认值**，未配 ⇒ 不适用且 reason 点名「未配置」；配了但缺 PG/日历/另一项 ⇒ 拒绝启动；④ 同日必须用**开账时冻结的权益**读账；⑤ 顺序不动 ⇒ `gate-order-v1` 与 golden 不动。
-- **④ 约束与非目标**：不改 `GateOrderSteps()`、不升 `gate-order-v2`（位置没动）；不在闸门侧调解账本口径（不私自改账、不把 miss 折成 0）；不裁剪手工单的数量（拒绝而不是替用户改单）；不做成交侧记账（`RecordFill` 仍无生产调用点，见 `CORE-V2-W5-LIVE-FILL-FEED`）。
-- **⑤ 验收（可机械执行）**：`go test ./pkg/risk -run TestManualOrderTurnoverGate -count=1`、`go test ./pkg/risk -run TestTurnoverGateReasonDistinguishesFailures`、`go test ./e2e/v2 -run TestManualOrderChainAdjudicated_AssertionIsLive`；五条破坏各红（见施工记录）。
-- **⑥ 边界**：这道门只判「这一张单放不放」，不判「换手强度是否合理」；账本 `Used` 今天恒 0（成交侧没记账），所以真实栈上它会稳定 `pass` —— 那是「库里确实没有成交记录」的真话，不等于换手机制在生效。
-- **施工记录（2026-12-01）**：
-  - **端口与适配**：`risk.TurnoverLedger`（`EnsureDay(TurnoverDayRequest{AccountID,TradeDate,Equity,DailyFraction}) → TurnoverDayReading{Day,Equity,DailyFraction,Used}`）只声明读取面；`cmd/analysis/wiring.TurnoverLedgerAdapter` 折 `turnover.Source.EnsureOpen`，`OpenedBy` 固定 `analysis-service:manual-order-gate`（惰性开账的留痕，不伪造人工操作人），失败**原样上抛**（折成一句就会抹掉「未开账 / 读不到 / 日历不含当日」的区别）。
-  - **strict 判据**：同日 ⇒ `Reconcile`（drift 超 1e-6 即拒）；未初始化/新交易日 ⇒ `Restore`；`|TargetWeight|×Equity > Remaining()+1e-6` ⇒ reject 并点名四项数值。全程不 `Consume`：账本是真相，重复记账会让下一笔莫名超限。
-  - **装配**：`risk.turnover.account_id` + `risk.turnover.daily_fraction` 齐备且 PG/日历都在才声明适用；未配 ⇒ `ManualOrderPresetWith` 保留不适用，reason 改写为「换手账未配置」；只配一半或缺读面/日历 ⇒ `Fatal`。
-  - **破坏验证（独立 worktree `%TEMP%\tellurion-turn`，五条改坏全红、逐字节还原后复绿）**：① 账本错误折成 `pass` ⇒ `/账读不到`、`/当日账未开`、`/日历不含当日` 三条红；② drift 记 `pass` ⇒ `/内存已用与库内 SUM(notional) 不一致` 红；③ 去掉超限判据 ⇒ `/超限` 红；④ 同日改用请求权益 ⇒ `/同日读账用开账时冻结的权益` 红；⑤ 摘掉「无读面 ⇒ 装配错误」⇒ `/声明适用却没有账本读面` 红。
-  - **守卫（`internal/repoguard`）**：新增三处权益站点白名单 —— `TurnoverDayRequest.Equity`、`TurnoverDayReading.Equity`、`order_chain.go` 里装配读面请求时的字面量。口径一致：三处都只是**搬运「开账时已冻结的权益」**（透传 / 身份比对 / reason 展示），本包不派生、不累计、不写第二套净值；守卫红了才补这一条，不是先加白名单再写代码。
-  - **计数**：默认配置未配 `risk.turnover.*` ⇒ 真实栈仍是 `evaluated=2 / not_evaluated=4`（只有 turnover 行 reason 变成「未配置」）；配上账户与比例并重建后应变 `3/3`，届时同批改 e2e 计数与本条。
-  - **已知缺口（如实）**：① 成交侧 `RecordFill` 无生产调用点 ⇒ `Used` 恒 0，这道门会稳定 `pass`（记账归 `CORE-V2-W5-LIVE-FILL-FEED`）；② **重启当天**本进程没有冻结权益，只能用请求权益读账，若与库里冻结值不同 ⇒ `ErrDayAlreadyOpened` ⇒ 门拒，当天剩余时间不可下单 —— 这是数据面「额度不得因重启变大」的直接后果，闸门不私自调和，处置属**运维决策项**（要么统一按开账权益重算，要么人工裁决），本单不做。
-
 ### CORE-STORAGE-DB-TEST-CONN-BUDGET · storage 真库套件连接预算（一条命令跑完全量） [P1] ✅ 2026-12-01
 
 > 档 4（测试）· 来源：2026-12-01 上级「77 个 DB 用例并行各开一个池，撞上 `max_connections=100`，于是全量真库腿在干净 HEAD 上也跑不完……修到一条命令能跑完，但不许靠跳过用例换绿」· 关联：`CORE-V2-W5-V42-TURNOVER-RESTORE`（上一单把这个环境红如实登记为「与本单无关」）
@@ -280,17 +261,25 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **⑥ 边界**：只动 e2e 断言与种子；`pkg/backtest`/`pkg/router` 未碰；数据同步归 `tellurion-data`。
 - **施工记录（2026-12-01）**：`✅ 订单已落库并可回查：id=core-377dec85… status=pending`；`✅ 风控拒绝路径符合契约（422 risk_rejected）`；破坏验证（把回查断言改成 `core-deadbeef`）⇒ `--- FAIL: TestExecutionService_OrderPersistence`，还原后绿。
 
-### CORE-V2-W5-V30-P6-PIT-AUDIT-PROD-WIRING · 沙箱越权审计的生产落地注入 [P1] ⏸ 2026-12-01
+### CORE-V2-W5-V30-P6-PIT-AUDIT-PROD-WIRING · 沙箱越权审计的生产落地注入 [P1] ✅ 2026-12-01
 
 > 来源：2026-12-01 上级裁决「先查清 `WASMSandbox` / `sandbox.Frame` 有没有生产构造点：有就在那注入 `PGAuditSink` 并用真库判据证明；没有就登记事实与重开条件，不造假入口」· 前置：`CORE-V2-W5-V30-P5P6`（沙箱 PIT 与审计落库已落）、`pkg/sandbox/wasm` 已接 `sandbox.Frame`
 
 - **① 目标**：让生产路径上的 PIT 越权拒绝真的写进 `sandbox.pit_audit_log`，而不是停在默认 `UnavailableAuditSink`（拒绝发生、库里无痕）。
 - **② 上下文（已查清，事实）**：`wasm.NewSandbox` 的**唯一生产构造点**是 `pkg/backtest/wasm_signal_provider.go:140`（`BeginRun` 内），上游 `pkg/backtest/run_context.go:645` 只传 `artifact / shardCfg / logger`；`pkg/backtest` 不持有 DB，`cmd/analysis` 虽持有 `deps.Store`，但引擎构造面没有把 `sandbox.AuditSink` 传下来的通道。`git grep "PITAudit\|AuditSink" pkg/backtest cmd/analysis` 只命中 `cmd/analysis/route_capability.go` 的能力审计（另一套事）。结论：**构造点在，但审计落地在构造点及其上游都不可达** —— 现在硬接等于新造一个没人调用的注入面。
 - **③ 要求（重开后）**：① 引擎构造链能拿到**已构造**的 `sandbox.AuditSink`（推荐外层传 `sandbox.NewPGAuditSink(pool)`，不让 `pkg/backtest` 直接依赖 pgxpool）；② 在 `wasm_signal_provider.go:140` 之后调用 `sb.SetPITAuditSink(sink)`；③ 判据必须是**真实宿主**（非桩 sink）越权后表中有行；④ 未注入时保持 `UnavailableAuditSink` 的失败语义，不静默降级。
-- **④ 约束与非目标**：不为凑接线在 `pkg/backtest` 造 Option 占位或默认 sink；不改 `pkg/sandbox` 既有判据语义；本单不动 `cmd/analysis` 装配（迁移在途）。
+- **④ 约束与非目标**：不为凑接线在 `pkg/backtest` 造 Option 占位或默认 sink；不改 `pkg/sandbox` 既有判据语义。重开后本单动手 `cmd/analysis` 装配（主引擎 + walk-forward 窗口引擎两处只注入 sink，不重排 BootOrder、不改其它 `Set*`）。
 - **⑤ 验收（重开后）**：新增 `TestPITAuditProductionWiring`（`pkg/backtest`，真库）：宿主越权 ⇒ `sandbox.pit_audit_log` 有行且四要素齐全；`go test ./pkg/sandbox/...` 语义与用例不变。
 - **⑥ 边界**：审计落地归 `pkg/sandbox`；引擎构造面归 `pkg/backtest`；池与装配归 `cmd/analysis`（迁移落定后再接）。
-- **核查记录（2026-12-01）**：`git grep "wasm.NewSandbox("` 生产调用仅 `pkg/backtest/wasm_signal_provider.go:140`；`git grep "sandbox.NewFrame("` 生产调用仅 `pkg/sandbox/wasm/pit_wiring.go:59`（宿主内部，每 bar 建帧）；无其它入口。当前默认 sink 为 `UnavailableAuditSink`，越权会拒绝并让帧失败（`Frame.Close` 报审计失败），但**不写库**。
+- **施工记录（2026-12-01）**：
+  - **通道（`pkg/backtest`）**：`Engine.pitAuditSink`（`sandbox.AuditSink` 接口，装配期只读，已登记 `internal/repoguard` 的 Engine 字段冻结白名单）+ `SetPITAuditSink` / `PITAuditSink()`；`runContext.newSignalProvider` 读出后传给 `newWASMSignalProvider`，`BeginRun` 在 `sb.SetLogger` 之后调 `sb.SetPITAuditSink(...)`。`pkg/backtest` **不 import pgxpool**，只认接口。
+  - **装配（`cmd/analysis`）**：`assembleKernel` 用 `store.DB()` 调 `sandbox.NewPGAuditSink` 构造一次；构造失败 **`return nil, err`（服务不启动）**，不静默退回 `UnavailableAuditSink`。同一实例经 `StrategyRuntimeDeps.PITAuditSink` 给主引擎、经 `AnalysisWiring.PITAuditSink` 给 walk-forward 的每窗口工厂 —— **两处都注入**（批量回测那条路不再是空的）。
+  - **未注入可见性（不只加字段）**：`Engine.SetPITAuditSink` 对 nil / `UnavailableAuditSink` 打 Warn；provider 的 `BeginRun` 在无 sink 时给每次 run 留一条 Warn；`/readyz`、`/api/readyz` 的 `checks` 新增 `sandbox_pit_audit`（`ok` / `unavailable: <原因>`），判定回调没传也按不可用处理。审计缺失不把探针打成 503（库才是接流量的硬门槛），但**不会报 ok**。
+  - **判据（真实宿主，非桩公开）**：`TestPITAuditProductionWiring`（`pkg/backtest`，真库）走 `Engine.SetPITAuditSink → newRunContext → newSignalProvider → BeginRun → 真实 on_bar 帧 → PITView().CloseAt(未来日)`，断言 `sandbox.pit_audit_log` 有 1 行且 caller/context_id/source/as_of + path + rejected_at 齐全；`TestPITAuditUnwiredStaysUnavailable`（无库可跑）证明未注入时越权仍拒绝、`Frame.Close` 报 `ErrAuditFailed`（不假装审计成功）；`cmd/analysis` 的 `TestPITAuditCheckExposesUnavailable` / `TestPITAuditAvailabilityReadsEngine` 钉三态（含"显式塞占位 sink 也不能报 ok"）。
+  - **破坏验证（各自红 → 备份逐字节还原后绿，`wasm_signal_provider.go` 哈希 `1B2798A3…` 不变）**：① `BeginRun` 不调 `sb.SetPITAuditSink` ⇒ `TestPITAuditProductionWiring` 红（帧报"未注入审计落地"）；② `pitAuditCheck` 恒返回 `ok` ⇒ `cmd/analysis` 三个可见性用例红。
+  - **并发口径（本单全量跑实测出的真红，非本单逻辑缺陷）**：`go test ./...` 并行跑包时，`pkg/backtest` 与 `pkg/sandbox/wasm` 会在同一张表上同时 `EnsurePITAuditLogSchema`，撞 PostgreSQL `tuple concurrently updated`；随后既有用例的「关触发器 + 全表 DELETE」清场又会与另一条用例的写入互踩（DELETE 被只追加触发器拒绝）。修法：① `EnsurePITAuditLogSchema` 改为**单事务 + 事务级 advisory lock**（DDL 幂等、串行化，判据语义不变）；② 既有 `TestPITHostAuditLandsInTable` 的清场改成**每次运行唯一 context_id、只读回自己那几行**（断言不变，不再动全局触发器状态）；新用例同样不清理、不碰全局状态。
+  - **未覆盖（如实）**：guest 的 import 面不带时间戳（只有 t_offset），真实越权只能由**宿主** as-of 视图构造（本单按此证）；审计写入失败导致 run 失败沿用沙箱既有语义（`Frame.Close`），本单未改；未跑活栈 e2e（本机栈与真库不是同一套）。
+  - **核查记录（2026-12-01）**：`git grep "wasm.NewSandbox("` 生产调用仅 `pkg/backtest/wasm_signal_provider.go:140`；`git grep "sandbox.NewFrame("` 生产调用仅 `pkg/sandbox/wasm/pit_wiring.go:59`（宿主内部，每 bar 建帧）；无其它入口。接单前默认 sink 为 `UnavailableAuditSink`，越权会拒绝并让帧失败（`Frame.Close` 报审计失败），但**不写库**。
 
 ### CORE-V2-W5-V42-ROUTER-PROD-WIRING · `pkg/router` 的生产接线（后处理顺序 + 启用凭证）[P1] ⏸ 2026-12-01
 

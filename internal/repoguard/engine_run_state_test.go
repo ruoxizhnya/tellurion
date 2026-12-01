@@ -120,6 +120,11 @@ var engineFieldWhitelist = []string{
 	// 只读：真正的判定器是 runContext.cooldownCtl，它的身份在日循环前进 run_spec_hash。
 	// 挂在 Engine 上的是「声明」，不是任何 run 的状态。
 	"cooldownPolicy",
+	// CORE-V2-W5-V30-P6：PIT 越权审计落地面是装配期一次性注入的只读依赖
+	// （SetPITAuditSink），run 内只被 newSignalProvider 读一次、原样交给沙箱。
+	// 它本身无状态（PGAuditSink 只持连接池），不是 run 私有的可变态 ——
+	// 与 wasmArtifacts / riskRulesProvider 同型，故不进 engineSeedFields。
+	"pitAuditSink",
 	// 种子（run 各拷一份）
 	"cache", "factor", "fundamentals", "dailyBasic", "listing", "intraday",
 	// 进程级

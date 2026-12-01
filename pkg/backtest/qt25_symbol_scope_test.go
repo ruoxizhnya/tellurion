@@ -227,7 +227,7 @@ func qt25Provider(artifact []byte, cfg wasmShardConfig) *wasmSignalProvider {
 		Bytes: artifact,
 		ABI:   contracts.HostAbiV2,
 		Scope: contracts.ScopeSymbol,
-	}, cfg, zerolog.Nop())
+	}, cfg, zerolog.Nop(), nil)
 }
 
 func qt25Run(t *testing.T, p *wasmSignalProvider, meta strategy.RunMeta) {

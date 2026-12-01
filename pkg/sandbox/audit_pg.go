@@ -34,15 +34,38 @@ const pitAuditTable = "sandbox.pit_audit_log"
 // 并随 migrate() 一起执行（SPEC-R-01），本包只引用，不自建第二份可执行真相。
 var PITAuditLogDDL = storage.SandboxPITAuditLogSchemaDDL
 
+// pitAuditSchemaLockKey 是建表 DDL 的事务级 advisory lock 键（'PITA'）。
+//
+// 为什么需要：`go test ./...` 并行跑包，`pkg/backtest` 与 `pkg/sandbox/wasm`
+// 都会在真库上调用本函数；两条 `CREATE TABLE IF NOT EXISTS` / `CREATE TRIGGER`
+// 并发执行会撞 PostgreSQL 的 `tuple concurrently updated (SQLSTATE XX000)`
+// （2026-12-01 全量跑实测到）。DDL 是幂等的，串行化即可，不改任何判据语义。
+const pitAuditSchemaLockKey int64 = 0x50495441
+
 // EnsurePITAuditLogSchema 执行权威 DDL（幂等，可重放）。
+//
+// 并发安全：整批 DDL 在一个事务里执行，并先取事务级 advisory lock ——
+// 锁随 COMMIT/ROLLBACK 自动释放，不需要额外的解锁路径。
 func EnsurePITAuditLogSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	if pool == nil {
 		return fmt.Errorf("sandbox: 缺少连接池")
 	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("sandbox: 越权审计建表失败（开事务）: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, pitAuditSchemaLockKey); err != nil {
+		return fmt.Errorf("sandbox: 越权审计建表失败（取 DDL 锁）: %w", err)
+	}
 	for _, statement := range PITAuditLogDDL {
-		if _, err := pool.Exec(ctx, statement); err != nil {
+		if _, err := tx.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("sandbox: 越权审计建表失败: %w", err)
 		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("sandbox: 越权审计建表失败（提交）: %w", err)
 	}
 	return nil
 }

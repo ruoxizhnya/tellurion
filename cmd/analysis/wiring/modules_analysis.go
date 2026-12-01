@@ -49,6 +49,7 @@ import (
 	"tellurion/pkg/kernel"
 	"tellurion/pkg/marketdata"
 	"tellurion/pkg/risk"
+	"tellurion/pkg/sandbox"
 	"tellurion/pkg/storage"
 	"tellurion/pkg/trading"
 )
@@ -185,6 +186,12 @@ type StrategyRuntimeDeps struct {
 	// 本包不 import bootstrap（那是 builder 库，见文件头），也不持有第二份
 	// 默认值。空串 = 装配没传（与 data-engine 的取数面同址，正常不会为空）。
 	DataServiceURL string
+
+	// PITAuditSink 是沙箱 PIT 越权审计的落地面（CORE-V2-W5-V30-P6），由
+	// cmd/analysis 用 store 的连接池**构造好**后传进来（本包与 pkg/backtest
+	// 都不认识 pgxpool）。nil = 装配没传：引擎按"审计不可用"处理并打 Warn，
+	// 越权仍拒绝、但库中无痕 —— 该状态经就绪态 checks.sandbox_pit_audit 可见。
+	PITAuditSink sandbox.AuditSink
 }
 
 // StrategyRuntimeModule 持有回测引擎，并在 Init 时完成对前序模块产物的
@@ -234,6 +241,20 @@ func (m *StrategyRuntimeModule) Init(context.Context) error {
 		return fmt.Errorf("kernel: strategy-runtime 构造引擎失败: %w", err)
 	}
 	engine.SetStore(d.Store)
+	// CORE-V2-W5-V30-P6：PIT 越权审计的落地面。落地面由 cmd/analysis 用 store
+	// 的连接池构造（本包不认识 pgxpool），这里只负责交给引擎。
+	//
+	// nil 不是"照常运行"：沙箱会退回 UnavailableAuditSink —— 越权照样拒绝、
+	// 帧带着"没留痕"失败，但 sandbox.pit_audit_log 不会有行。这句后果必须
+	// 留在日志里，并由就绪态 checks.sandbox_pit_audit 一并暴露。
+	if d.PITAuditSink == nil {
+		m.logger.Error().Msg("strategy-runtime: PIT 审计落地面缺失 —— wasm 越权会拒绝但 " +
+			"sandbox.pit_audit_log 不会写行（就绪态 sandbox_pit_audit=unavailable）")
+	} else {
+		m.logger.Info().Str("table", "sandbox.pit_audit_log").
+			Msg("PIT 越权审计已接线（CORE-V2-W5-V30-P6）—— 越权拒绝会落库")
+	}
+	engine.SetPITAuditSink(d.PITAuditSink)
 	engine.SetDataAdapter(d.DataEngine.Adapter)
 	engine.SetRiskManager(d.RiskEngine.RiskManager)
 	// QT-51：trading.LiveTrader → execution.ExecutionPort 的适配只在装配层做。

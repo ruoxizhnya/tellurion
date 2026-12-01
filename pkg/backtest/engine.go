@@ -24,6 +24,7 @@ import (
 	"tellurion/pkg/execalgo"
 	"tellurion/pkg/marketdata"
 	"tellurion/pkg/risk"
+	"tellurion/pkg/sandbox"
 	"tellurion/pkg/sandbox/wasm"
 	"tellurion/pkg/strategy"
 	"tellurion/pkg/strategy/monitor"
@@ -291,6 +292,15 @@ type Engine struct {
 	// wasmShardObserver 是分片三项指标的观察面（QT-25 ③）。
 	// 装配期只读；nil = 不上报（日志仍有）。
 	wasmShardObserver WASMShardObserver
+
+	// pitAuditSink 是 PIT 越权审计的落地面（CORE-V2-W5-V30-P6）。
+	//
+	// 装配期一次性注入（SetPITAuditSink），run 内只读 —— 与 wasmArtifacts /
+	// riskRulesProvider 同型，不是 run 私有的可变态。这里存的是**接口**：
+	// 生产装配方传 sandbox.PGAuditSink，pkg/backtest 不认识 pgxpool。
+	// nil = 未注入：沙箱退回 UnavailableAuditSink（越权照旧拒绝，但库里无痕），
+	// 该状态必须在日志与就绪态里可见，不当作「一切正常」。
+	pitAuditSink sandbox.AuditSink
 }
 
 // BacktestState is defined in state.go (P1-20) with internal locking
@@ -575,6 +585,51 @@ func (e *Engine) SetStore(store Storage) {
 	if store != nil {
 		e.logger.Info().Msg("storage ports attached to engine — factor cache warming enabled")
 	}
+}
+
+// SetPITAuditSink 注入 PIT 越权审计的落地面（CORE-V2-W5-V30-P6）。
+//
+// 装配期一次，run 内只读：runContext 在 newSignalProvider 里取出它，随
+// wasmSignalProvider 进 BeginRun，最终落到 wasm.WASMSandbox.SetPITAuditSink。
+//
+// 传 nil = 本引擎没有审计落地面。**这不是"照常运行"**：沙箱退回
+// UnavailableAuditSink（越权照样拒绝、Frame.Close 报审计失败），但库里不会
+// 有行。所以这里打 Warn，把"审计不可用"这句话留在日志里；就绪态由装配方
+// 经 PITAuditSink() 读出并暴露，同样不静默。
+func (e *Engine) SetPITAuditSink(sink sandbox.AuditSink) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.pitAuditSink = sink
+	if IsPITAuditSinkUnavailable(sink) {
+		e.logger.Warn().Msg("PIT audit sink is unavailable — overreach is still rejected, " +
+			"but sandbox.pit_audit_log will have no row (audit unavailable, not 'business as usual')")
+		return
+	}
+	e.logger.Info().Msg("PIT audit sink attached to engine — wasm overreach will land in sandbox.pit_audit_log")
+}
+
+// IsPITAuditSinkUnavailable 判断落地面是否"名义上有、实际写不进去"。
+//
+// nil 与 sandbox.UnavailableAuditSink 都算不可用：后者是沙箱的默认占位，
+// 越权会让帧失败，但库里永远不会有行。装配方若显式塞了它，就绪态不能报 ok。
+func IsPITAuditSinkUnavailable(sink sandbox.AuditSink) bool {
+	if sink == nil {
+		return true
+	}
+	_, placeholder := sink.(sandbox.UnavailableAuditSink)
+	return placeholder
+}
+
+// PITAuditSink 返回当前注入的审计落地面；nil = 未注入（审计不可用）。
+//
+// 只给装配方/就绪态读，不用于写入 —— 写入发生在沙箱内部。
+func (e *Engine) PITAuditSink() sandbox.AuditSink {
+	if e == nil {
+		return nil
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.pitAuditSink
 }
 
 // SetRunObserver 把准入/缓存账的观察面挂到本引擎的准入闸（QT-12 ⑤）。

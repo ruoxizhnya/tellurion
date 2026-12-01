@@ -401,7 +401,7 @@ func qt31Provider(artifact []byte, cfg wasmShardConfig) *wasmSignalProvider {
 		Bytes: artifact,
 		ABI:   contracts.HostAbiV2,
 		Scope: contracts.ScopeSymbol,
-	}, cfg, zerolog.Nop())
+	}, cfg, zerolog.Nop(), nil)
 }
 
 // qt31RiskOptions 把 policy cap 设在 0.5：tier3=0.6 必然被截断；目标
