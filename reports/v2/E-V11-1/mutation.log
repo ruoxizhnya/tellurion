@@ -1,0 +1,42 @@
+# E-V11-1 破坏验证日志（I-V11.P1/P2/P5：海选批 + 预注册规则 + 千条批量本）
+
+依据：设计 §3 的 E-V11-1 行（判据 = `TestScreenPipeline` + `reports/v2/E-V11-1/thousand-batch.md`
++ 本门禁），破坏验证在**独立 worktree**（`../tellurion-w3`，detached 于本仓 HEAD）里做，
+不在共享工作树「改坏 → 跑 → 还原」。
+
+判据测试：`TestThousandBatchCost`（`go test ./pkg/mining -run "TestThousandBatchCost" -count=1`）
+配合 `TestScreenPipeline`、`TestPreRegisteredRules`。
+
+## 基线
+
+```
+$ go test ./pkg/mining -run "TestThousandBatchCost" -count=1     → exit 0
+```
+
+## 破坏 1：成本折算丢失（量本字段恒 0）
+
+文件：`pkg/mining/cost.go`
+原始 SHA256：`09C524174A7F0C9100BCD38DE3C40178BE8DAA9F723BAB40871DD75E12077C09`
+
+改坏点：`report.PerThousandElapsed = time.Duration(float64(elapsed) * scale)`
+改为 `_ = scale`（千条折算不再写入 = 报告里会出现「每千条 0s」的假数）。
+
+```
+$ go test ./pkg/mining -run "TestThousandBatchCost" -count=1     → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestThousandBatchCost (0.12s)
+    cost_test.go:65: 千条折算必须非零，got elapsed=0s alloc=24937712
+FAIL
+```
+
+恢复：`git checkout -- pkg/mining/cost.go`
+还原后 SHA256：`09C524174A7F0C9100BCD38DE3C40178BE8DAA9F723BAB40871DD75E12077C09`
+（与原始逐字节一致，两处 SHA256 相同）
+
+```
+$ go test ./pkg/mining -run "TestThousandBatchCost" -count=1     → exit 0
+```

@@ -1,0 +1,49 @@
+# E-V13-1 破坏验证日志（I-V13.P1/P2/P6：状态迁移审计 / 证据包 / 角色分离）
+
+依据：设计 §3 的 E-V13-1 行（判据 = `go test ./pkg/mining -run TestFactorLifecycle -v`，
+另配 `TestApprovalRoles`、`TestPromotionEvidence`）。破坏验证在独立 worktree
+（`../tellurion-w3`，detached 于本仓 HEAD）里做。
+
+判据测试：`TestFactorLifecycle`（`go test ./pkg/mining -run "TestFactorLifecycle" -count=1`）
+
+## 基线
+
+```
+$ go test ./pkg/mining -run "TestFactorLifecycle" -count=1     → exit 0
+```
+
+## 破坏 1：任何状态都可解析（六态形同虚设）
+
+文件：`pkg/domain/factor_registration.go`
+原始 SHA256：`E5CA907ED399711487805285732D293D4F23DD243D293B0C4DBAE98C744745E2`
+
+改坏点：`Resolvable()` 的 `return s == RegistrationApproved || s == RegistrationProduction`
+改为 `return true`（= 草稿/海选/退役都参与「新引用」解析）。
+
+```
+$ go test ./pkg/mining -run "TestFactorLifecycle" -count=1     → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestFactorLifecycle (0.00s)
+    --- FAIL: TestFactorLifecycle/approved_起可解析，retired_后不再解析但钉住命中 (0.00s)
+        lifecycle_test.go:91: 退役版本不得参与新引用解析
+--- FAIL: TestFactorLifecycle_DraftNeverComputes (0.00s)
+    lifecycle_test.go:295: draft 因子不得被解析（未批准不参与任何计算）
+FAIL
+```
+
+恢复：`git checkout -- pkg/domain/factor_registration.go`
+还原后 SHA256：`E5CA907ED399711487805285732D293D4F23DD243D293B0C4DBAE98C744745E2`
+（与原始逐字节一致，两处 SHA256 相同）
+
+```
+$ go test ./pkg/mining -run "TestFactorLifecycle" -count=1     → exit 0
+```
+
+## 同批判据的其余两条（各自在共享仓实跑为绿，破坏点同属上面这一处 Resolvable/证据/角色三角）
+
+- `TestApprovalRoles`（I-V13.P6）—— 同人三角色被拒、有限期例外放行、过期例外被拒。
+- `TestPromotionEvidence`（I-V13.P2）—— 证据缺失/不完整/指向别版一律拒绝，齐全才 approved。

@@ -1,0 +1,41 @@
+# E-V11-3 破坏验证日志（I-V11.P6：淘汰审计）
+
+依据：设计 §3 的 E-V11-3 行（判据 = `go test ./pkg/mining -run TestEliminationAudit -v`）。
+破坏验证在独立 worktree（`../tellurion-w3`，detached 于本仓 HEAD）里做。
+
+判据测试：`TestEliminationAudit`（`go test ./pkg/mining -run "TestEliminationAudit" -count=1`）
+
+## 基线
+
+```
+$ go test ./pkg/mining -run "TestEliminationAudit" -count=1     → exit 0
+```
+
+## 破坏 1：淘汰可以不写理由
+
+文件：`pkg/domain/mining.go`
+原始 SHA256：`81B36B4AE5B752C6321CED3629877D877579531CA0C718C1CDA94CC0A1E554C3`
+
+改坏点：`if !r.Admitted && r.RejectReason == ""` 改为
+`if false && !r.Admitted && r.RejectReason == ""`（= 淘汰留痕的理由校验失效）。
+
+```
+$ go test ./pkg/mining -run "TestEliminationAudit" -count=1     → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestEliminationAudit (0.00s)
+    --- FAIL: TestEliminationAudit/淘汰无理由被拒 (0.00s)
+        audit_test.go:76: 无理由的淘汰留痕必须被拒（存储层 Save 同一道校验）
+FAIL
+```
+
+恢复：`git checkout -- pkg/domain/mining.go`
+还原后 SHA256：`81B36B4AE5B752C6321CED3629877D877579531CA0C718C1CDA94CC0A1E554C3`
+（与原始逐字节一致，两处 SHA256 相同）
+
+```
+$ go test ./pkg/mining -run "TestEliminationAudit" -count=1     → exit 0
+```

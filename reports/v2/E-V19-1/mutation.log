@@ -1,0 +1,43 @@
+# E-V19-1 破坏验证日志（I-V19.P3：特征生命周期只读解析；core 侧）
+
+依据：设计 §3 的 E-V19-1 行（判据 = `go test ./pkg/feature -run TestFeatureLifecycle -v`）。
+本文件覆盖 **P3（close 侧）腿**；P4（`pkg/backtest/factor_derive.go` 去因子分支）与
+P5（agent 发现工具）分别在 backtest / agent 会话，不在本日志范围。
+破坏验证在独立 worktree（`../tellurion-w3`，detached 于本仓 HEAD）里做。
+
+判据测试：`TestFeatureLifecycle`（`go test ./pkg/feature -run "TestFeatureLifecycle" -count=1`）
+
+## 基线
+
+```
+$ go test ./pkg/feature -run "TestFeatureLifecycle" -count=1     → exit 0
+```
+
+## 破坏 1：弃用键被当成 active（不告警、不弃用）
+
+文件：`pkg/feature/catalog.go`
+原始 SHA256：`A7F299A04034FF8B6186C687357E33C7712CEA323B8C7C4D513399B76CC39D4A`
+
+改坏点：`lifecycleOf` 里 `return cdom.FeatureLifecycleDeprecated, nil`
+改为 `return cdom.FeatureLifecycleActive, nil`（= rolled_back 的键被静默当成可用）。
+
+```
+$ go test ./pkg/feature -run "TestFeatureLifecycle" -count=1     → exit 1
+```
+
+失败举证：
+
+```
+--- FAIL: TestFeatureLifecycle (0.00s)
+    --- FAIL: TestFeatureLifecycle/已弃用因子键可读但必须告警 (0.00s)
+        catalog_test.go:64: want deprecated, got active
+FAIL
+```
+
+恢复：`git checkout -- pkg/feature/catalog.go`
+还原后 SHA256：`A7F299A04034FF8B6186C687357E33C7712CEA323B8C7C4D513399B76CC39D4A`
+（与原始逐字节一致，两处 SHA256 相同）
+
+```
+$ go test ./pkg/feature -run "TestFeatureLifecycle" -count=1     → exit 0
+```
