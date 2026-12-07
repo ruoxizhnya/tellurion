@@ -341,7 +341,8 @@ func TestRiskManager_CheckStopLossWithATR_UsesCallerATR(t *testing.T) {
 	assert.Error(t, err, "缺市场 regime 时 WithATR 也必须拒绝")
 }
 
-func TestRiskManager_RegimeDetector_SidewaysMarket(t *testing.T) {	logger := zerolog.Nop()
+func TestRiskManager_RegimeDetector_SidewaysMarket(t *testing.T) {
+	logger := zerolog.Nop()
 	rd := NewRegimeDetector(RegimeConfig{
 		FastMAPeriod: 10,
 		SlowMAPeriod: 30,

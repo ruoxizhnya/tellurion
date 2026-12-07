@@ -200,6 +200,7 @@ func runClipGate(state *clipState, gate Gate, bounds Bounds) error {
 	}
 	return nil
 }
+
 // floorToShare 把股数向下取整（交易所只接受整股申报）。
 func floorToShare(v float64) float64 { return math.Floor(v) }
 

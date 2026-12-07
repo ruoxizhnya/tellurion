@@ -222,4 +222,3 @@ func (r *LivePortfolioReader) ReferenceQuote(ctx context.Context, symbol string,
 
 // 编译期断言：适配器满足新鲜度判据的取数口。
 var _ risk.ReferenceQuoteReader = (*LivePortfolioReader)(nil)
-

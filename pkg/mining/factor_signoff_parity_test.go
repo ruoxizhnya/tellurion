@@ -140,11 +140,11 @@ func TestSignOffParityMiningVsStorage(t *testing.T) {
 			wantStatus: domain.RegistrationValidated,
 		},
 		{
-			name:      "证据约束：definition_hash 不是本版",
-			start:     base(domain.RegistrationValidated, "alice", "bob"),
-			approve:   true,
-			actor:     "carol",
-			evidence:  &domain.FactorPromotionEvidence{
+			name:    "证据约束：definition_hash 不是本版",
+			start:   base(domain.RegistrationValidated, "alice", "bob"),
+			approve: true,
+			actor:   "carol",
+			evidence: &domain.FactorPromotionEvidence{
 				RefinementReportRef: "orch://evidence/refine/parity",
 				FivePlusOneRef:      "orch://evidence/five-plus-one/parity",
 				OOSReportRef:        "orch://evidence/oos/parity",

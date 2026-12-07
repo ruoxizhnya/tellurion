@@ -117,4 +117,3 @@ func validateBudgetTick(budget, tick float64) error {
 	}
 	return nil
 }
-

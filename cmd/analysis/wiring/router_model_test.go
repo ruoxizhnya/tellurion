@@ -22,12 +22,12 @@ func validModelJSON(t *testing.T) []byte {
 	require.NoError(t, err)
 
 	report := router.OOSReport{
-		Split:     router.OOSSplit{Train: router.Segment{Start: 0, End: 6}, Eval: router.Segment{Start: 6, End: 10}},
-		Samples:   10,
-		Weights:   processed.Blend,
+		Split:      router.OOSSplit{Train: router.Segment{Start: 0, End: 6}, Eval: router.Segment{Start: 6, End: 10}},
+		Samples:    10,
+		Weights:    processed.Blend,
 		EvalDigest: "eval-digest",
-		Gain:      0.02,
-		Passed:    true,
+		Gain:       0.02,
+		Passed:     true,
 	}
 	artifact := router.ModelArtifact{
 		Spec: router.ModelSpec{

@@ -303,4 +303,3 @@ func signOffDetail(o domain.SignOffOutcome) string {
 	}
 	return detail
 }
-

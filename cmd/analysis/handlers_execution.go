@@ -271,6 +271,7 @@ func countGateAssessments(gates []risk.GateAssessment) (evaluated, notEvaluated 
 	}
 	return evaluated, notEvaluated, nil
 }
+
 // NewExecutionHandler constructs an ExecutionHandler. The trader is
 // the process's execution channel (生产 = broker HTTP); the same
 // instance should also be passed to the backtest engine via

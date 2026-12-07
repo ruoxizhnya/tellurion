@@ -49,12 +49,12 @@ var (
 // ModelSpec 是模型工件的身份与运行约束（P1 的必填面）。
 type ModelSpec struct {
 	Name            string  `json:"name"`
-	Carrier         string  `json:"carrier"`          // 目前只接受 "table"
-	Runtime         string  `json:"runtime"`          // 推理运行时（如 "go"）
-	Version         string  `json:"version"`          // 模型版本（必填）
-	WeightsSource   string  `json:"weights_source"`   // 权重来源（训练任务 / 数据集 id）
-	WeightsDigest   string  `json:"weights_digest"`   // 权重来源的摘要（审计用）
-	Hardware        string  `json:"hardware"`         // 目标硬件（如 "cpu"）
+	Carrier         string  `json:"carrier"`           // 目前只接受 "table"
+	Runtime         string  `json:"runtime"`           // 推理运行时（如 "go"）
+	Version         string  `json:"version"`           // 模型版本（必填）
+	WeightsSource   string  `json:"weights_source"`    // 权重来源（训练任务 / 数据集 id）
+	WeightsDigest   string  `json:"weights_digest"`    // 权重来源的摘要（审计用）
+	Hardware        string  `json:"hardware"`          // 目标硬件（如 "cpu"）
 	LatencyBudgetMS float64 `json:"latency_budget_ms"` // 单次推理延迟预算（毫秒）
 }
 

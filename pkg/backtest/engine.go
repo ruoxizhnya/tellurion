@@ -1,4 +1,4 @@
-﻿package backtest
+package backtest
 
 import (
 	"context"

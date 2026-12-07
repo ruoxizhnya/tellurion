@@ -265,7 +265,7 @@ func (b *cdLiveBroker) SubmitOrder(o domain.Order) (string, error) {
 	return fmt.Sprintf("broker-%d", len(b.orders)), nil
 }
 
-func (b *cdLiveBroker) CancelOrder(string) error             { return nil }
+func (b *cdLiveBroker) CancelOrder(string) error              { return nil }
 func (b *cdLiveBroker) GetOrderStatus(string) (string, error) { return "submitted", nil }
 func (b *cdLiveBroker) GetPositions() ([]domain.Position, error) {
 	return nil, nil
