@@ -140,10 +140,16 @@ var unwiredPackages = map[string]string{
 	// 写账本，故按同一条规矩删掉白名单条目（2026-12-01）。
 	// 2026-12-07（V3 M1 T3）：pkg/portfolio/policy 先落地（PortfolioPolicy →
 	// TargetPortfolio 的确定性构建 + policy_hash / 组合快照 hash；ADR-053 D4 把
-	// 这三段算法的 owner 判给 core）。它的第一个生产消费者是 T4 的
-	// pkg/decision rebalance（目标组合 → RebalanceDecision 身份与 orders 派生）；
-	// 按本护栏的规矩，T4 接线后这条条目会被报成陈旧并要求删除——不要留。
-	"tellurion/pkg/portfolio/policy": "V3 M1 T3 的确定性组合构建（policy_hash / portfolio_snapshot_hash owner 实现）；T4 的 pkg/decision rebalance 是第一个生产消费者，接线后删掉本条",
+	// 这三段算法的 owner 判给 core）。它当时的临时白名单写的是「T4 的
+	// pkg/portfolio/rebalance 接线后删」。
+	// 2026-12-07（V3 M1 T4）：已按那句话删掉本条 —— `pkg/portfolio/rebalance`
+	// 的生产代码直接调 `policy.SnapshotHash`（组合身份的唯一实现，不重写），
+	// 因此 policy 有了真实导入者；本护栏把旧条目报成陈旧，这正是它在起作用。
+	// 不要往回加：白名单只列「当前零导入者」的包。
+	//
+	// 同一批新增的 `pkg/portfolio/rebalance` 不进本表：它的外部测试包
+	// （`package rebalance_test`）已经 import 它，按本护栏的口径「有导入者」；
+	// 生产装配点（e2e 三跳链）落地时它会被真正接线。
 }
 
 // retiredPackages maps an import path that was deliberately deleted to the
