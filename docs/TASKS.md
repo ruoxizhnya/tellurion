@@ -10,7 +10,7 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 >
 > 状态：`⬜ 待做` / `🔶 进行中` / `⛔ 阻塞（有未解除前置）` / `⏸ 挂起（外部依赖或已裁决暂不实施；**不计入开放项**，重开须另立单并满足该条「重开条件」）` / `❌ 作废（主任裁决不做或前提证伪；**不计完成、不计入开放项**，留裁决记录）` / `✅ 完成（附日期，随即移入归档）`
 
-> **挂起计数（判据维护，勿手改）**：§一 8 · §二 0 · §三 0 · §四 0 · §五 0 · §六 5 · 合计 13
+> **挂起计数（判据维护，勿手改）**：§一 8 · §二 0 · §三 0 · §四 0 · §五 0 · §六 4 · 合计 12
 > 口径 = 各分区内 `### ` 条目标题含 `⏸` 的条数；判据 = `internal/repoguard/tasks_census_test.go`，手改数字一位即红并点名差在哪几条。下方 2026-11-12 的「18 条」是历史审计快照，不作现状读。
 
 > **台账口径订正（2026-11-12 复核查出）**：
@@ -1532,15 +1532,26 @@ verified-by: 2026-12-01 kit `v0.6.0` + contracts `v0.13.0` 双 pin 升级与 V-0
 - **③ 约束与非目标**：不改 `shadow_spec.go` 现有三态语义与锁档指纹；不做影子对照的指标计算（归 analytics `I-V25.P3/P5`）；不把换手上限并入 contracts `risk.ParameterBounds.DailyTurnoverCap`（口径合并另立单，须走契约变更评审）；**不新增 HTTP 写面 / 持久化列 / 契约字段来「造一个入口」**。
 - **为什么不硬接（留档，供第二段的人省一遍路）**：换手上限既不在 `contracts.RunSpecInput`（`shadow_spec.go:32-33` 明说），也不在 `persistence.RunProvenanceRecord`，也不在 `BacktestResponse` ⇒ core 从任何已落盘数据都复算不出 `ShadowSpec`；任何「从 run 记录复算口径」的接法只可能得到 nil 换手上限，`LockShadowCaliber` 会拒绝每一次真实 run。所以四态（nil / 显式 0 / 负值 / NaN）在**真实调用路径**上的判据今天做不到 —— 这条路径在 core 里不存在，缺口即第二段。
 - **重开条件**：① orchestration 开始生产 `shadow_spec_hash`（第二段开工）；或 ② `E-V25-1` 的证据要求升级为「Δ 归因须附同口径证明」（闸门从「判在场」升级为「判同口径」，需要口径内容随证据上链）；或 ③ 有人提出把换手上限并入契约 `DailyTurnoverCap`。三条任一成立即重开。
+- **订正（2026-12-01，第二段收口时）**：本条上半部分写的「`walkforward.LockShadowCaliber` 三态齐备」与上列 `TestShadowSpec_*` 判据**已随实现下沉 contracts v0.23.0 而失效** —— `pkg/backtest/walkforward/shadow_spec.go` 与其测试已删除（不再存在 core/contracts 两份实现），对应判据迁到 `contracts/shadow/shadow_caliber_test.go`；core 侧改由 `TestLockShadowCaliber_*`（黄金值与未接入显式态）守住「下沉不改字节」。正文其余取证（core 无影子执行点、`checkShadow` 只判在场、`shadowComparisonOf` 已映射）仍然成立。
 
-### ORCH-V2-V25-P2-SHADOW-SPEC-HASH-PRODUCER · 影子口径指纹没有生产者（core 接线第二段）[P2] ⏸
+### ORCH-V2-V25-P2-SHADOW-SPEC-HASH-PRODUCER · 影子口径指纹没有生产者（core 接线第二段）[P2] ✅ 2026-12-01
 
-> 2026-12-01 由 `CORE-V2-V25-P2-SHADOW-CALIBER-WIRING` 第一段拆出 · 来源：V-25.P2 / E-V25-1 · 归属：orchestration
+> 2026-12-01 由 `CORE-V2-V25-P2-SHADOW-CALIBER-WIRING` 第一段拆出 · 来源：V-25.P2 / E-V25-1 · 归属：core（生产位）+ orchestration（证据账本与收单搬运）
 
-- **① 现象（读码取证）**：`shadow_spec_hash` 在两个真实消费点上**都是外部调用方传进来的**，仓内无生产者 —— orchestration `internal/queue/shadow.go` 的 `ShadowRequest.Validate()` 只校验 `strings.TrimSpace(r.ShadowSpecHash) == ""`，不计算；`internal/httpapi/shadow.go` 的 `POST /api/runs/shadow` 请求体直接收 `shadow_spec_hash`；analytics `internal/analysis/shadow_evidence.go` 的 `BuildComparisonEvidence(..., shadowSpecHash, ...)` 同样原样入载荷。两侧 `go.mod` 都只依赖 `tellurion-contracts` / `tellurion-kit`，**不依赖 core**，所以「算法在 core、调用方在外仓」这件事今天没有任何合法调用路径。
-- **② 要求（接线，含未决点）**：在 `POST /api/runs/shadow` 收单时**计算** `shadow_spec_hash`，并拒绝「提交方自带哈希」的写法（自证同口径等于没锁）。**未决点：算法归属，二选一，须先定再动手** —— (a) 由 core 提供影子提交入口（core 侧新增 `POST /api/runs/shadow` 转发，算法留在 `walkforward.LockShadowCaliber`）；(b) 把 `ShadowSpec` 计算下沉 contracts/kit（**需走冻结契约变更评审**，`ResultSpec`/`RunSpec` 不动，另立新包）。判定依据：谁持有两端 `contracts.RunSpecInput` 与换手上限——今天只有 core 的 run 执行路径（`pkg/backtest/provenance.go` 的 `spec` 构造点）同时具备，但换手上限需先从引擎实际生效值接线取值。
-- **③ 约束与非目标**：不改 core `shadow_spec.go` 的三态语义与锁档指纹；不做 Δ 指标计算（归 analytics `I-V25.P3/P5`）；不把换手上限并入 contracts `risk.ParameterBounds.DailyTurnoverCap`（口径合并另立单）；不做「调用方自算哈希再传上来」的兼容路径（那正是本项要消灭的自证）。
-- **重开条件**：① `POST /api/runs/shadow` 出现第一个真实提交方；或 ② 有人提出把换手上限并入契约 `DailyTurnoverCap`；或 ③ core 侧新增影子提交入口。三条任一成立即开工。
+- **裁决（先定后做）**：生产者 = **core 执行路径**（拆法 A），算法**下沉 contracts**。理由：闸门要的是**执行真相**，不是「调用方声称的口径」；让收单方在请求体里自报 hash 等于把假红换成假绿。下沉是为了三个跨仓消费方（core 生产、orchestration 搬运、analytics 装证据）算出同一个 hex —— 任一仓私有一份实现就是两套真相。
+- **契约（已推送）**：contracts `a539887` + annotated tag `v0.23.0` 新增 `shadow` 包（`Caliber` / `Spec` / `Turnover` / `Lock` / `Verify`，导入 `tellurion-contracts/shadow`）；v1 编码无域标签、逐字节冻结（黄金值 `2779306d…` 取自旧实现实跑）；`go test ./...` + 四条检查器全绿。
+- **core（本仓）**：
+  - `go.mod` pin `v0.22.0 → v0.23.0`；
+  - **临时双份已收口**：`pkg/backtest/walkforward/shadow_spec.go` 与其测试**删除**，实现只剩 contracts 一份（原先「pin 未升前 core 里那份还在」的账不再存在）；
+  - 生产位 `pkg/backtest/shadow_caliber.go`：`lockShadowCaliber` 用 `buildRunProvenance` 同一份 `RunSpecInput` 锁档（费率/滑点/成本模型/撮合均为**生效值**），换手取装配事实 —— 接了 `SetTurnoverRecorder` ⇒ `attached` + 日比例，没接 ⇒ `not_attached`（**显式状态，不折成 0**，也不与任何上限撞指纹）；
+  - `provenance.go` 的 `buildRunProvenance` 回吐 `RunSpecInput`；`recordRunProvenance` 在落库前锁档并交给 ctx sink（`WithShadowSpecSink`）——**不接 sink 的路径零变化**（HTTP 同步回测不会因「口径未定义」被拒）。
+- **运输（用户批准的那条）**：core worker `Complete` 上报时带 `shadow_spec`（`contracts/shadow.Spec`）→ orchestration 落 `kind=shadow_spec` 证据（同 kind 同载荷幂等，worker 重试不追加）→ 影子收单按 `baseline.run_id` 读该证据搬运指纹；`POST /api/runs/shadow` 请求体**删掉 `shadow_spec_hash`**（`decodeBody` 是 `DisallowUnknownFields`，再传即 400）。缺证据 ⇒ 400 并点名 run 与 kind（fail-closed，不退回 `baseline.run_spec_hash`，也不允许「没有就空着」）。证据账本归 orchestration（ADR-045 D8），收单因此不需要引 core 依赖。
+- **判据**：
+  - core `TestLockShadowCaliber_GoldenBytes`（锁档 hex == `2779306d…`，证明下沉只换位置不换字节）、`TestLockShadowCaliber_TurnoverAttachmentIsExplicit`（未接入 / 0.30 / 0.60 三个指纹互不相同、未接入 `Cap == nil`）、`TestLockShadowCaliber_RejectsUndefinedCaliber`、`TestShadowSpecSinkContext`；
+  - orchestration `TestShadowJob/基线缺口径锁证据拒绝并点名`、`TestShadowJob/基线的锁档以最后一条为准`、`TestSubmitShadowHTTP/调用方自报口径指纹 400`、`TestSubmitShadowHTTP/基线缺口径锁证据 400`、`TestReport_ShadowSpecEvidence`（入账 + 重放不追加 + 不合格锁档 400 且不写终态）。
+- **破坏验证（2026-12-01，三刀，每刀复原后复绿）**：① core `lockShadowCaliber` 把「未接入」改成 `AttachedTurnover(0)` ⇒ `TestLockShadowCaliber_TurnoverAttachmentIsExplicit` 红（`0 / 负数都不是「不限」`）；② core `emitShadowCaliber` 锁完不调 sink ⇒ `TestEmitShadowCaliber/接线时锁档必达` 红（`[]` 应为 1 条）；③ orchestration（HEAD worktree `%TEMP%\orch-shadow-knife`）把 `baselineShadowSpecHash` 的「缺证据」改成返回空串 ⇒ `TestShadowJob/基线缺口径锁证据拒绝并点名` 红；再把 `shadow_spec_hash` 加回请求 DTO ⇒ `TestSubmitShadowHTTP/调用方自报口径指纹 400` 红（实测 202）。worktree 已 remove，两仓改动均未 push。
+- **边界**：不做 Δ 指标计算（归 analytics `I-V25.P3/P5`）；不新增持久化列 / 契约字段；不把换手上限并入 `risk.ParameterBounds.DailyTurnoverCap`；analytics 的 `BuildComparisonEvidence` 不改（它仍原样接收 hash，生产者在编排侧证据账本）。
+- **重开条件**：① analytics 要求「Δ 归因须锁档内容而不只是指纹」；② 换手上限并入契约 `DailyTurnoverCap`；③ 出现「同 run 多份锁档且需要审计哪份被采用」的需求（今天取最后一条已在判据里钉住）。
 
 ### CORE-V2-EV44-2-OOS-REPORT · OOS 报告落地（票池 / 截断 / 产出三问）[P1] ✅ 2026-12-01
 
