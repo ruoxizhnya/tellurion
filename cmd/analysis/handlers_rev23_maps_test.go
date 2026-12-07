@@ -31,7 +31,8 @@ func TestExecutionHandler_OrdersCacheEvictsOldest(t *testing.T) {
 
 	postOrder := func() string {
 		body, _ := json.Marshal(map[string]interface{}{
-			"symbol": "000001.SZ", "side": "long", "type": "market",
+			"decision_id": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+			"symbol":      "000001.SZ", "side": "long", "type": "market",
 			// 1 手（100 股）× 10 元：P1a④ 之后订单要先过同步裁决，
 			// 非整手会被数量规则拒绝（422），这里取最小合法整手；
 			// 名义金额 1000 元占测试替身 100 万权益的 0.1%，远低于单票上限。

@@ -460,11 +460,15 @@ func TestExecutionService_OrderPersistence(t *testing.T) {
 	seedReferencePrice(t, e2eOrderSymbol)
 
 	body, _ := json.Marshal(map[string]interface{}{
-		"symbol":   e2eOrderSymbol,
-		"side":     "long",
-		"type":     "market",
-		"quantity": 1000,
-		"price":    0,
+		// V3 M1 T5 起 decision_id 必填（空串 ⇒ 400 decision_id_required，
+		// 因为订单→决策的身份链断不得）。这张单只验「订单持久化」，所以给一个
+		// 自洽的测试决策身份即可。
+		"decision_id": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+		"symbol":      e2eOrderSymbol,
+		"side":        "long",
+		"type":        "market",
+		"quantity":    1000,
+		"price":       0,
 	})
 
 	client := &http.Client{Timeout: timeout}

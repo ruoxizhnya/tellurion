@@ -74,16 +74,23 @@ func newTradingGate(t *testing.T) *risk.StandardRiskEngine {
 	return gate
 }
 
+// execIntent 构造一笔经执行引擎报送的订单意图。
+//
+// V3 M1 T5：意图必须携带 decision_id（CheckOrder 空即拒），执行引擎只透传。
+// `execDecisionID` 是这里固定的测试决策身份。
+const execDecisionID = "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d"
+
 func execIntent(qty, price float64) risk.OrderIntent {
 	return risk.OrderIntent{
-		OrderID:   "ord-exec-1",
-		RunID:     "run-exec-1",
-		Symbol:    "000001.SZ",
-		Side:      cdom.DirectionLong,
-		OrderType: domain.OrderTypeLimit,
-		Qty:       qty,
-		Price:     price,
-		Ts:        time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC),
+		OrderID:    "ord-exec-1",
+		RunID:      "run-exec-1",
+		DecisionID: execDecisionID,
+		Symbol:     "000001.SZ",
+		Side:       cdom.DirectionLong,
+		OrderType:  domain.OrderTypeLimit,
+		Qty:        qty,
+		Price:      price,
+		Ts:         time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC),
 	}
 }
 
@@ -107,6 +114,37 @@ func TestExecSubmitRiskCheck_RejectedOrderNeverReachesBroker(t *testing.T) {
 	var rejected *risk.RejectionError
 	require.ErrorAs(t, err, &rejected)
 	assert.Equal(t, "quantity", rejected.Rule)
+}
+
+// TestExecSubmitRiskCheck_EmptyDecisionIDNeverReachesBroker：V3 M1 T5 的第二个
+// 调用点。执行引擎不生成、不派生决策身份 —— 空 `decision_id` 必须在风控挂点被拒，
+// broker 零调用，且拒绝原因是身份缺失（不是某道闸门命中）。
+func TestExecSubmitRiskCheck_EmptyDecisionIDNeverReachesBroker(t *testing.T) {
+	t.Parallel()
+
+	for name, decisionID := range map[string]string{
+		"完全空串": "",
+		"只有空白": "   ",
+	} {
+		decisionID := decisionID
+		t.Run(name, func(t *testing.T) {
+			broker := &countingBroker{}
+			engine, err := trading.NewStandardExecEngine(newTradingGate(t), broker)
+			require.NoError(t, err)
+
+			intent := execIntent(100, 10)
+			intent.DecisionID = decisionID
+			_, err = engine.Submit(context.Background(), intent)
+			require.Error(t, err, "空 decision_id 的订单不得报送，也不得被静默补一个身份")
+
+			assert.Equal(t, 0, broker.calls(), "身份缺失的订单不得触碰 broker")
+			assert.True(t, errors.Is(err, risk.ErrOrderRejected), "必须是风控拒绝专用错误：%v", err)
+			var rejected *risk.RejectionError
+			require.ErrorAs(t, err, &rejected)
+			assert.Equal(t, risk.ErrReasonDecisionIDMissing, rejected.Reason,
+				"拒绝原因必须逐字是 identity missing，而不是某道闸门")
+		})
+	}
 }
 
 // TestExecSubmitRiskCheck_AllowedOrderReachesBrokerOnce：放行 ⇒ broker 恰好 1 次，

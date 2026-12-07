@@ -68,7 +68,7 @@ func TestExecution_FreshnessGateUndecidableIsNotPass(t *testing.T) {
 		WithExecutionReferenceQuote(zeroAsOfQuoteReader{}),
 		WithExecutionOrderChain(chain))
 
-	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
+	w := postOrderBody(t, h, `{"decision_id":"0a1b2c3d4e5f60718293a4b5c6d7e8f9","symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
 	var resp struct {
@@ -165,7 +165,7 @@ func TestExecution_UnknownGateStatusIs503(t *testing.T) {
 			},
 		}}))
 
-	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
+	w := postOrderBody(t, h, `{"decision_id":"0a1b2c3d4e5f60718293a4b5c6d7e8f9","symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 	assert.Equal(t, 0, trader.calls(), "状态词表坏了就不许报送，也不许回一个可能被读成「已裁决」的响应")
 	assert.NotContains(t, w.Body.String(), `"verdict"`, "503 不得携带链结论")
@@ -185,7 +185,7 @@ func TestExecution_OrderChainReachedFromHTTP(t *testing.T) {
 		WithExecutionRiskGate(newTestRiskGate(t)),
 		WithExecutionOrderChain(chain))
 
-	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
+	w := postOrderBody(t, h, `{"decision_id":"0a1b2c3d4e5f60718293a4b5c6d7e8f9","symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	require.Equal(t, 1, trader.calls(), "硬边界门通过后不得拦单")
 
@@ -246,7 +246,7 @@ func TestExecution_NoChainKeepsLegacyShape(t *testing.T) {
 	h := NewExecutionHandler(trader, zerolog.Nop(), "",
 		WithExecutionRiskGate(newTestRiskGate(t)))
 
-	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
+	w := postOrderBody(t, h, `{"decision_id":"0a1b2c3d4e5f60718293a4b5c6d7e8f9","symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.NotContains(t, w.Body.String(), "risk_chain", "未接线时不得凭空多出链结论（那会是假绿）")
 	assert.Equal(t, 1, trader.calls())
@@ -266,7 +266,7 @@ func TestExecution_CheckOrderStillPrecedesChain(t *testing.T) {
 		WithExecutionOrderChain(chain))
 
 	// 150 股非整手 ⇒ CheckOrder 在链之前拒；链结论不必出现。
-	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":150,"price":10}`)
+	w := postOrderBody(t, h, `{"decision_id":"0a1b2c3d4e5f60718293a4b5c6d7e8f9","symbol":"000001.SZ","side":"long","type":"limit","quantity":150,"price":10}`)
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), `"rule":"quantity"`)
 	assert.NotContains(t, w.Body.String(), "gate_order_version",

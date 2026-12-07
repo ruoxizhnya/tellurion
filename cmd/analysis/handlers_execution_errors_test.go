@@ -35,7 +35,7 @@ func newOrderRouter(t *testing.T, brokerURL string) *gin.Engine {
 
 func postTestOrder(t *testing.T, router *gin.Engine) *httptest.ResponseRecorder {
 	t.Helper()
-	body := `{"symbol":"600000.SH","side":"long","type":"market","quantity":100}`
+	body := `{"decision_id":"0a1b2c3d4e5f60718293a4b5c6d7e8f9","symbol":"600000.SH","side":"long","type":"market","quantity":100}`
 	req := httptest.NewRequest(http.MethodPost, "/api/execution/orders", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()

@@ -326,6 +326,30 @@ func (d OrderChainDecision) Summary() string {
 	}
 }
 
+// ToOrderVerdict 把闸门链结论折成**订单级** `Verdict`（唯一的转换点）。
+//
+// 为什么需要它：链上拒绝本来就知道「是哪一道门拒的」（`Decision.Gate`），
+// 但订单级裁决结构（`Verdict`）早于闸门链存在。若在转换时只搬 `Allowed/Reason`，
+// Gate 就被丢在这一跳上——调用方再想回答「被哪道门拒」只能去解析 Reason 的散文。
+// 因此：拒绝时 Gate 原样带出，放行时留空（无命中）。
+//
+// DecisionID 由调用方给（链的输入 `OrderChainRequest` 不带决策身份，那属于订单
+// 意图的形状）；这里只保证「同一个值原样进 Verdict」，不生成、不补默认。
+//
+// 不叫 `Verdict()`：那个名字已被「整链总体结论」（ChainVerdict）占用，两者是
+// 不同层的东西（一个回答「这条链怎么判的」，一个要接回订单级裁决的形状）。
+func (d OrderChainDecision) ToOrderVerdict(decisionID string) Verdict {
+	verdict := Verdict{
+		Allowed:    d.Allowed,
+		Reason:     d.Reason,
+		DecisionID: decisionID,
+	}
+	if !d.Allowed {
+		verdict.Gate = string(d.Gate)
+	}
+	return verdict
+}
+
 func evaluatedCount(gates []GateAssessment) int {
 	n := 0
 	for _, gate := range gates {

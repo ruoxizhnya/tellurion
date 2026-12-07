@@ -137,6 +137,13 @@ func NewStandardExecEngine(riskEngine risk.RiskEngine, broker Broker) (*Standard
 
 // Submit 经过风控挂点后报送订单：被拒则返回 *risk.RejectionError（专用错误码
 // risk_rejected），**不调用** broker。
+//
+// 决策身份（`intent.DecisionID`）在本路径上**只透传**，不生成、不补默认：
+// 生成点唯一在产出 `RebalanceDecision` 的地方（V3 M1 §5.3），装配层与执行层
+// 再生成一次就是第二个身份源。空 `DecisionID` 的 fail-closed 由 `CheckOrder`
+// 入口承担——本方法在报送前必经它（`exec_submit_risk_check_test.go` 的 AST
+// 护栏钉住「存在 / 先后 / 实义」），所以这里不重复实现一份校验。
+// 落库侧的 `OrderRecord.DecisionID` 另有必填护栏（order_store.go，先例）。
 func (e *StandardExecEngine) Submit(ctx context.Context, intent OrderIntent) (string, error) {
 	verdict, err := e.riskEngine.CheckOrder(ctx, intent)
 	if err != nil {
@@ -166,6 +173,11 @@ func (e *StandardExecEngine) Broker() Broker { return e.broker }
 // 只做字段搬运：意图里没有成交结果字段（FilledQty / FillPrice / Status），
 // 它们由 broker 回填。市价单的 intent.Price=0 直接进 LimitPrice=0（domain.Order
 // 的既有语义：0 = 市价）。
+//
+// `DecisionID` **不在这里搬运**：`domain.Order` 是契约仓的形状，没有该字段。
+// 意图的决策身份已在上一跳（CheckOrder → Verdict.DecisionID）被裁决携带；
+// 订单/成交账本的 `DecisionID` 由 ledger 请求（`live_ledger.go` / `paper_ledger.go`）
+// 各自必填传入 —— 两处是否为同一来源，属决策账本接线（M1 T4）的核对项。
 func orderFromIntent(intent OrderIntent) domain.Order {
 	return domain.Order{
 		ID:         intent.OrderID,

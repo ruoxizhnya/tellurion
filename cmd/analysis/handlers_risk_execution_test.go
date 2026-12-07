@@ -304,11 +304,12 @@ func TestExecutionHandler_CreateAndGetOrder(t *testing.T) {
 	// 这里仍按原 cmd/execution/main.go 调用方的形状（都带 price 字段）
 	// 发请求，保证的是 handler 的透传语义。
 	createBody := map[string]interface{}{
-		"symbol":   "000001.SZ",
-		"side":     "long",
-		"type":     "market",
-		"quantity": 100,
-		"price":    10.0,
+		"decision_id": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+		"symbol":      "000001.SZ",
+		"side":        "long",
+		"type":        "market",
+		"quantity":    100,
+		"price":       10.0,
 	}
 	b, _ := json.Marshal(createBody)
 	w := httptest.NewRecorder()

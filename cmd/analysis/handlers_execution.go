@@ -177,10 +177,15 @@ func (h *ExecutionHandler) accountFacts() risk.AccountFacts {
 
 // evaluateOrderChain 用**当前来源的适用集**跑一次闸门链。
 //
-// 返回 (report, reason, err)：reason 非空 = 业务拒绝；err 非 nil = 装配错误（503）。
-func (h *ExecutionHandler) evaluateOrderChain(ctx context.Context, req createOrderRequest) (*riskChainReport, string, error) {
+// 返回 (report, verdict, err)：`verdict.Allowed=false` = 业务拒绝（`Gate` 点名
+// 哪道门、`DecisionID` 回链请求的决策身份——转换时**不许把 Gate 丢掉**）；
+// err 非 nil = 装配错误（503）。
+//
+// 未接线闸门链时返回 Allowed=true 的 verdict：本层次没有拒绝，但仍携带身份 ——
+// 「没装链」不等于「没身份」，两件事不能互相掩盖。
+func (h *ExecutionHandler) evaluateOrderChain(ctx context.Context, req createOrderRequest) (*riskChainReport, risk.Verdict, error) {
 	if h.orderChain == nil {
-		return nil, "", nil
+		return nil, risk.Verdict{Allowed: true, DecisionID: req.DecisionID}, nil
 	}
 	// 手工单只提供它能证明的事实：标的、价格，以及**硬边界门**需要的目标权重。
 	// 权重用 `quantity × 参考价 / 权益`，权益与参考价来自 `CheckOrder` 同一个
@@ -197,14 +202,14 @@ func (h *ExecutionHandler) evaluateOrderChain(ctx context.Context, req createOrd
 	// 手工单的适用集里有硬边界门：没有账户事实就判不了，不许拿零权重通过。
 	facts := h.accountFacts()
 	if facts == nil {
-		return nil, "", errors.New(
+		return nil, risk.Verdict{}, errors.New(
 			"风险: 账户事实读取面不可用（riskGate 不提供 AccountFacts）—— 硬边界门无法裁决，拒绝上报（不把未知当成权重 0）")
 	}
 	weight, refPrice, equity, err := risk.OrderTargetWeight(ctx, facts, req.Symbol, req.Quantity, req.Price)
 	if err != nil {
 		// 折不出权重 ⇒ 硬边界门无法裁决。这不是「权重 0 合法」，按依赖不可用
 		// 拒绝（503），不回 201。
-		return nil, "", err
+		return nil, risk.Verdict{}, err
 	}
 	chainReq.TargetWeight = weight
 	chainReq.Price = refPrice
@@ -228,7 +233,7 @@ func (h *ExecutionHandler) evaluateOrderChain(ctx context.Context, req createOrd
 
 	decision, err := h.orderChain.EvaluateContext(ctx, chainReq)
 	if err != nil {
-		return nil, "", err
+		return nil, risk.Verdict{}, err
 	}
 	report := &riskChainReport{
 		Preset:           decision.Preset,
@@ -240,14 +245,14 @@ func (h *ExecutionHandler) evaluateOrderChain(ctx context.Context, req createOrd
 	}
 	evaluated, notEvaluated, err := countGateAssessments(decision.Gates)
 	if err != nil {
-		return nil, "", err
+		return nil, risk.Verdict{}, err
 	}
 	report.Evaluated = evaluated
 	report.NotEvaluated = notEvaluated
-	if !decision.Allowed {
-		return report, decision.Reason, nil
-	}
-	return report, "", nil
+	// 转换点：Gate 与 DecisionID 一并带出（`ToOrderVerdict` 是唯一转换实现，
+	// 拒绝时 Gate 非空；放行时留空）。丢掉 Gate 等于让调用方去猜。
+	verdict := decision.ToOrderVerdict(req.DecisionID)
+	return report, verdict, nil
 }
 
 // countGateAssessments 按**穷举三态**统计逐门结论。
@@ -362,13 +367,28 @@ func (h *ExecutionHandler) requireTrader() gin.HandlerFunc {
 }
 
 // createOrderRequest mirrors the original cmd/execution request body.
+//
+// 2026-12-07（V3 M1 §5.3）：新增**必填** `decision_id` —— 手工单必须引用一条
+// 已存在的决策（`risk.OrderIntent.DecisionID` 空即拒是 fail-closed 不变量）。
+// 这里是**有意的 API 收紧**：服务端不生成、不派生、不放行空串（uuid / 时间 /
+// 订单号顶替都不许），缺字段 ⇒ 400 `decision_id_required`。
 type createOrderRequest struct {
 	Symbol    string           `json:"symbol" binding:"required"`
 	Direction cdom.Direction   `json:"side" binding:"required"`
 	OrderType domain.OrderType `json:"type"`
 	Quantity  float64          `json:"quantity" binding:"required,gt=0"`
 	Price     float64          `json:"price"`
+	// DecisionID 是生成本单的决策身份（32 位小写 hex，由产出 RebalanceDecision 的
+	// 那一处生成一次）。字段无 binding tag：缺失/空白要回**专用错误码**，
+	// 而不是 gin 的通用 binding 文案。
+	DecisionID string `json:"decision_id"`
 }
+
+// errCodeDecisionIDRequired 是「手工单请求缺 decision_id」的错误码。
+//
+// 与 `risk.ErrCodeRiskRejected`（422，订单被风控拒绝）区分开：这是**请求不合法**
+// （400），调用方应当补上决策引用后重试，而不是改参数。
+const errCodeDecisionIDRequired = "decision_id_required"
 
 func (h *ExecutionHandler) createOrder(c *gin.Context) {
 	var req createOrderRequest
@@ -381,6 +401,24 @@ func (h *ExecutionHandler) createOrder(c *gin.Context) {
 	}
 	if req.Direction == "" {
 		req.Direction = cdom.DirectionLong
+	}
+	// V3 M1 §5.3：决策身份必填，且**只能由调用方给真值**。
+	//
+	// 为什么不能留空放过：`risk.CheckOrder` 对空 `decision_id` 一律拒绝（fail-closed
+	// 不变量），留空等于让那张单在闸门处 422、且错误信息指向「决策缺失」而不是
+	// 「你漏填了字段」；为什么不能生成：生成点唯一在产出 `RebalanceDecision` 时，
+	// 服务端在这里造一个 uuid 会得到一个**指向不存在决策**的订单号，比空串更坏
+	// （它能骗过所有非空校验）。
+	if strings.TrimSpace(req.DecisionID) == "" {
+		h.logger.Warn().Str("symbol", req.Symbol).
+			Msg("manual order rejected: decision_id missing — 手工单必须引用一条已存在的决策")
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":  "decision_id is required: 手工单必须引用一条已存在的决策（空串会让订单→决策的身份链断裂，fail-closed 失效）",
+			"status": "invalid_request",
+			"code":   errCodeDecisionIDRequired,
+			"field":  "decision_id",
+		})
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
@@ -395,12 +433,13 @@ func (h *ExecutionHandler) createOrder(c *gin.Context) {
 		return
 	}
 	intent := risk.OrderIntent{
-		Symbol:    req.Symbol,
-		Side:      req.Direction,
-		OrderType: req.OrderType,
-		Qty:       req.Quantity,
-		Price:     req.Price,
-		Ts:        time.Now().UTC(),
+		Symbol:     req.Symbol,
+		DecisionID: req.DecisionID,
+		Side:       req.Direction,
+		OrderType:  req.OrderType,
+		Qty:        req.Quantity,
+		Price:      req.Price,
+		Ts:         time.Now().UTC(),
 	}
 	verdict, riskErr := h.riskGate.CheckOrder(ctx, intent)
 	if riskErr != nil {
@@ -415,12 +454,16 @@ func (h *ExecutionHandler) createOrder(c *gin.Context) {
 			Str("symbol", req.Symbol).
 			Str("rule", rejection.Rule).
 			Str("reason", rejection.Reason).
+			Str("gate", verdict.Gate).
+			Str("decision_id", verdict.DecisionID).
 			Msg("order rejected by pre-trade risk gate — NOT submitted to broker")
 		c.JSON(http.StatusUnprocessableEntity, gin.H{
-			"error":  rejection.Reason,
-			"status": "rejected",
-			"code":   risk.ErrCodeRiskRejected,
-			"rule":   rejection.Rule,
+			"error":       rejection.Reason,
+			"status":      "rejected",
+			"code":        risk.ErrCodeRiskRejected,
+			"rule":        rejection.Rule,
+			"gate":        verdict.Gate,
+			"decision_id": verdict.DecisionID,
 		})
 		return
 	}
@@ -428,23 +471,27 @@ func (h *ExecutionHandler) createOrder(c *gin.Context) {
 	// V-42.P4：整链裁决（手工单按自己的适用集：未评估的门如实报告，不冒充通过）。
 	// 位置在 CheckOrder 之后：订单级硬规则（数量/停牌/单票权重）最便宜，先拒掉
 	// 明确的坏单；整链结论随响应返回，供审计与前端展示「哪几道评估了」。
-	chainReport, chainReason, chainErr := h.evaluateOrderChain(ctx, req)
+	chainReport, chainVerdict, chainErr := h.evaluateOrderChain(ctx, req)
 	if chainErr != nil {
 		h.logger.Error().Err(chainErr).Str("symbol", req.Symbol).
 			Msg("order gate chain failed to evaluate — order NOT submitted")
 		httpserver.FailCause(c, http.StatusServiceUnavailable, "order gate chain unavailable", chainErr)
 		return
 	}
-	if chainReason != "" {
-		rejection := risk.NewRejectionError(chainReason)
-		h.logger.Warn().Str("symbol", req.Symbol).Str("gate", chainReason).
+	if !chainVerdict.Allowed {
+		rejection := risk.NewRejectionError(chainVerdict.Reason)
+		h.logger.Warn().Str("symbol", req.Symbol).
+			Str("gate", chainVerdict.Gate).
+			Str("decision_id", chainVerdict.DecisionID).
 			Msg("order rejected by gate chain — NOT submitted to broker")
 		c.JSON(http.StatusUnprocessableEntity, gin.H{
-			"error":      rejection.Reason,
-			"status":     "rejected",
-			"code":       risk.ErrCodeRiskRejected,
-			"rule":       rejection.Rule,
-			"risk_chain": chainReport,
+			"error":       rejection.Reason,
+			"status":      "rejected",
+			"code":        risk.ErrCodeRiskRejected,
+			"rule":        rejection.Rule,
+			"gate":        chainVerdict.Gate,
+			"decision_id": chainVerdict.DecisionID,
+			"risk_chain":  chainReport,
 		})
 		return
 	}

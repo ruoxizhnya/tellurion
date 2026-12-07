@@ -4,15 +4,16 @@ package risk
 // `CheckOrder` 的最小裁决集实现。
 //
 // 契约（interfaces.go:59-66）冻结的是「任何订单报送 broker 之前必须先过这里」，
-// 本文件只实现裁决集，不改 `OrderIntent` 形状、不引入实盘通道：
+// 本文件只实现裁决集，不改 `OrderIntent` 既有字段语义、不引入实盘通道：
 //
+//	⓿ 决策身份    —— DecisionID 空即拒（V3 M1 §5.3；Reason=decision_id_missing）
 //	① 数量合法     —— 复用 lot.go 的 ValidateOrderQuantity（交易所申报规则，不是可调参数）
 //	② 治理黑名单   —— 仅在快照带 governance_blacklist 时生效；命中即拒绝买入/加仓（V-31.P4）
 //	③ 停牌/不可交易 —— 仅在装配层注入了 TradabilityReader 时生效（无源不断言，不新增数据面）
 //	④ 单票权重上限 —— Policy.Config.MaxPositionWeight（限额真相源见 policy.go）
 //
 // ─── fail-closed 的落点 ────────────────────────────────────────────
-// `Verdict{}` 零值即拒绝（interfaces.go:42-51 冻结语义）。本实现的形状是：
+// `Verdict{}` 零值即拒绝（interfaces.go 的 Verdict 注释冻结语义）。本实现的形状是：
 // 先用零值 Verdict 作为**唯一**初值，走完全部规则仍无拒绝理由才把 Allowed
 // 置 true；任一规则「查不到事实」（依赖报错、权益非正、参考价缺失）都落回
 // 零值拒绝，而不是当作「没发现问题所以放行」。
@@ -36,6 +37,59 @@ import (
 // 400 rejected 会让调用方（UI / agent）无法区分「改参数重试」与「这笔单本身
 // 不该下」。HTTP 层据它映射 422 + `code=risk_rejected`。
 const ErrCodeRiskRejected = "risk_rejected"
+
+// ErrReasonDecisionIDMissing 是「订单意图没有携带决策身份」的拒绝原因。
+//
+// 它是 `Verdict.Reason` 的**逐字**取值（不是给人看的散文）：调用方与测试按它判定
+// 「拒绝的原因是身份断链，而不是某道闸门命中」。空 `DecisionID` 时必须逐字返回它，
+// 且**不执行任何后续规则**（见 CheckOrder）。
+const ErrReasonDecisionIDMissing = "decision_id_missing"
+
+// ── 订单级闸门常量（CheckOrder 的裁决集）─────────────────────────────
+//
+// 它们与闸门链的六道门（`gate_order.go` 的 Gate 常量）同属一个命名空间：
+// `Verdict.Gate` 只允许取这两处登记过的值。取值刻意与 `RejectionError.Rule`
+// 的规则名逐字一致（`quantity` / `not_tradable` / …）——同一个拒绝在两处读出
+// 两个名字，审计就无法把「HTTP 422 的 rule」与「Verdict 的 gate」对上。
+const (
+	// GateOrderPolicy 是「引擎自身不可用」（装配缺陷），仍落在拒绝侧。
+	GateOrderPolicy Gate = "policy"
+	// GateOrderQuantity 是交易所申报规则（整手 / 最小量 / 空标的）。
+	GateOrderQuantity Gate = "quantity"
+	// GateOrderBlacklist 是治理黑名单（V-31.P4）。
+	GateOrderBlacklist Gate = "blacklist"
+	// GateOrderNotTradable 是停牌 / 不可交易。
+	GateOrderNotTradable Gate = "not_tradable"
+	// GateOrderPortfolio 是账户事实取不到 / 权益非正（权重无法裁决）。
+	GateOrderPortfolio Gate = "portfolio"
+	// GateOrderPositionWeight 是单票权重上限。
+	GateOrderPositionWeight Gate = "position_weight"
+)
+
+// orderGates 是订单级闸门的登记表（顺序与常量声明一致，便于日志对读）。
+var orderGates = []Gate{
+	GateOrderPolicy,
+	GateOrderQuantity,
+	GateOrderBlacklist,
+	GateOrderNotTradable,
+	GateOrderPortfolio,
+	GateOrderPositionWeight,
+}
+
+// RegisteredGates 返回**全部**合法闸门：闸门链六道 + 订单级常量，顺序是
+// 「整链顺序在前、订单级在后」，均去重后稳定。
+//
+// 它是 `Verdict.Gate` 的唯一登记表：不在其中的字符串不合法。为什么要一个函数
+// 而不是两张私有表：调用方（HTTP 层、审计、测试）需要同一份真相，各读一张表
+// 迟早分叉。由 `TestGateMustBeRegisteredConstant` 把「登记集合」逐字钉住。
+func RegisteredGates() []Gate {
+	out := make([]Gate, 0, len(gateOrderSteps)+len(orderGates))
+	for _, step := range GateOrderSteps() {
+		out = append(out, step.Gate)
+	}
+	out = append(out, orderGates...)
+	return out
+}
 
 // ErrOrderRejected 是拒绝哨兵：errors.Is(err, risk.ErrOrderRejected) 判定
 // 「被风控拒绝」而不必依赖具体错误文本。
@@ -162,20 +216,46 @@ func NewStandardRiskEngine(policy Policy, portfolio PortfolioReader, tradability
 // Policy 返回本引擎使用的限额（装配日志点名 Source 用）。
 func (r *StandardRiskEngine) Policy() Policy { return r.policy }
 
-// CheckOrder 订单报送前的同步裁决：数量 → 停牌 → 单票权重。
+// CheckOrder 订单报送前的同步裁决：身份 → 数量 → 停牌 → 单票权重。
 //
-// 顺序有讲究：数量是交易所硬规则（不依赖任何外部事实，最便宜），停牌是
-// 「这笔单根本不该存在」，权重是「这笔单大小不对」。先拒前面两条，权重
-// 裁决的外部读取（账户快照 / 参考价）在明确的坏单上就不会被白跑。
+// 顺序有讲究：**身份最先** —— `decision_id` 空则这笔单连「为什么下」都答不出，
+// 后面的裁决结论也无处挂靠。其余顺序照旧：数量是交易所硬规则（不依赖任何外部
+// 事实，最便宜），停牌是「这笔单根本不该存在」，权重是「这笔单大小不对」。先拒
+// 前面几条，权重裁决的外部读取（账户快照 / 参考价）在明确的坏单上就不会被白跑。
+//
+// 携带的身份：每条出口（放行与全部拒绝分支）都把 `intent.DecisionID` 带进
+// `Verdict.DecisionID`，拒绝时再把命中的 `Gate` 写进 `Verdict.Gate`。
 func (r *StandardRiskEngine) CheckOrder(ctx context.Context, intent OrderIntent) (Verdict, error) {
+	// ── 入口 0：身份（fail-closed，先于任何规则）──────────────────────
+	//
+	// 空 `decision_id` = 「订单 → 决策」这条边断了（V3 M1 §5.3；目标架构 §4.2
+	// 不变量 1）。它不是「某道闸门的拒绝」，所以 `Gate` 留空、`DecisionID` 留空
+	// （没有值可回链），`Reason` 用逐字常量供调用方判定。**不返回 error**：
+	// 业务拒绝 ≠ 装配错误。
+	//
+	// 为什么放在最前而不是与其它规则并列：并列就可能被某条更早的放行分支跳过；
+	// 放最前则「任何走到裁决的意图都先证明自己的决策身份」。
+	if strings.TrimSpace(intent.DecisionID) == "" {
+		return Verdict{
+			Allowed:    false,
+			Gate:       "",
+			Reason:     ErrReasonDecisionIDMissing,
+			DecisionID: "",
+		}, nil
+	}
+
 	// fail-closed：零值即拒绝，只有走完全部规则才置 Allowed。
-	verdict := Verdict{}
+	// 身份在这里一次性带进全部出口（放行也要带 —— 审计要回答「这次放行属于
+	// 哪条决策」，只记拒绝会让放行的那部分订单失去决策身份）。
+	verdict := Verdict{DecisionID: intent.DecisionID}
 
 	if r == nil {
+		verdict.Gate = string(GateOrderPolicy)
 		verdict.Reason = "policy: risk engine is nil"
 		return verdict, nil
 	}
 	if strings.TrimSpace(intent.Symbol) == "" {
+		verdict.Gate = string(GateOrderQuantity)
 		verdict.Reason = "quantity: order symbol is empty"
 		return verdict, nil
 	}
@@ -183,6 +263,7 @@ func (r *StandardRiskEngine) CheckOrder(ctx context.Context, intent OrderIntent)
 
 	// ① 数量合法（交易所申报规则）。
 	if err := ValidateOrderQuantity(intent.Qty, intent.Symbol, isSell); err != nil {
+		verdict.Gate = string(GateOrderQuantity)
 		verdict.Reason = "quantity: " + err.Error()
 		return verdict, nil
 	}
@@ -190,6 +271,7 @@ func (r *StandardRiskEngine) CheckOrder(ctx context.Context, intent OrderIntent)
 	// ② 治理黑名单（仅买单；卖出/减仓放行，避免名单让持仓无法退出）。
 	if !isSell && r.policy.Blacklist != nil {
 		if reason := r.blacklistReason(ctx, intent); reason != "" {
+			verdict.Gate = string(GateOrderBlacklist)
 			verdict.Reason = reason
 			return verdict, nil
 		}
@@ -199,6 +281,7 @@ func (r *StandardRiskEngine) CheckOrder(ctx context.Context, intent OrderIntent)
 	if r.tradability != nil {
 		ok, reason, err := r.tradability.IsTradable(ctx, intent.Symbol, intent.Ts)
 		if err != nil {
+			verdict.Gate = string(GateOrderNotTradable)
 			verdict.Reason = "not_tradable: " + err.Error()
 			return verdict, nil
 		}
@@ -206,6 +289,7 @@ func (r *StandardRiskEngine) CheckOrder(ctx context.Context, intent OrderIntent)
 			if reason == "" {
 				reason = "no tradable quote"
 			}
+			verdict.Gate = string(GateOrderNotTradable)
 			verdict.Reason = "not_tradable: " + reason
 			return verdict, nil
 		}
@@ -215,21 +299,25 @@ func (r *StandardRiskEngine) CheckOrder(ctx context.Context, intent OrderIntent)
 	if !isSell {
 		notional, reason := r.orderNotional(ctx, intent)
 		if reason != "" {
+			verdict.Gate = string(GateOrderPortfolio)
 			verdict.Reason = reason
 			return verdict, nil
 		}
 		view, err := r.portfolio.AccountView(ctx)
 		if err != nil {
+			verdict.Gate = string(GateOrderPortfolio)
 			verdict.Reason = "portfolio: " + err.Error()
 			return verdict, nil
 		}
 		if view.Equity <= 0 {
+			verdict.Gate = string(GateOrderPortfolio)
 			verdict.Reason = fmt.Sprintf("portfolio: total assets %v is not positive — cannot evaluate weight cap", view.Equity)
 			return verdict, nil
 		}
 		held := view.PositionValue[intent.Symbol]
 		weight := (held + notional) / view.Equity
 		if weight > r.policy.Config.MaxPositionWeight {
+			verdict.Gate = string(GateOrderPositionWeight)
 			verdict.Reason = fmt.Sprintf(
 				"position_weight: %s projected weight %.4f%% exceeds max %.4f%% (held %.2f + order %.2f over equity %.2f)",
 				intent.Symbol, weight*100, r.policy.Config.MaxPositionWeight*100, held, notional, view.Equity)
@@ -237,6 +325,7 @@ func (r *StandardRiskEngine) CheckOrder(ctx context.Context, intent OrderIntent)
 		}
 	}
 
+	// 放行：Gate 留空（无命中），DecisionID 一路带回。
 	verdict.Allowed = true
 	return verdict, nil
 }

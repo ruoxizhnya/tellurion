@@ -353,7 +353,7 @@ func TestManualOrderChain_RealStack(t *testing.T) {
 	}
 	_ = health.Body.Close()
 
-	body := []byte(`{"symbol":"600000.SH","side":"long","type":"limit","quantity":100,"price":10.0}`)
+	body := []byte(`{"decision_id":"0a1b2c3d4e5f60718293a4b5c6d7e8f9","symbol":"600000.SH","side":"long","type":"limit","quantity":100,"price":10.0}`)
 	resp, err := client.Post(base+"/api/execution/orders", "application/json", bytes.NewReader(body))
 	require.NoError(t, err)
 	defer resp.Body.Close()

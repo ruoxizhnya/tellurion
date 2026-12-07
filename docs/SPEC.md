@@ -2817,7 +2817,7 @@ type LiveTrader interface {
 **Endpoints** (all on analysis-service :8085):
 ```
 POST /api/execution/orders            - Create new order
-     {"symbol": "000001.SZ", "quantity": 100, "side": "buy", "type": "market"}
+     {"decision_id": "<32-hex>", "symbol": "000001.SZ", "quantity": 100, "side": "long", "type": "market"}
 GET  /api/execution/orders            - List orders
 GET  /api/execution/orders/:id        - Get order status
 POST /api/execution/orders/:id/cancel - Cancel order
@@ -2844,6 +2844,16 @@ GET  /account                        - legacy alias
 > - 闸门缺失或裁决自身报错 → `503`（fail-closed，不静默放行）。
 >
 > 不在此列（留 K1+）：T+1、自成交、涨跌停等实盘合规规则。
+>
+> **`decision_id` 必填（V3 M1 §5.3，2026-12-07）**：手工单请求必须携带 `decision_id`
+> （32 位小写 hex，由产出 `RebalanceDecision` 的那一处生成一次）。缺失/空白 ⇒ `400`，
+> body 含 `{"status":"invalid_request","code":"decision_id_required","field":"decision_id","error":"..."}`
+> —— 这是**请求不合法**，与上面的 `422 risk_rejected`（订单被风控拒绝）不是一回事。
+> 服务端**不生成、不派生**该值（uuid / 时间戳 / 订单号顶替都不允许）：伪造的 id 指向
+> 一条不存在的决策，比空串更坏（它能骗过所有「非空」校验）。
+> `risk.CheckOrder` 入口另有一道 fail-closed 拒绝（`Reason=decision_id_missing`），
+> 两层都把「空 `decision_id` ⇒ 拒绝」当不变量，而不是靠调用方自觉。
+> 风控拒绝（`422`）的 body 另带 `gate`（命中的闸门常量）与 `decision_id`（回链）。
 
 ### 5. ~~Paper Trading Service~~ — 已删除（AUD-19, 2026-09-22）
 

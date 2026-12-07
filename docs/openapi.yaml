@@ -2937,6 +2937,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/CreateOrderResponse'
         '400':
+          description: |
+            Malformed request body. Since V3 M1 §5.3 a missing/blank
+            `decision_id` also lands here with `code=decision_id_required`
+            (request-invalid, not a risk rejection — do not retry with other
+            order parameters, supply the decision reference).
           $ref: '#/components/responses/BadRequest'
         '401':
           description: Missing or invalid access token
@@ -2946,7 +2951,8 @@ paths:
           description: |
             Rejected by the order-level risk gate (`CheckOrder`: quantity /
             halted / position weight) or by the gate chain. The body carries
-            `rule` for the former and `risk_chain` for the latter.
+            `rule` for the former and `risk_chain` for the latter, plus the
+            decision identity the verdict was rendered against.
           content:
             application/json:
               schema:
@@ -2960,6 +2966,16 @@ paths:
                     type: string
                   rule:
                     type: string
+                  gate:
+                    type: string
+                    description: |
+                      命中的闸门常量（`freshness` / `breaker` / `cooldown` /
+                      `turnover` / `bounds` / `liquidity` / `policy` /
+                      `quantity` / `blacklist` / `not_tradable` / `portfolio` /
+                      `position_weight`）。空串 = 无命中。
+                  decision_id:
+                    type: string
+                    description: 回链请求的决策身份（审计要回答「这条拒绝属于哪条决策」）。
                   risk_chain:
                     $ref: '#/components/schemas/RiskChainReport'
         '503':
@@ -7005,7 +7021,14 @@ components:
 
     CreateOrderRequest:
       type: object
-      required: [symbol, side, quantity]
+      description: |
+        手工单请求体。
+
+        `decision_id`（V3 M1 §5.3 起）**必填**：每一笔订单必须引用一条已存在的
+        决策（I-V01.P2「订单 → 决策」身份链）。服务端**不生成、不派生**它
+        （不用 uuid / 时间戳 / 订单号代替）——伪造的 id 指向一条不存在的决策，
+        比空串更坏。缺失 ⇒ 400 `decision_id_required`。
+      required: [symbol, side, quantity, decision_id]
       properties:
         symbol:
           type: string
@@ -7022,6 +7045,13 @@ components:
           minimum: 0
         price:
           type: number
+        decision_id:
+          type: string
+          description: |
+            生成本单的决策身份（32 位小写 hex，由产出 `RebalanceDecision` 的那一处
+            生成一次）。空串/空白 ⇒ 400 `decision_id_required`；风控入口
+            （`risk.CheckOrder`）另有一道 fail-closed 拒绝（`decision_id_missing`）。
+          example: "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
 
     OrderResult:
       type: object

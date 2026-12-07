@@ -4,7 +4,9 @@
 // + 盘后 regime 判定。
 //   - 收 msgbus.TopicExecOrderIntent → CheckOrder → 裁决 → 发
 //     msgbus.TopicRiskOrderVerdict（放行 / 拒绝）；
-//   - 裁决记录落 quant.risk_events。
+//   - 裁决记录落 core 自有账本（`pkg/decision` 的 `quant.decision_ledger`）。
+//     **不写** `risk.risk_events`：该表 schema owner 是 risk 仓，core 只读不写
+//     （V3 M1 §5.4 施工期修正）。
 //
 // 冻结现有 domain.RiskManager 三方法（签名逐字对齐 pkg/domain/types.go
 // 的 RiskManager，本包 *RiskManager 已实现之，见下方编译期检查）。
@@ -29,14 +31,29 @@ import "tellurion/pkg/domain"
 // 字段与 domain.Order 对齐但更窄：不含成交结果（FilledQty / FillPrice /
 // Status）——意图是「想做什么」，结果是「做成了什么」，后者归 exec-engine。
 type OrderIntent struct {
-	OrderID   string           `json:"order_id"` // 调用方生成的幂等键，回链 quant.orders
-	RunID     string           `json:"run_id"`   // 归属 run（落 quant.risk_events）
-	Symbol    string           `json:"symbol"`
-	Side      cdom.Direction   `json:"side"`       // long / short / close
-	OrderType domain.OrderType `json:"order_type"` // market / limit / stop / trailing
-	Qty       float64          `json:"qty"`
-	Price     float64          `json:"price"` // 限价单的限价；市价单为 0
-	Ts        time.Time        `json:"ts"`    // 意图产生时刻（回测=数据时间，实盘=墙钟）
+	OrderID string `json:"order_id"` // 调用方生成的幂等键，回链 quant.orders
+	RunID   string `json:"run_id"`   // 归属 run
+	// DecisionID 是生成本订单意图的决策身份（32 位小写 hex，`pkg/decision.NewDecisionID`）。
+	//
+	// ─── 为什么必填（空串即拒）──────────────────────────────────────
+	// 「订单 → 决策 → 策略定义 → 协议 → 快照」是 M1 的身份链
+	// （`v3-0-target-architecture` §4.2 不变量 1：每个 `OrderIntent` 必须能回溯到
+	// `decision_id` → `definition_hash` → `protocol_ref`）。空串不是「还没填」，
+	// 而是这条边断了：这笔单事后只能解释成「系统自己下的」。
+	//
+	// 也照既有先例：`pkg/trading.OrderRecord.DecisionID` 已是必填 fail-closed
+	// （`ErrOrderWithoutDecision`）。上游若允许空串，那条护栏就形同虚设——
+	// 所以 `CheckOrder` 入口自己做一次拒绝（`decision_id_missing`），不靠调用方自觉。
+	//
+	// 生成点唯一：由 core 产出 `RebalanceDecision` 时生成一次，本类型只原样携带；
+	// 装配层/执行层不得再生成、也不得拿 `OrderID` 顶替它（两者语义不同）。
+	DecisionID string           `json:"decision_id"`
+	Symbol     string           `json:"symbol"`
+	Side       cdom.Direction   `json:"side"`       // long / short / close
+	OrderType  domain.OrderType `json:"order_type"` // market / limit / stop / trailing
+	Qty        float64          `json:"qty"`
+	Price      float64          `json:"price"` // 限价单的限价；市价单为 0
+	Ts         time.Time        `json:"ts"`    // 意图产生时刻（回测=数据时间，实盘=墙钟）
 }
 
 // Verdict 是 CheckOrder 的裁决结果。
@@ -44,10 +61,25 @@ type OrderIntent struct {
 // **fail-closed 语义（冻结）**：零值 Verdict{} 的 Allowed 为 false——
 // 未显式放行一律视为拒绝。风控代码任何「忘了填 Allowed」的分支都落在
 // 安全侧，而不是放行侧。由 interfaces_compliance_test.go 的
-// TestVerdictFailClosed 强制。
+// TestVerdictFailClosed 强制。加字段（DecisionID / Gate）**不改**这条语义：
+// 它不是三态枚举，拒绝侧永远由 Allowed=false 表达。
 type Verdict struct {
-	Allowed bool   `json:"allowed"`
-	Reason  string `json:"reason"` // 拒绝原因（Allowed=true 时可为空）
+	Allowed bool `json:"allowed"`
+	// Gate 是拒绝命中的闸门名：取值必须是 `gate_order.go` 登记的 Gate 常量，
+	// 或 `checkorder.go` 的订单级 Gate 常量（`RegisteredGates()` 是登记表，
+	// 由 TestGateMustBeRegisteredConstant 钉住）。
+	//
+	// 空串只有两种合法情形：① 放行且无命中（Allowed=true）；② 「身份缺失」这类
+	// 不属于任何闸门的拒绝（Allowed=false + Reason=="decision_id_missing"）——
+	// 断链不是某道门判出来的结论，硬填一个门名反而是撒谎。
+	Gate   string `json:"gate,omitempty"`
+	Reason string `json:"reason"` // 拒绝原因（Allowed=true 时可为空）
+	// DecisionID 回链 `OrderIntent.DecisionID`（放行与拒绝都带）。
+	//
+	// 为什么放行也要带：审计要回答的是「这一次放行属于哪条决策」，只记拒绝会让
+	// 放行的那部分订单失去决策身份。它**不做**校验（校验在 CheckOrder 入口），
+	// 这里只保证「裁决携带的身份」与「订单携带的身份」是同一个值。
+	DecisionID string `json:"decision_id,omitempty"`
 }
 
 // RiskEngine 是风控模块的统一抽象。

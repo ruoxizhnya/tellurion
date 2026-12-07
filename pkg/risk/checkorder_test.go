@@ -76,16 +76,20 @@ func newGate(t *testing.T, pf PortfolioReader, trad TradabilityReader) *Standard
 }
 
 // buyIntent 构造一笔主板买单（100 股整手）。
+//
+// V3 M1 T5 起意图必须携带 decision_id（空即拒），所以替身固定给一个测试决策身份；
+// 需要验「空即拒」的用例自己把它清空。
 func buyIntent(symbol string, qty, price float64) OrderIntent {
 	return OrderIntent{
-		OrderID:   "ord-1",
-		RunID:     "run-1",
-		Symbol:    symbol,
-		Side:      cdom.DirectionLong,
-		OrderType: domain.OrderTypeLimit,
-		Qty:       qty,
-		Price:     price,
-		Ts:        time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC),
+		OrderID:    "ord-1",
+		RunID:      "run-1",
+		DecisionID: "6f1b0c2d3e4f5a6b7c8d9e0f1a2b3c4d",
+		Symbol:     symbol,
+		Side:       cdom.DirectionLong,
+		OrderType:  domain.OrderTypeLimit,
+		Qty:        qty,
+		Price:      price,
+		Ts:         time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC),
 	}
 }
 
@@ -153,7 +157,9 @@ func TestCheckOrder_ZeroVerdictReject(t *testing.T) {
 
 	engine := newGate(t, &fakePortfolio{view: AccountView{Equity: 1_000_000}}, nil)
 
-	verdict, err := engine.CheckOrder(context.Background(), OrderIntent{Qty: 100, Price: 10})
+	verdict, err := engine.CheckOrder(context.Background(), OrderIntent{
+		DecisionID: "6f1b0c2d3e4f5a6b7c8d9e0f1a2b3c4d", Qty: 100, Price: 10,
+	})
 	require.NoError(t, err)
 	assert.False(t, verdict.Allowed, "无 symbol 的意图不得放行")
 	assert.Contains(t, verdict.Reason, "symbol")

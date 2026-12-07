@@ -86,7 +86,7 @@ func TestExecution_RejectedOrderZeroBrokerCalls(t *testing.T) {
 	h := NewExecutionHandler(trader, zerolog.Nop(), "",
 		WithExecutionRiskGate(newTestRiskGate(t)))
 
-	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":150,"price":10}`)
+	w := postOrderBody(t, h, `{"decision_id":"0a1b2c3d4e5f60718293a4b5c6d7e8f9","symbol":"000001.SZ","side":"long","type":"limit","quantity":150,"price":10}`)
 
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code, "风控拒绝必须是 422，不是模糊 400：%s", w.Body.String())
 	var resp struct {
@@ -113,7 +113,7 @@ func TestExecution_WeightRejectedOrderZeroBrokerCalls(t *testing.T) {
 	h := NewExecutionHandler(trader, zerolog.Nop(), "",
 		WithExecutionRiskGate(newTestRiskGate(t)))
 
-	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":100000,"price":10}`)
+	w := postOrderBody(t, h, `{"decision_id":"0a1b2c3d4e5f60718293a4b5c6d7e8f9","symbol":"000001.SZ","side":"long","type":"limit","quantity":100000,"price":10}`)
 
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), risk.ErrCodeRiskRejected)
@@ -130,7 +130,7 @@ func TestExecution_AllowedOrderReachesBroker(t *testing.T) {
 	h := NewExecutionHandler(trader, zerolog.Nop(), "",
 		WithExecutionRiskGate(newTestRiskGate(t)))
 
-	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
+	w := postOrderBody(t, h, `{"decision_id":"0a1b2c3d4e5f60718293a4b5c6d7e8f9","symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.Equal(t, 1, trader.calls(), "合规订单必须报送一次")
@@ -144,7 +144,7 @@ func TestExecution_NilRiskGateFailsClosed(t *testing.T) {
 	trader := &countingTrader{}
 	h := NewExecutionHandler(trader, zerolog.Nop(), "")
 
-	w := postOrderBody(t, h, `{"symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
+	w := postOrderBody(t, h, `{"decision_id":"0a1b2c3d4e5f60718293a4b5c6d7e8f9","symbol":"000001.SZ","side":"long","type":"limit","quantity":100,"price":10}`)
 
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "risk gate not configured")

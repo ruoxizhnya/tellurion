@@ -93,10 +93,13 @@ func TestCheckOrderSignature(t *testing.T) {
 	}
 }
 
-// TestVerdictFields 冻结 Verdict 的字段集合精确等于 {Allowed, Reason}。
+// TestVerdictFields 冻结 Verdict 的字段集合精确等于 {Allowed, Gate, Reason, DecisionID}。
+//
+// V3 M1 T5 起增 Gate / DecisionID（裁决携带「订单 → 决策」的身份）；
+// 集合仍是**精确**断言：再加/删字段必须同批改这里，不许悄悄扩散。
 func TestVerdictFields(t *testing.T) {
 	typ := reflect.TypeOf(risk.Verdict{})
-	want := map[string]bool{"Allowed": true, "Reason": true}
+	want := map[string]bool{"Allowed": true, "Gate": true, "Reason": true, "DecisionID": true}
 	if got := typ.NumField(); got != len(want) {
 		t.Errorf("Verdict 字段数 = %d, want %d", got, len(want))
 	}
@@ -108,6 +111,8 @@ func TestVerdictFields(t *testing.T) {
 	if f, ok := typ.FieldByName("Allowed"); !ok || f.Type != reflect.TypeOf(true) {
 		t.Errorf("Verdict.Allowed 缺失或不是 bool（fail-closed 语义依赖它）")
 	}
+	assertFieldType(t, typ, "Gate", reflect.TypeOf(""))
+	assertFieldType(t, typ, "DecisionID", reflect.TypeOf(""))
 }
 
 // TestVerdictFailClosed 冻结 fail-closed 语义：零值 Verdict{} 的 Allowed
@@ -128,7 +133,7 @@ func TestVerdictFailClosed(t *testing.T) {
 func TestOrderIntentFields(t *testing.T) {
 	typ := reflect.TypeOf(risk.OrderIntent{})
 	want := map[string]bool{
-		"OrderID": true, "RunID": true, "Symbol": true, "Side": true,
+		"OrderID": true, "RunID": true, "DecisionID": true, "Symbol": true, "Side": true,
 		"OrderType": true, "Qty": true, "Price": true, "Ts": true,
 	}
 	if got := typ.NumField(); got != len(want) {
@@ -147,6 +152,8 @@ func TestOrderIntentFields(t *testing.T) {
 	assertFieldType(t, typ, "Side", reflect.TypeOf(cdom.Direction("")))
 	assertFieldType(t, typ, "OrderType", reflect.TypeOf(domain.OrderType("")))
 	assertFieldType(t, typ, "Ts", reflect.TypeOf(time.Time{}))
+	// DecisionID 是决策身份（V3 M1 §5.3），与 OrderID（幂等键）并列但不得互相顶替。
+	assertFieldType(t, typ, "DecisionID", reflect.TypeOf(""))
 }
 
 // assertFieldType 断言字段类型精确等于 want。

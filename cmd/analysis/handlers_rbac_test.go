@@ -58,7 +58,9 @@ func tokenFor(t *testing.T, svc *auth.Service, role auth.Role) string {
 
 func postOrder(t *testing.T, r *gin.Engine, path, token string) *httptest.ResponseRecorder {
 	t.Helper()
-	body := `{"symbol":"000001.SZ","side":"long","type":"market","quantity":100,"price":10}`
+	// V3 M1 T5：手工单请求新增必填 decision_id（空串 ⇒ 400），这里给它一个
+	// 自洽的测试决策身份，让本用例继续只验「角色闸门是否放行」。
+	body := `{"decision_id":"0a1b2c3d4e5f60718293a4b5c6d7e8f9","symbol":"000001.SZ","side":"long","type":"market","quantity":100,"price":10}`
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
