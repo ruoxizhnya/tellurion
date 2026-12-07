@@ -55,4 +55,23 @@ func TestPolicyDeterministicRepeat(t *testing.T) {
 			t.Fatalf("第 %d 次运行的 Target 与基线不逐字节一致：\nwant=%s\ngot =%s", i, want, got)
 		}
 	}
+
+	// 并列分数 + max_positions 截取：任何把「输入出现序」当 tie-break（也就是
+	// 让 map 迭代序参与排序）的实现都会在这里翻车——同一 Input 连跑 200 次
+	// 必然出现不同的被选标的集合。
+	tiePolicy := basePolicy()
+	tiePolicy.MaxPositions = 2
+	tie := buildInput(tiePolicy, []Candidate{
+		{Symbol: "AAA", Score: 0.5, Sector: "s1", Sigma: 0.2},
+		{Symbol: "BBB", Score: 0.5, Sector: "s1", Sigma: 0.2},
+		{Symbol: "CCC", Score: 0.5, Sector: "s2", Sigma: 0.2},
+		{Symbol: "DDD", Score: 0.5, Sector: "s2", Sigma: 0.2},
+		{Symbol: "EEE", Score: 0.1, Sector: "s3", Sigma: 0.2},
+	})
+	tieWant := fingerprint(t, mustBuild(t, tie))
+	for i := 0; i < 200; i++ {
+		if got := fingerprint(t, mustBuild(t, tie)); got != tieWant {
+			t.Fatalf("并列分数第 %d 次运行的 Target 与基线不逐字节一致：\nwant=%s\ngot =%s", i, tieWant, got)
+		}
+	}
 }
