@@ -1547,6 +1547,8 @@ docker compose --profile full start
 
 ### 7.7 仍 BLOCKED 的两条（准确原因与解除条件）
 
+> **2026-12-07 更正（B1 已解除）**：本机 gcc 由 WinGet 装的 WinLibs mingw-w64 提供（`gcc 16.2.0`），路径 `%LOCALAPPDATA%\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_*\mingw64\bin`，**只是不在 PATH**，且 `go env CGO_ENABLED` 默认 `0`。显式 `CGO_ENABLED=1 CC=gcc` 后 `-race` 在 core 的 M1 相关包与 `pkg/backtest` 身份用例上实测 ok（V3 M1 收口时六仓 `-race` 全绿）。下面 2026-11-13 的原始记录保留不改（当时 `Get-Command gcc` 确实 not found，属当时观测），但**解除条件已被满足**，后续不得再把 `-race` 记成 BLOCKED。
+
 **B1 `-race` 腿（W1）**
 - 准确原因：本机 Windows 宿主无 gcc/cc（`Get-Command gcc`、`cc` 均为 not found），`CGO_ENABLED=1` 的 `go test -race` 无法编译，故 race 阶只能记 BLOCKED；不是测试未执行、也不是 race 失败。
 - CI 覆盖证据：[ci.yml](file:///c:/Users/ruoxi/Workspace/tellurion/.github/workflows/ci.yml#L110-L149) 的 `go` job（`ubuntu-latest`，自带 gcc）Test 步骤运行 `go test ./... -count=1 -race -coverprofile=coverage.out`，并接 `coveragegate`；PR 模板同样要求该命令。该 job 即本机缺失腿的权威覆盖（AUD-12 记录存量竞争已修，修后 CI race 全量绿）。
