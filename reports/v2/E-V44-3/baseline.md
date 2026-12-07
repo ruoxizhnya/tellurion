@@ -78,4 +78,4 @@ env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy \
 
 1. **不带 DSN 的 3 包 7 条红 = 环境缺 DSN**，不是代码缺陷；
 2. **带 DSN 转绿 = 那 82 个包里的用例真跑了并通过**，但**不是全仓全绿**：13 条 opt-in 外部栈用例仍 `SKIP`，一律不计入通过；
-3. 本仓结构门（`go build ./...`、`go vet ./...`、`gofmt -l .` 空）三次均 exit 0；`-race` 因本机无 cgo/gcc 交 CI（未跑，不声称）。
+3. 本仓结构门（`go build ./...`、`go vet ./...`、`gofmt -l .` 空）三次均 exit 0。**`-race` 更正（2026-12-07 复查）**：本机**有** gcc（WinGet WinLibs mingw-w64 16.2.0，仅不在 PATH，且 `CGO_ENABLED` 默认 0），显式 `CGO_ENABLED=1 CC=gcc` 后 `pkg/backtest` 身份 6 条与 core M1 相关包 `-race` 均 ok；全仓 `-race` 仍交 CI（未跑的部分不声称）。

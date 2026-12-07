@@ -98,7 +98,7 @@ contracts.StrategyVersionInput{StrategyID:"dataset-version-probe", Carrier:"buil
 2. **不能证明线上 HTTP 栈产出的 `version_hash` 非空** —— 本次没有可用的真栈（§6）；库层探针用的是测试二进制，`engine_version=devel` 而非某个 commit；
 3. **不能证明 `artifact_hash` 对 builtin 有值** —— 它按载体事实（无 wasm/.so 字节码）保持空，这是设计（N7 / ADR-0006），不是缺口；
 4. **不能证明插件（`.so`）路径** —— 范围外，仍走 `lookupStrategyGitHash`；
-5. **不能证明 `-race` 干净** —— 本机无 cgo/gcc，交 CI。
+5. **`-race` 已补跑（2026-12-07 复查后）** —— 更正：本报告初版写「本机无 cgo/gcc」是错的，gcc 由 WinGet 装的 WinLibs mingw-w64 提供（`gcc 16.2.0`），只是不在 PATH 且 `go env CGO_ENABLED` 默认 `0`。显式 `CGO_ENABLED=1 CC=gcc` 后，`pkg/backtest` 本报告涉到的 6 条身份用例在 `-race` 下 ok（库 `tellurion_ev443_test`）。
 
 ## 6. 未验证项（如实列，不粉饰）
 
@@ -107,7 +107,7 @@ contracts.StrategyVersionInput{StrategyID:"dataset-version-probe", Carrier:"buil
 | **HTTP 真栈探针**（起栈 → 最小 backtest → 查 `quant.run_provenance.version_hash` 非空） | **`environment_failed`** | 本机 8080–8085 端口**无任何服务监听**（含 analysis `:8085`）；装配一个 analysis 还需要 broker 网关（启动期 `GET <BROKER_URL>/version` 核对通道，不可达即拒绝启动）与 data 服务；专用库**没有行情数据**，按红线**不硬造**行情、**不碰活栈**。故本次探针**未跑**，不是「跑了失败」 |
 | 真栈 749 行历史 `version_hash` 为空 | **仍然是空**（只读事实） | 不是本次任务的范围，且**禁止回填** |
 | `artifact_hash` 对 builtin | **仍为空** | 载体事实（无独立字节码），预期如此 |
-| `-race` | **未跑** | 本机无 cgo/gcc；CI 负责 |
+| `-race` | **已跑（本报告 6 条身份用例）** | 更正：本机**有** gcc（WinGet WinLibs mingw-w64 16.2.0，不在 PATH）；显式 `CGO_ENABLED=1 CC=gcc` 后 6 条用例 `-race` ok。全仓 `-race` 仍归 CI |
 | 插件策略的代码身份 | **未验证** | 范围外，沿用 `lookupStrategyGitHash` 旧口径 |
 
 补充一条只读核对（避免拿错数当对照）：本机 `tellurion` 库现存 `quant.run_provenance` **127 行**、`count(nullif(version_hash,'')) = 0`、`market.ohlcv_daily_qfq` **9781 行**。它与 E-V44-2 记录的「749 行」**不是同一库、不是同一时点**，两个数都不能当「修复后」的对照。本报告只读、未写该库。
