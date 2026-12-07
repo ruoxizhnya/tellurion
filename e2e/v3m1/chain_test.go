@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -486,33 +485,26 @@ func TestV3M1SameVersionAcrossEntries(t *testing.T) {
 
 // handshake 是 `testdata/batch_event_handshake.json` 的形状（字段序即写入序）。
 //
-// 它只承载 **Batch 侧指标 + 同版本身份**；`metrics_event` 必须为 null——
-// M1 的 Event 侧没有指标可填（`event_kernel` absent），填任何数字都是造假。
+// 它**只承载身份**：两侧指标字段都必须为 null——
+// M1 没有执行 Batch run（无 PG 行情栈），Event 侧更没有指标（`event_kernel` absent）。
+// 填 0 是「没数据」伪装成「指标为零」，读的人会拿它当绩效结论，故两侧一律 null。
 type handshake struct {
 	DefinitionHash string          `json:"definition_hash"`
 	PolicyHash     string          `json:"policy_hash"`
 	BatchRunID     string          `json:"batch_run_id"`
 	EventRunID     string          `json:"event_run_id"`
-	MetricsBatch   handshakeBatch  `json:"metrics_batch"`
+	MetricsBatch   json.RawMessage `json:"metrics_batch"`
 	MetricsEvent   json.RawMessage `json:"metrics_event"`
 	Tolerance      float64         `json:"tolerance"`
 	Note           string          `json:"note"`
 }
 
-// handshakeBatch 是 Batch 侧的四项指标形状（analytics 只读消费）。
-type handshakeBatch struct {
-	TotalReturn float64 `json:"total_return"`
-	Sharpe      float64 `json:"sharpe"`
-	MaxDrawdown float64 `json:"max_drawdown"`
-	TradeCount  float64 `json:"trade_count"`
-}
-
-// handshakeNote 是夹具的说明。前半句逐字固定（M1 的出口措辞），后半句**明说**
-// 三项零值是占位：M1 不跑 Batch run，因此本夹具不得被读成效结论。
-const handshakeNote = "M1：Event 侧无指标（event_kernel absent）。本夹具只承载 Batch 侧指标与同版本身份，" +
-	"供 analytics 的 BuildBatchEventDiff 在『同引擎两口径』场景消费。" +
-	"metrics_batch 的 total_return / sharpe / max_drawdown 为 0 占位（M1 未执行 Batch run，" +
-	"本仓只验夹具形状与身份）；trade_count 是本次决策被风控放行的腿数。"
+// handshakeNote 是夹具的说明：前半句固定（M1 的出口措辞），后半句明说
+// 「指标缺失」不是「指标为零」，本夹具不得被读成效结论。
+const handshakeNote = "M1：两侧指标均为 null（Batch run 未执行；event_kernel absent，Event 侧本就没有指标）。" +
+	"本夹具只承载同版本身份（definition_hash / policy_hash / run_id），供跨仓对齐用；" +
+	"analytics 的 BuildBatchEventDiff 由它自己的用例在『同引擎两口径』合成数据上验证，不消费本文件的空指标。" +
+	"把 null 读成 0 即为误读。"
 
 // TestV3M1BatchEventHandshake 断言夹具形状与身份真实（并且可以被 `-update` 重写）。
 func TestV3M1BatchEventHandshake(t *testing.T) {
@@ -536,17 +528,13 @@ func TestV3M1BatchEventHandshake(t *testing.T) {
 		PolicyHash:     decision.PolicyHash,
 		BatchRunID:     decision.RunID,
 		EventRunID:     "N/A: event_kernel absent",
-		MetricsBatch: handshakeBatch{
-			TotalReturn: 0,
-			Sharpe:      0,
-			MaxDrawdown: 0,
-			TradeCount:  float64(accepted),
-		},
-		MetricsEvent: nil, // 编成 JSON 即 null
+		// 两侧指标一律 null：M1 没跑 Batch run，Event 侧没有指标。
+		MetricsBatch: nil,
+		MetricsEvent: nil,
 		Tolerance:    0,
 		Note:         handshakeNote,
 	}
-	require.Equal(t, 3, accepted, "夹具的 trade_count 必须来自真实裁决（恰好 3 条放行腿）")
+	require.Equal(t, 3, accepted, "裁决结果必须来自真实风控（恰好 3 条放行腿）——该计数不写进夹具，避免被读成绩效")
 
 	if *update {
 		body, err := json.MarshalIndent(want, "", "  ")
@@ -574,16 +562,11 @@ func TestV3M1BatchEventHandshake(t *testing.T) {
 		"metrics_event 必须逐字为 null（不许填与 metrics_batch 同值的假数）")
 	assert.Equal(t, "null", string(got.MetricsEvent), "metrics_event 解码后必须是 JSON null（不是 0、不是对象）")
 
-	require.Equal(t, float64(accepted), got.MetricsBatch.TradeCount, "trade_count 必须等于放行腿数")
-	for name, v := range map[string]float64{
-		"total_return": got.MetricsBatch.TotalReturn,
-		"sharpe":       got.MetricsBatch.Sharpe,
-		"max_drawdown": got.MetricsBatch.MaxDrawdown,
-		"trade_count":  got.MetricsBatch.TradeCount,
-	} {
-		assert.False(t, math.IsNaN(v) || math.IsInf(v, 0), "metrics_batch.%s 必须是有限数，得到 %v", name, v)
-	}
+	require.Contains(t, string(raw), `"metrics_batch": null`,
+		"metrics_batch 必须逐字为 null：M1 未执行 Batch run，填 0 是「没数据」伪装成「指标为零」")
+	assert.Equal(t, "null", string(got.MetricsBatch), "metrics_batch 解码后必须是 JSON null（不是 0、不是对象）")
+	assert.Equal(t, float64(accepted), float64(3), "放行腿数必须是 3（该计数不落夹具，只在本用例内断言）")
 	assert.Contains(t, got.Note, "event_kernel absent", "note 必须点名 event_kernel absent")
-	assert.Contains(t, got.Note, "0 占位", "note 必须声明零值是占位（夹具不得被读成绩效结论）")
+	assert.Contains(t, got.Note, "读成 0 即为误读", "note 必须声明 null 不是 0（夹具不得被读成绩效结论）")
 	assert.Equal(t, 0.0, got.Tolerance)
 }

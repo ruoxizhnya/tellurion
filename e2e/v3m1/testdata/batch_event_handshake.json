@@ -3,13 +3,8 @@
   "policy_hash": "b754c6f1e9b6af44fb1291893f6a83f13f704ed8e61b3eda9eaf056c049f1fd8",
   "batch_run_id": "run-v3m1-e2e-chain",
   "event_run_id": "N/A: event_kernel absent",
-  "metrics_batch": {
-    "total_return": 0,
-    "sharpe": 0,
-    "max_drawdown": 0,
-    "trade_count": 3
-  },
+  "metrics_batch": null,
   "metrics_event": null,
   "tolerance": 0,
-  "note": "M1：Event 侧无指标（event_kernel absent）。本夹具只承载 Batch 侧指标与同版本身份，供 analytics 的 BuildBatchEventDiff 在『同引擎两口径』场景消费。metrics_batch 的 total_return / sharpe / max_drawdown 为 0 占位（M1 未执行 Batch run，本仓只验夹具形状与身份）；trade_count 是本次决策被风控放行的腿数。"
+  "note": "M1：两侧指标均为 null（Batch run 未执行；event_kernel absent，Event 侧本就没有指标）。本夹具只承载同版本身份（definition_hash / policy_hash / run_id），供跨仓对齐用；analytics 的 BuildBatchEventDiff 由它自己的用例在『同引擎两口径』合成数据上验证，不消费本文件的空指标。把 null 读成 0 即为误读。"
 }
