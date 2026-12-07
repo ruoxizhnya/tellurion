@@ -64,10 +64,18 @@ func goldenInput() rebalance.Input {
 }
 
 // goldenContentHash 是 goldenInput 的 `content_hash` 字面量。
-const goldenContentHash = "8d9d5dfd0a7b88561b6d7c9e4f4b867595748268499555f305c1d83842dbed70"
+//
+// V3 M1 T4 修（contracts v0.26.1）：`dataset_snapshot_hash` / `info_set_hash` 两字段
+// 按声明序插在 `policy_hash` 与 `as_of` 之间，canonical 随之变长 ⇒ hash 必须重算。
+// 改前 8d9d5dfd…42dbed70 → 改后 09f77496…0635b345（变更来源只有这两字段）。
+const goldenContentHash = "09f774961c064e41e278fb4d9316c86b4a17296f162f70c24805da7d0635b345"
 
 // goldenDecisionID 是 goldenInput（run-golden-0001）的 `decision_id` 字面量。
-const goldenDecisionID = "69f65f875eefc092dd1e21ecec0395fc"
+//
+// 同上：输入身份进 `decision_id` 的 canonical（同一 run/definition/policy/as_of/
+// 组合身份、不同数据快照必是两条决策），改前 69f65f87…ec0395fc → 改后
+// 7287834ecd4807c822ed0ad51c088e93。
+const goldenDecisionID = "7287834ecd4807c822ed0ad51c088e93"
 
 func TestRebalanceGolden(t *testing.T) {
 	in := goldenInput()

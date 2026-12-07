@@ -7,6 +7,7 @@ package rebalance_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -54,10 +55,11 @@ func mustFailClosed(t *testing.T, in rebalance.Input, want cport.FailureReason) 
 	if d.FailureReason != want {
 		t.Fatalf("failure_reason = %q，期望 %q", d.FailureReason, want)
 	}
-	// 契约 `RebalanceDecision.Validate` 要求 definition_hash / policy_hash **恒**为
-	// 64 hex，因此 `missing_definition` / `missing_policy` 这两类失败决策在契约侧
-	// 本身就「不合法」——这是契约与设计 §4.2 #1/#2 的既定冲突（登记在报告里）。
-	// 其余失败原因必须同时满足契约。
+	// 契约 v0.26.1 的条件耦合：只有「与 failure_reason 一一对应的那一项」允许为空
+	// （missing_definition → definition_hash，missing_policy → policy_hash），其余
+	// 身份项在任何失败原因下仍必须是 64 位小写 hex。`TestRebalanceMissingDefinition`
+	// 故意同时清空 policy_hash 来钉「表序从上到下」，那种「两项都缺」的输入不在
+	// 契约可表示范围内（否则失败原因就成了跳过身份校验的后门）——只对它跳过 Validate。
 	if isLowerHex(in.DefinitionHash, 64) && isLowerHex(in.PolicyHash, 64) {
 		if err := d.Validate(); err != nil {
 			t.Fatalf("失败决策本身仍必须合法：%v", err)
@@ -287,59 +289,232 @@ func TestRebalanceOrdersSorted(t *testing.T) {
 	}
 }
 
-// TestRebalanceReasonsConsistent 钉住「policy 的逐标的原因只作校验」：
-// 缺 / 多 / 编码不符 / `hold_in_band` 与 Δ 矛盾一律 ErrReasonsInconsistent。
-func TestRebalanceReasonsConsistent(t *testing.T) {
+// TestRebalanceReasonsBuckets 钉住「reasons 三桶一致性」（设计 §2.3）：
+// 进入决策的原因永远是**重算结果**，policy 的只在桶2 / 桶3 被交叉校验；
+// 桶1「持有却被淘汰」的跨桶差异**不算冲突**（旧的全量一致校验会误拒它）。
+func TestRebalanceReasonsBuckets(t *testing.T) {
+	t.Run("桶1 持有被淘汰：不报冲突且记 close", func(t *testing.T) {
+		in := goldenInput()
+		// 002594 持有 0.10、目标里没有它（被 max_positions 淘汰），policy 给 excluded_rank。
+		replaced := false
+		for i, reason := range in.PolicyReasons {
+			if reason.Symbol == "002594" {
+				in.PolicyReasons[i] = cport.LegReason{Symbol: "002594", Reason: cport.LegReasonExcludedRank}
+				replaced = true
+			}
+		}
+		if !replaced {
+			t.Fatalf("golden 输入里没有 002594 的 policy 原因")
+		}
+		d, intents, err := rebalance.Build(in)
+		if err != nil {
+			t.Fatalf("桶1 的跨桶差异不该报错，得到：%v", err)
+		}
+		if err := d.Validate(); err != nil {
+			t.Fatalf("决策不合法：%v", err)
+		}
+		found := false
+		for _, reason := range d.Reasons {
+			if reason.Symbol != "002594" {
+				continue
+			}
+			found = true
+			if reason.Reason != cport.LegReasonClose {
+				t.Fatalf("002594 的 reason = %q，期望重算结果 %q（policy 的只作校验）",
+					reason.Reason, cport.LegReasonClose)
+			}
+		}
+		if !found {
+			t.Fatalf("002594 不在 reasons 里：%+v", d.Reasons)
+		}
+		// 「持有却被淘汰」必须仍然真的卖掉它，而不是因为 policy 说「排除」就当没持有。
+		sold := false
+		for _, leg := range d.Orders {
+			if leg.Symbol == "002594" && leg.Side == cport.LegSideSell {
+				sold = true
+			}
+		}
+		if !sold {
+			t.Fatalf("002594 持有却被淘汰，必须有一条卖出腿：%+v", d.Orders)
+		}
+		if len(intents) == 0 {
+			t.Fatalf("决策成立时应有订单意图")
+		}
+	})
+
+	// 权重 0 的持仓条目会进 union(当前,目标)：它既不持有也不在 target ⇒ 桶2。
+	bucket2Input := func() rebalance.Input {
+		in := goldenInput()
+		in.Current = append(in.Current, cdom.TargetHolding{Symbol: "000002", Weight: 0})
+		return in
+	}
+
+	t.Run("桶2 不持有且不在 target：policy 缺排除原因 ⇒ ErrReasonsInconsistent", func(t *testing.T) {
+		in := bucket2Input()
+		_, intents, err := rebalance.Build(in)
+		if !errors.Is(err, rebalance.ErrReasonsInconsistent) {
+			t.Fatalf("err = %v，期望 ErrReasonsInconsistent", err)
+		}
+		if intents != nil {
+			t.Fatalf("原因不一致时不得产订单意图，得到 %+v", intents)
+		}
+	})
+
+	t.Run("桶2 给了非排除原因 ⇒ ErrReasonsInconsistent", func(t *testing.T) {
+		in := bucket2Input()
+		in.PolicyReasons = append(in.PolicyReasons,
+			cport.LegReason{Symbol: "000002", Reason: cport.LegReasonClose})
+		if _, _, err := rebalance.Build(in); !errors.Is(err, rebalance.ErrReasonsInconsistent) {
+			t.Fatalf("err = %v，期望 ErrReasonsInconsistent", err)
+		}
+	})
+
+	t.Run("桶3 hold_in_band 与 Δ 矛盾 ⇒ ErrReasonsInconsistent", func(t *testing.T) {
+		in := goldenInput()
+		// 000001 的实际 Δ = +0.05，policy 却说「在缓冲带内不动」。
+		in.PolicyReasons[0] = cport.LegReason{Symbol: "000001", Reason: cport.LegReasonHoldInBand}
+		_, intents, err := rebalance.Build(in)
+		if !errors.Is(err, rebalance.ErrReasonsInconsistent) {
+			t.Fatalf("err = %v，期望 ErrReasonsInconsistent", err)
+		}
+		if intents != nil {
+			t.Fatalf("原因不一致时不得产订单意图，得到 %+v", intents)
+		}
+	})
+
+	// 结构错误不是桶间差异：重复 symbol / 出现 union 外的 symbol 一律拒。
+	t.Run("重复 symbol ⇒ ErrReasonsInconsistent", func(t *testing.T) {
+		in := goldenInput()
+		in.PolicyReasons = append(in.PolicyReasons,
+			cport.LegReason{Symbol: "000001", Reason: cport.LegReasonIncrease})
+		if _, _, err := rebalance.Build(in); !errors.Is(err, rebalance.ErrReasonsInconsistent) {
+			t.Fatalf("err = %v，期望 ErrReasonsInconsistent", err)
+		}
+	})
+
+	t.Run("policy 出现 union 外 symbol ⇒ ErrReasonsInconsistent", func(t *testing.T) {
+		in := goldenInput()
+		in.PolicyReasons = append(in.PolicyReasons,
+			cport.LegReason{Symbol: "999999", Reason: cport.LegReasonExcludedRank})
+		if _, _, err := rebalance.Build(in); !errors.Is(err, rebalance.ErrReasonsInconsistent) {
+			t.Fatalf("err = %v，期望 ErrReasonsInconsistent", err)
+		}
+	})
+}
+
+// TestRebalanceBuildRejectsMissingInputIdentity 钉住：输入身份（数据快照 / 信息集）
+// 缺失或非 64 位小写 hex 是**装配错误**（`ErrInputIdentityMissing`），不产决策。
+func TestRebalanceBuildRejectsMissingInputIdentity(t *testing.T) {
 	cases := []struct {
 		name   string
 		mutate func(in *rebalance.Input)
 	}{
-		{
-			name: "hold_in_band 与 Δ 矛盾",
-			mutate: func(in *rebalance.Input) {
-				// 000001 的实际 Δ = +0.05，policy 却说「在缓冲带内不动」。
-				in.PolicyReasons[0] = cport.LegReason{Symbol: "000001", Reason: cport.LegReasonHoldInBand}
-			},
-		},
-		{
-			name: "编码不符",
-			mutate: func(in *rebalance.Input) {
-				in.PolicyReasons[0] = cport.LegReason{Symbol: "000001", Reason: cport.LegReasonReduce}
-			},
-		},
-		{
-			name: "缺 symbol",
-			mutate: func(in *rebalance.Input) {
-				in.PolicyReasons = in.PolicyReasons[1:] // 丢掉 000001
-			},
-		},
-		{
-			name: "多 symbol",
-			mutate: func(in *rebalance.Input) {
-				in.PolicyReasons = append(in.PolicyReasons,
-					cport.LegReason{Symbol: "999999", Reason: cport.LegReasonOpen})
-			},
-		},
-		{
-			name: "重复 symbol",
-			mutate: func(in *rebalance.Input) {
-				in.PolicyReasons = append(in.PolicyReasons,
-					cport.LegReason{Symbol: "000001", Reason: cport.LegReasonIncrease})
-			},
-		},
+		{name: "dataset_snapshot_hash 为空", mutate: func(in *rebalance.Input) { in.DatasetSnapshotHash = "" }},
+		{name: "info_set_hash 为空", mutate: func(in *rebalance.Input) { in.InfoSetHash = "" }},
+		{name: "dataset_snapshot_hash 非 64 位", mutate: func(in *rebalance.Input) {
+			in.DatasetSnapshotHash = strings.Repeat("3", 63)
+		}},
+		{name: "info_set_hash 非小写 hex", mutate: func(in *rebalance.Input) {
+			in.InfoSetHash = strings.Repeat("G", 64)
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			in := goldenInput()
 			tc.mutate(&in)
-			_, intents, err := rebalance.Build(in)
-			if !errors.Is(err, rebalance.ErrReasonsInconsistent) {
-				t.Fatalf("err = %v，期望 ErrReasonsInconsistent", err)
+			d, intents, err := rebalance.Build(in)
+			if !errors.Is(err, rebalance.ErrInputIdentityMissing) {
+				t.Fatalf("err = %v，期望 ErrInputIdentityMissing", err)
 			}
 			if intents != nil {
-				t.Fatalf("原因不一致时不得产订单意图，得到 %+v", intents)
+				t.Fatalf("输入身份缺失时不得产订单意图，得到 %+v", intents)
+			}
+			if d.DecisionID != "" || d.ContentHash != "" {
+				t.Fatalf("输入身份缺失时不该产出决策，得到 decision_id=%q content_hash=%q",
+					d.DecisionID, d.ContentHash)
 			}
 		})
+	}
+}
+
+// TestRebalanceLedgerCarriesInputIdentity 钉住账本的输入两列**逐字**等于 `Input`
+// 的两项输入身份，且**不等于**组合身份（防「组合身份投影」回归：拿 from/target
+// 组合 hash 顶替数据/信息集身份，会让读账的人反查到错误的输入）。
+func TestRebalanceLedgerCarriesInputIdentity(t *testing.T) {
+	in := goldenInput()
+	d, _ := mustBuild(t, in)
+	ledger := decision.NewMemoryLedger()
+	ctx := context.Background()
+	if err := rebalance.Record(ctx, ledger, d, "输入身份逐字落账"); err != nil {
+		t.Fatalf("Record 失败：%v", err)
+	}
+	rec, ok, err := ledger.Get(ctx, d.DecisionID)
+	if err != nil || !ok {
+		t.Fatalf("Get 失败：ok=%v err=%v", ok, err)
+	}
+	if rec.Input.DatasetSnapshotHash != in.DatasetSnapshotHash {
+		t.Fatalf("dataset_snapshot_hash 未逐字落账：账本 %q，输入 %q",
+			rec.Input.DatasetSnapshotHash, in.DatasetSnapshotHash)
+	}
+	if rec.Input.InfoSetHash != in.InfoSetHash {
+		t.Fatalf("info_set_hash 未逐字落账：账本 %q，输入 %q",
+			rec.Input.InfoSetHash, in.InfoSetHash)
+	}
+	// 防投影回归：组合身份不得出现在输入身份两列。
+	for _, wrong := range []string{d.FromPortfolioHash, d.TargetPortfolioHash} {
+		if rec.Input.DatasetSnapshotHash == wrong {
+			t.Fatalf("dataset_snapshot_hash 被组合身份顶替：%q", wrong)
+		}
+		if rec.Input.InfoSetHash == wrong {
+			t.Fatalf("info_set_hash 被组合身份顶替：%q", wrong)
+		}
+	}
+	// 三项身份各不相同（数据 / 信息集 / 两个组合）。
+	if rec.Input.DatasetSnapshotHash == rec.Input.InfoSetHash {
+		t.Fatalf("数据快照与信息集撞成同一个值：%q", rec.Input.DatasetSnapshotHash)
+	}
+	if d.FromPortfolioHash == d.TargetPortfolioHash {
+		t.Fatalf("golden 的两个组合身份撞成同一个值：%q", d.FromPortfolioHash)
+	}
+
+	// Rationale 只保留四项（run/definition/content/failure_reason），
+	// 投影说明已随投影一起删除。
+	wantRationale := fmt.Sprintf("run=%s definition_hash=%s content_hash=%s failure_reason=%q",
+		d.RunID, d.DefinitionHash, d.ContentHash, "")
+	if rec.Rationale != wantRationale {
+		t.Fatalf("rationale = %q，期望 %q", rec.Rationale, wantRationale)
+	}
+	if _, found := rec.EffectiveParams["ledger_input_projection"]; found {
+		t.Fatalf("effective_params 里仍有投影说明：%+v", rec.EffectiveParams)
+	}
+	if rec.EffectiveParams["dataset_snapshot_hash"] != in.DatasetSnapshotHash {
+		t.Fatalf("effective_params.dataset_snapshot_hash = %v，期望 %q",
+			rec.EffectiveParams["dataset_snapshot_hash"], in.DatasetSnapshotHash)
+	}
+	if rec.EffectiveParams["info_set_hash"] != in.InfoSetHash {
+		t.Fatalf("effective_params.info_set_hash = %v，期望 %q",
+			rec.EffectiveParams["info_set_hash"], in.InfoSetHash)
+	}
+}
+
+// TestRebalanceFailedDecisionHasEmptyReasons 钉住：失败决策的 `reasons` 是**空数组**
+// 而不是 nil，原因由 `failure_reason` 唯一承载（不复述）。
+func TestRebalanceFailedDecisionHasEmptyReasons(t *testing.T) {
+	in := goldenInput()
+	in.MaxTurnover = 0.05 // est_turnover = 0.1252 > 0.05
+	d := mustFailClosed(t, in, cport.FailureReasonTurnoverExceeded)
+
+	if d.Reasons == nil {
+		t.Fatalf("失败决策的 reasons 必须是空数组而不是 nil（canonical 规则 6：写 [] 不省键）")
+	}
+	if len(d.Reasons) != 0 {
+		t.Fatalf("失败决策不得用 reasons 复述原因，得到：%+v", d.Reasons)
+	}
+	if d.FailureReason == cport.FailureReasonNone {
+		t.Fatalf("失败决策必须有 failure_reason")
+	}
+	if !isLowerHex(d.ContentHash, 64) {
+		t.Fatalf("失败决策也必须有不含 reasons 的 content_hash，得到 %q", d.ContentHash)
 	}
 }
 

@@ -65,10 +65,14 @@ const (
 var (
 	// ErrAsOfInvalid：`as_of` 不是 UTC 秒级时点（请求级拒绝，设计 §4.1）。
 	ErrAsOfInvalid = errors.New("portfolio/rebalance: as_of 必须是 UTC 且秒级")
-	// ErrInputInvalid：输入形状非法（非有限 Nav / 缺失的 64 hex 输入身份）。
+	// ErrInputInvalid：输入形状非法（非有限 Nav 等；身份缺失另见 ErrInputIdentityMissing）。
 	ErrInputInvalid = errors.New("portfolio/rebalance: 输入形状非法")
-	// ErrReasonsInconsistent：policy 给的逐标的原因此刻的重算对不上
-	// （缺 symbol / 多 symbol / 编码不符 / `hold_in_band` 与 Δ 矛盾）。
+	// ErrInputIdentityMissing：决策的**输入身份**（数据快照 / 信息集）缺失或非
+	// 64 位小写 hex。这是装配错误，不是 `failure_reason`：连「哪份数据」都不知道
+	// 时，不该产出一条决策（一条说不清输入的决策无法复盘，也无法落账）。
+	ErrInputIdentityMissing = errors.New("portfolio/rebalance: 输入身份缺失")
+	// ErrReasonsInconsistent：policy 给的逐标的原因此刻的三桶重算对不上
+	// （桶2 缺 `excluded_*` 原因 / 桶3 `hold_in_band` 与 Δ 矛盾 / 结构上多、重、越界）。
 	ErrReasonsInconsistent = errors.New("portfolio/rebalance: policy 的逐标的原因与重算不一致")
 	// ErrRejectionInvalid：风控回写指向不存在的腿，或缺 gate / reason。
 	ErrRejectionInvalid = errors.New("portfolio/rebalance: 风控回写非法")
@@ -87,8 +91,10 @@ type Input struct {
 	// PolicyHash 是组合策略身份（64 位小写 hex；缺失即失败）。
 	PolicyHash string
 	// DatasetSnapshotHash 是数据集快照身份（64 位小写 hex；账本的输入身份）。
+	// **逐字搬进决策**：它是「用的哪份数据」，与组合身份不是一回事。
 	DatasetSnapshotHash string
 	// InfoSetHash 是信息集身份（64 位小写 hex；账本的输入身份）。
+	// **逐字搬进决策**：它是「决策能看到什么」，同样不得由组合 hash 顶替。
 	InfoSetHash string
 	// Current 是当前持仓权重。
 	Current []cdom.TargetHolding
@@ -123,11 +129,11 @@ type legRow struct {
 // Build 产出决策 + 订单意图。
 //
 // 规则顺序（施工单规则 1–9，**不许重排**）：
-//  1. `as_of` 规范化（UTC + 秒级）；
+//  1. `as_of` 规范化（UTC + 秒级）+ 输入身份（数据快照 / 信息集）校验；
 //  2. 决策级 fail-closed 判定（产出带 `failure_reason` 的决策 + 空 orders，不返回 error）；
 //  3. 两个组合身份（调 `policy.SnapshotHash`，不重写）；
 //  4. `decision_id`（内容派生，32 hex）；
-//  5. 腿与原因（重算 Δ，并用 policy 的原因做一致性校验）；
+//  5. 腿与原因（重算 Δ 是唯一产者，policy 的原因按三桶交叉校验）；
 //  6. 成本与换手（单边口径，6 位小数）；
 //  7. `orders`（一标的一腿，按 symbol 升序）；
 //  8. `rejected` 初始为空数组；
@@ -138,6 +144,7 @@ func Build(in Input) (cport.RebalanceDecision, []risk.OrderIntent, error) {
 	if err != nil {
 		return cport.RebalanceDecision{}, nil, err
 	}
+	// 1（续）. 输入身份：缺了它，产出的决策无法回答「用的哪份数据 / 看到什么」。
 	if err := validateInputIdentities(in); err != nil {
 		return cport.RebalanceDecision{}, nil, err
 	}
@@ -160,6 +167,8 @@ func Build(in Input) (cport.RebalanceDecision, []risk.OrderIntent, error) {
 		RunID:               strings.TrimSpace(in.RunID),
 		DefinitionHash:      strings.TrimSpace(in.DefinitionHash),
 		PolicyHash:          strings.TrimSpace(in.PolicyHash),
+		DatasetSnapshotHash: strings.TrimSpace(in.DatasetSnapshotHash),
+		InfoSetHash:         strings.TrimSpace(in.InfoSetHash),
 		AsOf:                asOf.Format(time.RFC3339),
 		FromPortfolioHash:   fromHash,
 		TargetPortfolioHash: targetHash,
@@ -286,11 +295,15 @@ func WithRejections(d cport.RebalanceDecision, rejected []cport.RiskRejection) (
 
 // failClosed 产出「带 failure_reason、无任何可执行腿」的决策（不返回决策级 error）。
 //
+// `reasons` 写成**空数组**（不是 nil）：失败原因由 `failure_reason` 唯一承载，
+// `reasons` 不复述——`reasons` 是「逐标的处置」，只在决策成立时有意义。
+//
 // 唯一的 error 出口是 content_hash 无法派生（输入无法 canonical 化，例如权重
 // 超过 6 位小数）：那时宁可红，也不留一条「hash 为空、无法判定字节」的决策。
 func failClosed(d cport.RebalanceDecision, reason cport.FailureReason) (cport.RebalanceDecision, []risk.OrderIntent, error) {
 	d.FailureReason = reason
 	d.Orders = []cport.OrderLeg{}
+	// 原因由 `failure_reason` 唯一承载，`reasons` 不复述（设计 §2.3）。
 	d.Reasons = []cport.LegReason{}
 	d.Rejected = []cport.RiskRejection{}
 	hash, err := HashDecision(d)
@@ -314,13 +327,18 @@ func normalizeAsOf(t time.Time) (time.Time, error) {
 }
 
 // validateInputIdentities 校验账本的两项输入身份（64 位小写 hex）。
+//
+// 这是**装配错误**（`ErrInputIdentityMissing`），不是 `failure_reason`：数据快照 /
+// 信息集是决策的前置条件，缺了它连「哪份数据」都说不清，产出一条决策只会让
+// 读账的人去反查一个不该存在的输入。
 func validateInputIdentities(in Input) error {
 	if !isLowerHex(strings.TrimSpace(in.DatasetSnapshotHash), 64) {
 		return fmt.Errorf("%w: dataset_snapshot_hash=%q 不是 64 位小写 hex",
-			ErrInputInvalid, in.DatasetSnapshotHash)
+			ErrInputIdentityMissing, in.DatasetSnapshotHash)
 	}
 	if !isLowerHex(strings.TrimSpace(in.InfoSetHash), 64) {
-		return fmt.Errorf("%w: info_set_hash=%q 不是 64 位小写 hex", ErrInputInvalid, in.InfoSetHash)
+		return fmt.Errorf("%w: info_set_hash=%q 不是 64 位小写 hex",
+			ErrInputIdentityMissing, in.InfoSetHash)
 	}
 	return nil
 }
@@ -468,51 +486,71 @@ func estimate(legs []legRow, cost policy.CostRates) (estCost, estTurnover float6
 	return round6(costSum), round6(turnover / 2)
 }
 
-// checkReasons 校验 policy 的逐标的原因与重算结果**逐 symbol 一致**。
+// checkReasons 按**三桶**交叉校验 policy 的逐标的原因（设计 §2.3「reasons 三桶一致性」）。
 //
-// 两类不一致都报错：缺 symbol / 多 symbol / 编码不符；`hold_in_band` 是特例，
-// 它要求 `|Δ| ≤ 1e-9`——policy 说「在缓冲带内不动」而 Δ 明显不为 0，说明
-// 两边看到的当前或目标不是同一份，继续下去会得到一条「不调仓却有腿」的决策。
+// 唯一产者是 `buildLegs` 的重算结果；policy 的只在下面两桶里被校验。全量「逐
+// symbol 必须与 policy 一致」会误拒一种合法差异：**持有却被 `max_positions`
+// 淘汰**的标，policy 给 `excluded_rank`，重算给 `close`——两者都是对的。
+//
+//	桶1（持有且不在 target）⇒ 重算 `close`；**不校验** policy 值
+//	     （`excluded_rank` / `excluded_no_price` / `excluded_not_in_universe` 都不算冲突）；
+//	桶2（不持有且不在 target）⇒ policy 必须给 `excluded_rank` / `excluded_no_price` /
+//	     `excluded_not_in_universe` 之一，否则不合法（它既没被买入也没被卖出，
+//	     只能是「被排除」，policy 说不出原因说明两边看到的输入不是同一份）；
+//	桶3（在 target）⇒ 按 Δ 得 `open` / `increase` / `reduce` / `hold_in_band`；
+//	     policy 给 `hold_in_band` 时 `|Δ| ≤ 1e-9`（否则「说不动」与「要动」直接矛盾）。
+//
+// 结构错误（重复 symbol / 出现在 policy 但不属于 union）一律拒：那不是桶间差异，
+// 是两边的标的集合对不上。
 func checkReasons(legs []legRow, given []cport.LegReason) error {
+	inUnion := make(map[string]struct{}, len(legs))
+	for _, leg := range legs {
+		inUnion[leg.symbol] = struct{}{}
+	}
 	byCode := make(map[string]cport.LegReasonCode, len(given))
 	for i, reason := range given {
 		if _, dup := byCode[reason.Symbol]; dup {
 			return fmt.Errorf("%w: policy reasons 重复出现 symbol=%q（index=%d）",
 				ErrReasonsInconsistent, reason.Symbol, i)
 		}
+		if _, ok := inUnion[reason.Symbol]; !ok {
+			return fmt.Errorf("%w: symbol=%q 出现在 policy reasons 里但不在 union(当前,目标)",
+				ErrReasonsInconsistent, reason.Symbol)
+		}
 		byCode[reason.Symbol] = reason.Reason
 	}
 	for _, leg := range legs {
-		code, ok := byCode[leg.symbol]
-		if !ok {
-			return fmt.Errorf("%w: symbol=%q 在 union(当前,目标) 里但 policy 没给原因",
-				ErrReasonsInconsistent, leg.symbol)
-		}
-		if code == cport.LegReasonHoldInBand && math.Abs(leg.delta) > deltaEpsilon {
-			return fmt.Errorf("%w: symbol=%q policy 说 hold_in_band，但 |Δ|=%v 超过 %v",
-				ErrReasonsInconsistent, leg.symbol, math.Abs(leg.delta), deltaEpsilon)
-		}
-		if code != leg.reason {
-			return fmt.Errorf("%w: symbol=%q policy 说 %q，重算是 %q（Δ=%v）",
-				ErrReasonsInconsistent, leg.symbol, code, leg.reason, leg.delta)
-		}
-	}
-	if len(byCode) != len(legs) {
-		for _, reason := range given {
-			known := false
-			for _, leg := range legs {
-				if leg.symbol == reason.Symbol {
-					known = true
-					break
-				}
+		held := leg.current > deltaEpsilon
+		inTarget := leg.target > deltaEpsilon
+		code, hasPolicy := byCode[leg.symbol]
+		switch {
+		case held && !inTarget:
+			// 桶1：重算即 `close`。policy 侧可能是 `excluded_rank` /
+			// `excluded_not_in_universe`（被 max_positions 或股票池淘汰），
+			// 这类跨桶差异不算冲突——**不校验**。
+			continue
+		case !held && !inTarget:
+			// 桶2：不在任何一侧的持仓里，只能是「被排除」。
+			if !hasPolicy {
+				return fmt.Errorf("%w: symbol=%q 未被持有且不在 target，policy 没给排除原因",
+					ErrReasonsInconsistent, leg.symbol)
 			}
-			if !known {
-				return fmt.Errorf("%w: symbol=%q 出现在 policy reasons 里但不在 union(当前,目标)",
-					ErrReasonsInconsistent, reason.Symbol)
+			switch code {
+			case cport.LegReasonExcludedRank, cport.LegReasonExcludedNoPrice,
+				cport.LegReasonExcludedNotInUniverse:
+				// 合法：policy 说明它为何不进目标组合。
+			default:
+				return fmt.Errorf("%w: symbol=%q 未被持有且不在 target，policy 给 %q，期望 excluded_rank / excluded_no_price / excluded_not_in_universe",
+					ErrReasonsInconsistent, leg.symbol, code)
+			}
+		default:
+			// 桶3：在 target。重算按 Δ 给 open/increase/reduce/hold_in_band；
+			// policy 只在 `hold_in_band` 时被校验（「不动」必须真的是不动）。
+			if hasPolicy && code == cport.LegReasonHoldInBand && math.Abs(leg.delta) > deltaEpsilon {
+				return fmt.Errorf("%w: symbol=%q policy 说 hold_in_band，但 |Δ|=%v 超过 %v",
+					ErrReasonsInconsistent, leg.symbol, math.Abs(leg.delta), deltaEpsilon)
 			}
 		}
-		return fmt.Errorf("%w: policy reasons 有 %d 条，重算有 %d 条",
-			ErrReasonsInconsistent, len(byCode), len(legs))
 	}
 	return nil
 }

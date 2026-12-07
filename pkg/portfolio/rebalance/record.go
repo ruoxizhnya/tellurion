@@ -19,15 +19,6 @@ import (
 	"tellurion/pkg/decision"
 )
 
-// ledgerInputProjection 是账本两列输入身份的来源说明（写进 `effective_params`，
-// 读账的人当场能看出它**不是**原始数据集身份）。
-//
-// 已知边界：`RebalanceDecision` 形状不携带 `Build` 的 `dataset_snapshot_hash` /
-// `info_set_hash`，而账本端口（V-01）要求这两列必填。本函数不改契约、不伪造，
-// 按**组合身份投影**填充并把投影本身记录在案。要落原始两项身份需要扩契约
-// 形状或改 `Record` 签名——那件事没有在本任务里做。
-const ledgerInputProjection = "from_portfolio_hash->dataset_snapshot_hash,target_portfolio_hash->info_set_hash"
-
 // Record 把决策追加进既有决策账本。
 //
 // 幂等键是 `d.DecisionID`（内容派生）：重复写入返回
@@ -61,25 +52,30 @@ func Record(ctx context.Context, l decision.Ledger, d cport.RebalanceDecision, h
 		AsOf:      asOf,
 		Actor:     actorRebalance,
 		Input: decision.InputSummary{
-			DatasetSnapshotHash: d.FromPortfolioHash,
-			InfoSetHash:         d.TargetPortfolioHash,
+			// 输入身份**逐字**落账：这两列回答「用的哪份数据 / 看到什么信息」，
+			// 与组合身份（from/target_portfolio_hash）是不同东西。任何形式的
+			// 组合身份投影（拿组合 hash 顶替）都是伪造，读账的人会据此反查
+			// 数据集并得到错误结论。
+			DatasetSnapshotHash: d.DatasetSnapshotHash,
+			InfoSetHash:         d.InfoSetHash,
 		},
 		Hypothesis: hypothesis,
-		Rationale: fmt.Sprintf("run=%s definition_hash=%s content_hash=%s failure_reason=%q %s",
-			d.RunID, d.DefinitionHash, d.ContentHash, string(d.FailureReason), ledgerInputProjection),
+		Rationale: fmt.Sprintf("run=%s definition_hash=%s content_hash=%s failure_reason=%q",
+			d.RunID, d.DefinitionHash, d.ContentHash, string(d.FailureReason)),
 		ParamPackage: cdom.ParamPackageRef{ID: paramPackageID, VersionHash: d.PolicyHash},
 		EffectiveParams: map[string]any{
-			"run_id":                  d.RunID,
-			"definition_hash":         d.DefinitionHash,
-			"policy_hash":             d.PolicyHash,
-			"from_portfolio_hash":     d.FromPortfolioHash,
-			"target_portfolio_hash":   d.TargetPortfolioHash,
-			"content_hash":            d.ContentHash,
-			"failure_reason":          string(d.FailureReason),
-			"est_cost":                d.EstCost,
-			"est_turnover":            d.EstTurnover,
-			"order_count":             len(d.Orders),
-			"ledger_input_projection": ledgerInputProjection,
+			"run_id":                d.RunID,
+			"definition_hash":       d.DefinitionHash,
+			"policy_hash":           d.PolicyHash,
+			"dataset_snapshot_hash": d.DatasetSnapshotHash,
+			"info_set_hash":         d.InfoSetHash,
+			"from_portfolio_hash":   d.FromPortfolioHash,
+			"target_portfolio_hash": d.TargetPortfolioHash,
+			"content_hash":          d.ContentHash,
+			"failure_reason":        string(d.FailureReason),
+			"est_cost":              d.EstCost,
+			"est_turnover":          d.EstTurnover,
+			"order_count":           len(d.Orders),
 		},
 		EvidenceRefs: []cdom.EvidenceRef{{
 			Source:      "portfolio.snapshot",

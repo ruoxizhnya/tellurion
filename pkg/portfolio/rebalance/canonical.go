@@ -27,9 +27,14 @@ func hashOf(domainTag, canonicalBytes string) string {
 //
 // 字段序（逐字节冻结，改序即换身份）：
 //
-//	run_id, definition_hash, policy_hash, as_of, from_portfolio_hash, target_portfolio_hash
+//	run_id, definition_hash, policy_hash, dataset_snapshot_hash, info_set_hash,
+//	as_of, from_portfolio_hash, target_portfolio_hash
 //
 // 同输入 ⇒ 同 ID（重放稳定）；不同 run ⇒ 不同 ID（run 在字段序第一位）。
+// **输入身份在身份里**：同一 (run, definition, policy, as_of, 两个组合身份) 配
+// 不同数据快照 / 信息集是**两条不同决策**；不把两项放进来，幂等键会把后一条
+// 静默吞成「重复」，账本里剩下的那条描述的是另一份数据（contracts v0.26.1
+// 新增两字段的直接后果）。
 // **不用** `pkg/decision.NewDecisionID` 的随机口径：M1 的身份链要求
 // 「同一输入两次 ⇒ 同一串」，随机数会让账本的幂等键失效。
 func deriveDecisionID(d cport.RebalanceDecision) (string, error) {
@@ -44,6 +49,14 @@ func deriveDecisionID(d cport.RebalanceDecision) (string, error) {
 	policyHash, err := canonical.String(d.PolicyHash)
 	if err != nil {
 		return "", fmt.Errorf("rebalance: policy_hash 不可 canonical 化：%w", err)
+	}
+	datasetSnapshotHash, err := canonical.String(d.DatasetSnapshotHash)
+	if err != nil {
+		return "", fmt.Errorf("rebalance: dataset_snapshot_hash 不可 canonical 化：%w", err)
+	}
+	infoSetHash, err := canonical.String(d.InfoSetHash)
+	if err != nil {
+		return "", fmt.Errorf("rebalance: info_set_hash 不可 canonical 化：%w", err)
 	}
 	asOf, err := canonical.String(d.AsOf)
 	if err != nil {
@@ -62,6 +75,8 @@ func deriveDecisionID(d cport.RebalanceDecision) (string, error) {
 		{Key: "run_id", Value: runID},
 		{Key: "definition_hash", Value: definitionHash},
 		{Key: "policy_hash", Value: policyHash},
+		{Key: "dataset_snapshot_hash", Value: datasetSnapshotHash},
+		{Key: "info_set_hash", Value: infoSetHash},
 		{Key: "as_of", Value: asOf},
 		{Key: "from_portfolio_hash", Value: fromHash},
 		{Key: "target_portfolio_hash", Value: targetHash},
@@ -117,6 +132,14 @@ func canonicalBytes(d cport.RebalanceDecision) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("rebalance: policy_hash 不可 canonical 化：%w", err)
 	}
+	datasetSnapshotHash, err := canonical.String(d.DatasetSnapshotHash)
+	if err != nil {
+		return "", fmt.Errorf("rebalance: dataset_snapshot_hash 不可 canonical 化：%w", err)
+	}
+	infoSetHash, err := canonical.String(d.InfoSetHash)
+	if err != nil {
+		return "", fmt.Errorf("rebalance: info_set_hash 不可 canonical 化：%w", err)
+	}
 	asOf, err := canonical.String(d.AsOf)
 	if err != nil {
 		return "", fmt.Errorf("rebalance: as_of 不可 canonical 化：%w", err)
@@ -159,6 +182,8 @@ func canonicalBytes(d cport.RebalanceDecision) (string, error) {
 		{Key: "run_id", Value: runID},
 		{Key: "definition_hash", Value: definitionHash},
 		{Key: "policy_hash", Value: policyHash},
+		{Key: "dataset_snapshot_hash", Value: datasetSnapshotHash},
+		{Key: "info_set_hash", Value: infoSetHash},
 		{Key: "as_of", Value: asOf},
 		{Key: "from_portfolio_hash", Value: fromHash},
 		{Key: "target_portfolio_hash", Value: targetHash},
