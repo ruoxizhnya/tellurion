@@ -90,6 +90,7 @@ var (
 var migratingCtorAllowlist = map[string]string{
 	"pkg/bootstrap/engine.go":         "analysis-service 装配路径：迁移的显式执行点之一",
 	"cmd/dualrun/main.go":             "对拍 CLI：人工显式运行，不是测试副产物",
+	"cmd/paperday/main.go":            "V3 M2 T8：前瞻 Paper 日循环 runner（cmd/paperday）的启动路径 —— 迁移的显式执行点（quant.paper_equity 随启动建表）",
 	"pkg/storage/integration_test.go": "integration tag：dockertest 一次性容器，构造 migrate() 就是被测对象",
 	"pkg/storage/migrate_coldstart_integration_test.go": "integration tag：并发冷启动用例在**临时空库**上并发构造，" +
 		"竞态就是被测对象（UI-XREPO-MIGRATION-023-COLDSTART）",

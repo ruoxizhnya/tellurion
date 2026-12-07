@@ -720,6 +720,13 @@ func allMigrationStatements() []string {
 	// 只前滚：存量行整块为空（未绑定 run，如实报缺席）；新行由写入路径强制填满，
 	// 库层 CHECK 再兜一道「全有全无」——半截身份绕不过写入路径也进不来。
 	migrations = append(migrations, FactorRunIdentitySchemaDDL...)
+	// Migration 082（V3 M2 T8）：quant.paper_equity —— 前瞻 Paper 日循环的权益状态。
+	// C-5（`tellurion-docs:docs/design/v3-0-m2-implementation-design.md` §2）：
+	// 最小日循环 runner（cmd/paperday）的状态腿。按 paper_id 一行存「最新态」，
+	// 逐日行归 orchestration 的 run.forward_paper_runs（不建第二本账）；按日幂等
+	// 与乱序拒绝判定在 handler，库层 UPSERT 的 last_day 守卫再兜一道
+	// （不回写旧日）。DDL 与读写见 pkg/storage/paper_equity.go。
+	migrations = append(migrations, PaperEquitySchemaDDL...)
 	return migrations
 }
 

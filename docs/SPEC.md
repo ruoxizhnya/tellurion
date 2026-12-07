@@ -3475,6 +3475,88 @@ GET  /api/pipeline/jobs/:id       - Get specific pipeline job result
 > 详见 §策略执行载体。`value` / `quality` 类意图给不出默认表达式 →
 > **明确失败**，不套一个无关的价格表达式。
 
+### 7. Forward Paper Day Runner（`cmd/paperday`，port 8086）✅ *Implemented — V3 M2 T8（2026-12-08）*
+
+V3 M2 C-5（[`tellurion-docs:docs/design/v3-0-m2-implementation-design.md`](../tellurion-docs/docs/design/v3-0-m2-implementation-design.md)
+§2）的**最小日循环 runner**：单账户 / 单策略 / **无成交** / 日频 / 按日幂等。
+**不接真钱、不接 XTP**；`PaperSession`（历史回放）与 `LiveEngine`（无生产装配）
+都**不用**，本节是独立的最小实现。
+
+**对端 wire**（冻结于 [`tellurion-orchestration:docs/api-schema.md`](https://github.com/ruoxizhnya/tellurion-orchestration/blob/main/docs/api-schema.md) §13）：
+orchestration T7 控制面经 `HTTPRunner` 调用，core 不持有 spec store（spec 原文由
+控制面下发），编排侧 5xx ⇒ 503 `forward_paper_runner_unavailable`、4xx ⇒
+502 `forward_paper_runner_rejected`：
+
+```
+POST /api/paper/run-day
+     {"spec": {…contracts forwardpaper.Spec 原文…}, "trading_day": "YYYY-MM-DD"}
+200  = contracts RunRecord 字段 + "metrics" 对象（停止条件的唯一输入）
+```
+
+**探针**：`GET /healthz`（进程活着）/ `GET /readyz`（库能连 + `quant.paper_equity` 随启动迁移建到位）。
+
+**v1 执行语义（诚实、有界）**：
+
+1. **组合来源**：`spec.baseline_ref` 必须是 `core://runs/{run_id}`，且该 run 在
+   `run.backtest_results` 中 `result_status='completed'`（否则 409
+   `baseline_run_not_completed` —— 环境缺数据 ≠ 策略失败，也不折成空仓继续跑）。
+   组合 = 该 run 结果的**期末持仓**（buy-and-hold，v1 不调仓 ⇒ `filled=0`、
+   `run_id=""`、`decision_id=""`）。期末持仓从结果载荷的 `trades` 逐 symbol
+   净量（long filled − short filled）汇总，只保留净多头 —— 结果载荷里
+   `PortfolioValues.Positions` 是聚合市值、分析产物只有权重，trades 净量是
+   v1 能拿到的唯一 per-symbol 数量面（已知近似，登记为边界）。
+2. **当日推进**：对持仓每个 symbol 取 `trading_day` 当日 bar（走
+   `pkg/marketdata.Router` 既有读入口；**本单不新增第五张直读表**）。bar 缺失
+   计入 `metrics.data_gap_days`（当日缺口按 1 计，per-run 累计由编排侧合并
+   —— core 只报当日值）；**全部 bar 可得** ⇒ 收盘价 mark-to-market：
+   `equity = Σ 净持仓量 × 当日收盘`。部分缺失 ⇒ 权益不动（全部或没有，
+   缺一根就重估等于伪造精度）。真栈行情端到端（HTTP provider / data-service
+   供数）= **T9**；本单的实测行情腿走测试夹具表。
+3. **权益状态**：新表 `quant.paper_equity`（Migration 082，DDL 唯一真相 =
+   `pkg/storage/postgres.go` 的迁移序列；state 信封
+   `{positions, peak_equity, last_gap_days, initial_equity}` 住在 positions
+   JSONB 列）。**按日幂等**：`last_day == trading_day` ⇒ 读回既有状态
+   （同日重复推进不重复估值）；`trading_day` 早于 `last_day` ⇒ 409
+   `paper_day_out_of_order`；库层 UPSERT 的 `last_day <=` 守卫再兜一道
+   （并发写者不回写旧日）。
+4. **metrics（当日值）**：`max_drawdown`（基于 `quant.paper_equity` 历史权益的
+   累计回撤，峰值存 `peak_equity`；种子权益 = baseline 期末权益
+   `initial_equity`）、`data_gap_days`（当日缺失 bar 数）。
+   **`tracking_error` / `cost_drift` 不返回**（v1 缺测；编排侧如实不触发）。
+5. **三态诚实**：当日行情全缺 ⇒ 照常 200，`metrics.data_gap_days =
+   len(positions)`，`error_code=""`、`state="running"` 不变 —— 缺口由编排侧
+   停止条件判；bar 表不可用（DB 错误）⇒ 503 `paper_store_unavailable`。
+6. **spec 校验**：契约 `Spec.Validate` + `ComputeSpecHash` 复算；调用方传的
+   `spec_hash` 与复算不符 ⇒ 400 `spec_hash_mismatch`（篡改指纹拿专属错误码，
+   不淹没在 invalid_params 里）；`spec.account_id` / `paper_id` 必填沿用契约。
+
+**错误码**：400 `invalid_params` / 400 `spec_hash_mismatch` / 409
+`baseline_run_not_completed` / 409 `baseline_result_unusable`（completed 但
+载荷推不出期末持仓/权益）/ 409 `paper_day_out_of_order` / 503
+`paper_store_unavailable`。
+
+**v1 边界（缺测就是缺测，不冒充）**：无成交、无调仓、无现金腿（权益只计持仓
+市值；与 baseline 期末权益的差额只进种子与峰值口径）、不评 tracking_error /
+cost_drift、期末持仓由 trades 净量近似（含停牌/分红期间的真实持仓漂移不可见）。
+**调仓 / 成交 / 对照口径 = M3+；真栈行情 e2e = T9**。
+
+**端口与 env**：默认 `:8086`（`-addr` / `PAPER_ADDR` 覆盖）。⚠️ 8086 也是
+ai-service（ADR-036 G0，agent 仓）——本地并行起栈用 `-addr` 错开；正式接线由
+T9/运维单经 `CORE_PAPER_URL` 指到本服务，端口冲突在部署单裁决（本单不动
+`deploy/docker-compose.yml`）。
+
+| env / flag | 必配 | 说明 |
+|---|---|---|
+| `-dsn` / `DATABASE_URL` | **是** | PostgreSQL DSN；缺失即拒绝启动（fail-closed）。启动即执行迁移（Migration 082 建 `quant.paper_equity`） |
+| `-addr` / `PAPERDAY_ADDR` | 否 | 监听地址，默认 `:8086` |
+| `JWT_SECRET` / `AUTH_JWT_SECRET` | 三态 | 鉴权照 core 统一口径（`bootstrap.DecideAuthStartup`）：有 secret 全闸（orchestration 用 `PAPER_SERVICE_TOKEN` 的 service 角色 JWT 调入）；无 secret 且未显式声明时仅回环绑定可降级启动（受保护端点 503 `auth_unavailable`），非回环绑定拒绝启动；`AUTH_INSECURE=true` / `AUTH_INSECURE_EXPOSURE=loopback-published` 显式放开 |
+
+**路由角色**：`POST /api/paper/run-day` 在 `auth.Middleware()` +
+`RequireRole(service, admin, trader)` 之后 —— 与 analysis 的 service/JWT 姿态
+同风格，但不挂在 analysis 进程（独立二进制）。
+
+---
+
 ### ~~AI Research Service (port 8086)~~ — 已删除（2026-09-18，TASKS P2-5）
 
 **这一节描述的 `:8086` 服务已删除**（零调用方，且建在废弃的交互层上；见
