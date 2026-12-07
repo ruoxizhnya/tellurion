@@ -247,22 +247,40 @@ func TestMaxPositionsAndTopN(t *testing.T) {
 }
 
 func TestMinCashAndMaxSingleWeight(t *testing.T) {
+	// ① 现金下限：投资比例 = 1 − MinCashRatio，单标的上限不参与。
 	p := basePolicy()
 	p.MinCashRatio = 0.2
-	p.MaxSingleWeight = 0.2
+	p.MaxSingleWeight = 0.6
 	in := buildInput(p, []Candidate{
+		{Symbol: "AAA", Score: 0.03, Sigma: 0.2},
+		{Symbol: "BBB", Score: 0.02, Sigma: 0.2},
+	})
+	got := mustBuild(t, in)
+	for _, h := range got.Holdings {
+		if math.Abs(h.Weight-0.4) > 1e-9 {
+			t.Errorf("symbol=%s 权重=%v，投资比例 0.8 等分应为 0.4", h.Symbol, h.Weight)
+		}
+	}
+	if math.Abs(got.CashRatio-0.2) > 1e-9 {
+		t.Errorf("现金占比应等于 min_cash_ratio=0.2，得到 %v", got.CashRatio)
+	}
+
+	// ② 单标的上限：三个标的都被 0.2 卡住 ⇒ 只投出 0.6，剩 0.2 进现金。
+	p = basePolicy()
+	p.MinCashRatio = 0.2
+	p.MaxSingleWeight = 0.2
+	in = buildInput(p, []Candidate{
 		{Symbol: "AAA", Score: 0.03, Sigma: 0.2},
 		{Symbol: "BBB", Score: 0.02, Sigma: 0.2},
 		{Symbol: "CCC", Score: 0.01, Sigma: 0.2},
 	})
-	got := mustBuild(t, in)
+	got = mustBuild(t, in)
 
 	for _, h := range got.Holdings {
 		if math.Abs(h.Weight-0.2) > 1e-9 {
 			t.Errorf("symbol=%s 权重=%v，应被压到 max_single_weight=0.2", h.Symbol, h.Weight)
 		}
 	}
-	// 投资比例 0.8 但三个标的都被单标的上限卡住 ⇒ 剩 0.2 只能进现金。
 	if math.Abs(got.CashRatio-0.4) > 1e-9 {
 		t.Errorf("现金占比应为 0.4（投资比例 0.8 − 可投 0.6），得到 %v", got.CashRatio)
 	}
@@ -451,6 +469,27 @@ func TestCandidateDedupTieBreak(t *testing.T) {
 	}
 }
 
+func TestOrderTieBreakIsSymbolAscending(t *testing.T) {
+	// 分数并列时唯一的 tie-break 是 symbol 升序：不许回落到「输入出现序」。
+	p := basePolicy()
+	p.MaxPositions = 1
+	forwards := []Candidate{
+		{Symbol: "BBB", Score: 0.5, Sector: "s1", Sigma: 0.2},
+		{Symbol: "AAA", Score: 0.5, Sector: "s1", Sigma: 0.2},
+		{Symbol: "CCC", Score: 0.4, Sector: "s1", Sigma: 0.2},
+	}
+	got := mustBuild(t, buildInput(p, forwards))
+	if w := weightOfSymbol(got, "AAA"); math.Abs(w-1) > 1e-9 {
+		t.Fatalf("分数并列时应按 symbol 升序取 AAA，得到 %+v", got.Holdings)
+	}
+	// 反转输入顺序不得改变输出。
+	reversed := []Candidate{forwards[2], forwards[1], forwards[0]}
+	other := mustBuild(t, buildInput(p, reversed))
+	if fmt.Sprintf("%#v", other) != fmt.Sprintf("%#v", got) {
+		t.Fatalf("反转输入顺序改变了输出：\nwant=%#v\ngot =%#v", got, other)
+	}
+}
+
 func TestPolicyQuantizeKeepsSumWithinBudget(t *testing.T) {
 	p := basePolicy()
 	p.WeightRule = cport.WeightRuleScoreProportional
@@ -476,6 +515,11 @@ func TestPolicyQuantizeKeepsSumWithinBudget(t *testing.T) {
 
 	if math.Abs(sumWeights(got)+got.CashRatio-1) > 1e-9 {
 		t.Errorf("Σweight + cash 必须等于 1（误差 ≤ 1e-9），得到 %v + %v", sumWeights(got), got.CashRatio)
+	}
+	// 该夹具里没有任何上限/缓冲/波动约束真正生效 ⇒ 投资比例必须被完整投出，
+	// 量化残差修正后 Σweight 与 1−MinCashRatio 的差也必须 ≤ 1e-9。
+	if math.Abs(sumWeights(got)-(1-p.MinCashRatio)) > 1e-9 {
+		t.Errorf("Σweight = %v，应等于 1−min_cash_ratio=%v", sumWeights(got), 1-p.MinCashRatio)
 	}
 	if got.CashRatio < p.MinCashRatio-1e-9 {
 		t.Errorf("现金占比 %v 不得低于 min_cash_ratio=%v", got.CashRatio, p.MinCashRatio)
