@@ -138,6 +138,12 @@ var unwiredPackages = map[string]string{
 	// 按本护栏的规矩（白名单只列「当前无人用」的包）删掉白名单条目。
 	// pkg/ledger 已于 V2.0 W3（I-V17.P6）接线：消费者 = pkg/trading 的 paper 成交
 	// 写账本，故按同一条规矩删掉白名单条目（2026-12-01）。
+	// 2026-12-07（V3 M1 T3）：pkg/portfolio/policy 先落地（PortfolioPolicy →
+	// TargetPortfolio 的确定性构建 + policy_hash / 组合快照 hash；ADR-053 D4 把
+	// 这三段算法的 owner 判给 core）。它的第一个生产消费者是 T4 的
+	// pkg/decision rebalance（目标组合 → RebalanceDecision 身份与 orders 派生）；
+	// 按本护栏的规矩，T4 接线后这条条目会被报成陈旧并要求删除——不要留。
+	"tellurion/pkg/portfolio/policy": "V3 M1 T3 的确定性组合构建（policy_hash / portfolio_snapshot_hash owner 实现）；T4 的 pkg/decision rebalance 是第一个生产消费者，接线后删掉本条",
 }
 
 // retiredPackages maps an import path that was deliberately deleted to the
