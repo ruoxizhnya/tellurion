@@ -581,12 +581,48 @@ services:
       # 验签方：SVC-ORCH-G1 起 /api/* 全量 service 角色；/healthz /readyz 公开。
       JWT_SECRET: ${JWT_SECRET:-}
       AUTH_INSECURE_EXPOSURE: ${AUTH_INSECURE_EXPOSURE:-loopback-published}
+      # V3 M2 T7：strategy 定义读面（EvidenceBundle 的 strategy_identity）。
+      # 空 ⇒ reader 不装配，bundle 如实 `definition_reader_unwired`（不伪造 present）。
+      # full profile 里 strategy 是 compose 成员，服务名解析为 strategy:8090。
+      STRATEGY_SERVICE_URL: ${STRATEGY_SERVICE_URL:-http://strategy:8090}
+      STRATEGY_SERVICE_TOKEN: ${STRATEGY_SERVICE_TOKEN:-}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8088/healthz"]
       interval: 30s
       timeout: 3s
       start_period: 10s
       retries: 3
+    restart: unless-stopped
+
+  # V3 M2 T8：前瞻 Paper 日循环（cmd/paperday，buy-and-hold v1）。
+  # 由 orchestration 的 FP 控制面经 CORE_PAPER_URL 调 POST /api/paper/run-day；
+  # 权益落 quant.paper_equity，纸面「实际」侧由此产出。**不接真钱**（只读行情 + 记账）。
+  # 默认栈不启动（profile full）：它需要真库与行情，属验证面。
+  # 端口用 8092（8086 已被 ai-service 占用；paperday 默认 :8086，故显式错开）。
+  paperday:
+    profiles: ["full"]
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+    entrypoint: ["/bin/sh", "/app/wait-for-deps.sh"]
+    command: ["/app/paperday", "-addr", "0.0.0.0:8092"]
+    ports:
+      - "127.0.0.1:8092:8092"
+    environment:
+      # paperday 读 DATABASE_URL；DATABASE_HOST/PORT 仅供 wait-for-deps 推导等待目标。
+      DATABASE_URL: postgres://postgres:${DATABASE_PASSWORD:-postgres}@host.docker.internal:5432/${DATABASE_NAME:-tellurion}?sslmode=disable
+      DATABASE_HOST: host.docker.internal
+      DATABASE_PORT: 5432
+      # 与其余服务同构的鉴权三态：容器绑 0.0.0.0 必须显式声明「只发布到回环」才放行。
+      AUTH_INSECURE: ${AUTH_INSECURE:-true}
+      AUTH_INSECURE_EXPOSURE: ${AUTH_INSECURE_EXPOSURE:-loopback-published}
+      JWT_SECRET: ${JWT_SECRET:-}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8092/healthz"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 5
     restart: unless-stopped
 
   # nt-sidecar：可选旁路样本（原 docker-compose.nt.yaml）。默认不起。

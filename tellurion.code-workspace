@@ -13,6 +13,9 @@
 			"path": "../tellurion-docs"
 		},
 		{
+			"path": "../tellurion-devkit"
+		},
+		{
 			"path": "../tellurion-ui"
 		}
 	],

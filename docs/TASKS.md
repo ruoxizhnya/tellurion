@@ -10,7 +10,7 @@ verified-by: 2026-12-08 V3.0 M4 全面收口轮（三条既有红收口：E-V44-
 >
 > 状态：`⬜ 待做` / `🔶 进行中` / `⛔ 阻塞（有未解除前置）` / `⏸ 挂起（外部依赖或已裁决暂不实施；**不计入开放项**，重开须另立单并满足该条「重开条件」）` / `❌ 作废（主任裁决不做或前提证伪；**不计完成、不计入开放项**，留裁决记录）` / `✅ 完成（附日期，随即移入归档）`
 
-> **挂起计数（判据维护，勿手改）**：§一 8 · §二 0 · §三 0 · §四 0 · §五 0 · §六 4 · §七 0 · §八 0 · §九 0 · 合计 12
+> **挂起计数（判据维护，勿手改）**：§一 8 · §二 0 · §三 0 · §四 0 · §五 0 · §六 4 · §七 1 · §八 0 · §九 0 · 合计 13
 > 口径 = 各分区内 `### ` 条目标题含 `⏸` 的条数；判据 = `internal/repoguard/tasks_census_test.go`，手改数字一位即红并点名差在哪几条。下方 2026-11-12 的「18 条」是历史审计快照，不作现状读。
 
 > **台账口径订正（2026-11-12 复核查出）**：
@@ -743,6 +743,7 @@ verified-by: 2026-12-08 V3.0 M4 全面收口轮（三条既有红收口：E-V44-
   - 读面：`GET /api/backtest/{id}` 的 `locked_params_verification`、异步 202 回执的同名字段、任务面 `jobMapFromTaskState` / `jobMapFromTaskView` 的同名字段；`openapi.yaml` 已同步。存量行（无该键）由 `job.mapToJobRecord` 显式回落 `unrecorded`。
   - 判据：`go test ./cmd/analysis -run TestLockedParams -v`（13 条，其中 4 条 `TestLockedParamsVerification_*`）、`go test ./internal/orchestrationworker -count=1`、`go test ./pkg/backtest/job -count=1`、`go test ./pkg/storage -run "TestBacktestResultLockVerificationDDL|TestSaveBacktestResultRequiresLockVerification" -v`；破坏验证见 `reports/v2/E-V40-1/mutation.log`（三种改坏：摘掉异步标注 / 两路都报 verified / 空值回落 verified）。
   - (a) 的登记：ADR-043 §7「未来消费者要求一条 API 拿到状态必须回到本条评审」之下，追加「锁定块进 run 身份面」的**重开条件**（tellurion-docs 同批提交）。
+  - **执行期复验（2026-12-09，`I-V40.P3` 成本侧已落）**：worker 的 `specEnvelope` 现解析 `commission_rate/slippage_rate/seed`（`CaliberFromSpec`），`Executor.Execute` 在 `RunBacktest` **之前**用引擎实际读口（`EffectiveCostCaliber` / `EffectiveSeed`）比对——成本声明了且不等 ⇒ **拒跑**（`locked_params_drift`，写 failed 行、错误点名键，不落正常产物）；成本相等 ⇒ `ResultStoreSink` 写 `verified`（不再恒 `unverifiable`）；`seed` 声明但引擎不同（引擎无随机路径，seed 只进 provenance/hash）⇒ 如实 `unverifiable`（不冒充 verified）。**边界**：锁定值来自 run_spec 顶层（研究协议 / 任何携三键的 spec 都覆盖），**不依赖** (a) 的「锁定块进身份面」——那条仍冻结。判据：`go test ./internal/orchestrationworker -run TestExecute_ -v`（3 条：drift 拒跑 / match verified / seed unverifiable）+ 独立 worktree 破坏验证（关掉核对 ⇒ `TestExecute_CostDriftRefusedPreRun` 红）。
 
 - **重开条件复核（2026-12-01 裁决前记录；结论已被上面的裁决与交付覆盖，保留作证据）**：
   1. **落点（不成立）**：`run.backtest_jobs.request_json` 必须是 `contracts.BacktestRequest`（`tellurion-orchestration:internal/queue/skilljob.go:8`、`internal/queue/ddl.go:337`），而 core 的异步 run_spec 是固定键拼装、**不转发锁定块**（`cmd/analysis/orchestration_jobs.go:291-312`）—— 往里补键＝在别的仓的表与契约上自造列。编排侧确有「等价物」，但不在本车道：技能走独立车道 `run.skill_jobs`（`locked_params_raw` 原字节 + `locked_params_hash`，`internal/queue/ddl.go:344-358`），审计落 `run.run_evidence`（同名两字段 + `core_run_id`），执行时由 `internal/coreskill` 把原字节拼进 core 的 `POST /api/backtest`（`internal/coreskill/client.go:245-269`）。那是 `I-V40.P3` 的宿主腿，不是 run_spec 携带；orch 也没有「同一 spec 带/不带锁定块 ⇒ hash 不变」的用例。
@@ -1620,11 +1621,22 @@ verified-by: 2026-12-08 V3.0 M4 全面收口轮（三条既有红收口：E-V44-
 > 来源：V3 M1 设计 §3.5；判据 `e2e/v3m1/chain_test.go` 的 `TestV3M1EventKernelAbsentIsDeclared`（把「缺」钉成会红的事实）。
 
 - **① 目标**：把「core 没有 `event_kernel`」写成边界：M1 的「Batch/Event 同版本」**只做到装配层 + 进程内**；真栈 Event 权威归 **M3 / ADR-044 K2–K4**。
-- **② 上下文**：请求 `kernel:"event_kernel"` → **400**，错误文本 `registered kernels: [go]`；`pkg/event` 目前只有 **K1 骨架**（事件序与装配），**不产绩效指标**。因此任何「Batch 与 Event 指标一致」的断言在 core 都是造假。
-- **③ 要求**：M1 的「同版本」结论一律限定「同一进程、同一装配、同一批输入」；对外表述必须带这层限定；`TestV3M1EventKernelAbsentIsDeclared` 保持常绿（它红了 = 有人把「缺」写成了「有」）。
+- **② 上下文**：请求 `kernel:"event_kernel"` → **400**，错误文本 `registered kernels: [go]`。`pkg/event` 的 **K1 已完形**（2026-12-09，`R3-1`）：新增 `RunDaily` / `Portfolio` / `Kernel`，能产出权益曲线、成交与逐位可重放摘要，且 `Kernel` 已实现 `contracts.EngineRunner`；但**刻意不注册**——**K2 六组制度对拍已于 2026-12-09 落成**（`pkg/event/parity_test.go`：涨跌停 / 停牌 / T+1 / tick / 费用 / 参与率，三态「一致 / 可归因 / 不可归因」，三条破坏验证已红转绿），但**挂名仍留到 K3 权威切换获主任授权后**：K3/K4 未完成时注册会让请求拿到一份「已对拍但非权威」的结果，且违反 ADR-044 D6「不并行两套权威」。因此任何「Batch 与 Event 指标一致」的断言在 core 仍是造假。
+- **③ 要求**：M1 的「同版本」结论一律限定「同一进程、同一装配、同一批输入」；对外表述必须带这层限定；`TestV3M1EventKernelAbsentIsDeclared` 保持常绿（它红了 = 有人把「缺」写成了「有」）。**重开条件（K1→K2）**：K2 六组制度对拍（`pkg/event/parity`）通过后，才在装配处 `Register("event_kernel")`，同批改写该用例为「已注册但未获权威（K3 未完成）」，并补真栈证据。
 - **④ 约束与非目标（不做什么）**：**不注册 `event_kernel`**（没有 K2–K4 的语义就不许挂名）；**不在 core 实现事件侧绩效**；**不断言 Batch == Event**；**不把 M1 的「同版本」写成跨进程 / 真栈结论**；不引入第二套 kernel 路由。
 - **⑤ 验收（可机械执行）**：`go test ./e2e/v3m1 -run TestV3M1EventKernelAbsentIsDeclared -count=1 -v` 绿（它读的是**真实注册表** `contracts.EngineRegistry.Names()`，不是文件里搜字符串）；注册集合变成非 `[go]` 即红（新增内核必须同批改这条用例与真栈证据）。
 - **⑥ 边界**：M1 只做装配层 + 进程内；真栈 Event 权威归 M3（ADR-044 K2–K4）。
+
+### CORE-V3-GENERATIVE-FEATURE-KNOWLEDGE-CUTOFF · 生成式特征的知识截止隔离未触发 [P2] ⏸ 2026-12-09 登记
+
+> 来源：V3 审计偏差 **V3A-06**（12 仓 Go 代码搜 `knowledge cutoff` / `KnowledgeCutoff` / `知识截止` 零命中）。
+
+- **① 目标**：在**引入任何 LLM 生成式特征之前**先把「知识截止隔离 + 标注」立成契约；当前判为**未触发**，只登记重开条件，不提前建设。
+- **② 上下文**：core / agent 目前没有任何生成式特征落点；白皮书 §7.2 要求一旦引入 LLM 特征，必须能隔离并标注其知识截止，否则「用未来信息生成的特征」会被当成合法因子进热路径。
+- **③ 重开条件**：任一生成式特征要进入特征池 / 策略 / 回测输入之前 —— 先在 `tellurion-contracts` 落生成式特征纯形状（含 `knowledge_cutoff` / 训练语料窗）并发版，core / agent 同批升 pin；**未落契约前不得引入**。
+- **④ 约束与非目标（不做什么）**：当前**不实现**（ADR 纪律「未触发不建设」）；不新建表 / DDL；不引入生成式依赖；不把「未触发」写成「已覆盖」。
+- **⑤ 验收（可机械执行）**：本条无施工；退出信号 = 生成式特征是否进入特征池 / 热路径（进入即必须先落契约并改本条）。
+- **⑥ 边界**：契约形状归 `tellurion-contracts`，生成归 `tellurion-agent`，core 只消费形状。
 
 ## 八、V3.0 M3 施工单（2026-12-08，已授权）
 

@@ -35,7 +35,8 @@ RUN LDFLAGS=""; \
     fi; \
     CGO_ENABLED=0 GOOS=linux go build -ldflags "$LDFLAGS" -o /app/analysis-service ./cmd/analysis && \
     CGO_ENABLED=0 GOOS=linux go build -ldflags "$LDFLAGS" -o /app/worker ./cmd/worker && \
-    CGO_ENABLED=0 GOOS=linux go build -ldflags "$LDFLAGS" -o /app/dualrun ./cmd/dualrun
+    CGO_ENABLED=0 GOOS=linux go build -ldflags "$LDFLAGS" -o /app/dualrun ./cmd/dualrun && \
+    CGO_ENABLED=0 GOOS=linux go build -ldflags "$LDFLAGS" -o /app/paperday ./cmd/paperday
 
 # Final stage
 FROM alpine:3.19
@@ -49,6 +50,7 @@ RUN apk add --no-cache ca-certificates curl
 COPY --from=builder /app/analysis-service /app/analysis-service
 COPY --from=builder /app/worker /app/worker
 COPY --from=builder /app/dualrun /app/dualrun
+COPY --from=builder /app/paperday /app/paperday
 
 # Copy config files
 COPY config /app/config
@@ -74,6 +76,7 @@ RUN chmod +x /app/wait-for-deps.sh
 # analysis-service 现在只提供 API，`:8085/` 返回 404 是预期行为，不需要静态目录。
 
 # 8083 (risk) / 8084 (execution) 已随 ODR-021 合并进 analysis 的 8085。
-EXPOSE 8081 8082 8085
+# 8092 = paperday（V3 M2 T8；compose 里显式 -addr 0.0.0.0:8092）。
+EXPOSE 8081 8082 8085 8092
 
 # No ENTRYPOINT - docker-compose CMD specifies which service to run

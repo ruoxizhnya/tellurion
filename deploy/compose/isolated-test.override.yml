@@ -116,6 +116,19 @@ services:
       pg:
         condition: service_healthy
 
+  # V3 M2 T8：前瞻 Paper 日循环（cmd/paperday）。与其余有库服务同库，读 market.* 行情、
+  # 写 quant.paper_equity；orchestration 的 CORE_PAPER_URL 指向它（见 v3 覆盖层）。
+  paperday:
+    # 复用同一份 core 镜像（Dockerfile.service 已构建 /app/paperday）。
+    image: ${CORE_IMAGE:-tellurion-core:head}
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@pg:5432/tellurion?sslmode=disable
+      DATABASE_HOST: pg
+      DATABASE_PORT: "5432"
+    depends_on:
+      pg:
+        condition: service_healthy
+
   # SVC-ORCH-G3 的 worker 是第 8 个 DB 消费者：它写 core 的结果面
   # （run.backtest_results）与留痕面（quant.run_provenance），必须和 core 同库。
   # 根 compose 默认 host.docker.internal:5432（默认栈连宿主部署库），这里改到 pg；

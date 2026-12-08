@@ -2861,6 +2861,20 @@ GET  /account                        - legacy alias
 > `risk.CheckOrder` 入口另有一道 fail-closed 拒绝（`Reason=decision_id_missing`），
 > 两层都把「空 `decision_id` ⇒ 拒绝」当不变量，而不是靠调用方自觉。
 > 风控拒绝（`422`）的 body 另带 `gate`（命中的闸门常量）与 `decision_id`（回链）。
+>
+> **回测 run 的订单与这里不是同一条链（V3A-04 · 2026-12-09 钉住）**：上面这条
+> 「报送前同步裁决」只覆盖**手工执行单**（`POST /api/execution/orders`，经
+> `risk.RiskEngine.CheckOrder` 与六门闸门链 `risk.OrderChain.Evaluate`）。**回测
+> run 内部的订单不经过六门闸门链**——它只经进程内 `risk.RiskManager` 的
+> `calculatePosition` / `checkStopLosses` / `detectRegime`（仓位计算与止损/状态
+> 检测），不跑 `Firewall` / `OrderChain.Evaluate`。原因：六门含「按交易时钟判
+> 新鲜度 / 按墙钟判时戳」等只对实时/在途委托成立的语义，历史回放里没有「现在」，
+> 套用会得出无意义的拒单。**这是被明确接受的语义差异，不是缺陷**；若将来要让
+> 回测也走六门，只能走 `EvaluateClip`（只裁剪 turnover/bounds/liquidity，否决类
+> 仍由 RiskManager），且必须在 `PORTFOLIO_CHAIN_MODE=off` 时不启用。重开条件：
+> 触发「回测 run 的订单也须受换手/边界/流动性裁剪」的裁决落地后，另立工单接线并
+> 补 `TestBacktestClipGatesDoNotVeto` 对拍；在此之前，本节口径与代码注释
+> （`pkg/backtest/engine.go` 的 `SetRiskManager`）保持一致，不得各写一套。
 
 ### 5. ~~Paper Trading Service~~ — 已删除（AUD-19, 2026-09-22）
 
@@ -3482,7 +3496,7 @@ GET  /api/pipeline/jobs/:id       - Get specific pipeline job result
 > 详见 §策略执行载体。`value` / `quality` 类意图给不出默认表达式 →
 > **明确失败**，不套一个无关的价格表达式。
 
-### 7. Forward Paper Day Runner（`cmd/paperday`，port 8086）✅ *Implemented — V3 M2 T8（2026-12-08）*
+### 7. Forward Paper Day Runner（`cmd/paperday`，默认 port 8086；compose full 用 8092）✅ *Implemented — V3 M2 T8（2026-12-08）*
 
 V3 M2 C-5（`tellurion-docs:docs/design/v3-0-m2-implementation-design.md`
 §2）的**最小日循环 runner**：单账户 / 单策略 / **无成交** / 日频 / 按日幂等。
