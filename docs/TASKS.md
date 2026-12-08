@@ -1741,6 +1741,23 @@ verified-by: 2026-12-07 V3.0 M1 core 腿边界登记（§七 三条：`CORE-V3-M
 - **契约 pin**：`tellurion-contracts` `v0.30.0` → `v0.32.0`（只加 `model/` 一个包，既有符号零改动）；`make contracts-pin-check` 绿。
 - **未做 / 未验证**：未上真栈 / 未跑 `-race` / 未跑 CI；`pkg/backtest` 库侧用例无 DSN，按仓内约定 `SKIP_DB_TESTS=1` 跑（未验证真库腿）；模型族实现与 `agent` / `strategy` / `orchestration` 侧接线不在本单。
 
+### CORE-V3-M4-E2E · M4 回退语义与确定性端到端腿（T6 core 腿）[P1] ✅ 2026-12-08
+
+- **① 目标**：在 core 落 M4 的端到端判据 —— 模型不可用 / 拒绝 / 超差时**回确定性基线且不伪造成功**，同输入两次逐字相等，负结论不得折成通过（设计 §8.3 / §9 / §10 T6 行 / §11 出口 4 条；裁决 D-5 / D-7）。
+- **② 上下文**：`pkg/model` 已给出 `Host.Decide` 的三条出口（`PathModel` / `PathFallback`+`baseline|reject|last_known_good`）、`Baseline`、`Output` / `Decision` 的 canonical 字节与 digest；引擎侧端口在 `pkg/backtest/model_decider.go`（run 起点判一次）、日循环侧在 `cmd/paperday/model.go`（推进前判一次）。契约 `tellurion-contracts@v0.32.0:model/` 的 `ModelEvaluation`（四值裁决 + `Validate`）与 `FallbackPolicy`（闭集 `baseline` / `reject` / `last_known_good:<64hex>`）是判据形状。同包既有写法见 `e2e/v3m1/chain_test.go`、`e2e/v3m3/{dual_run,revalidation_e2e}_test.go`（进程内纯函数链路 + `event_kernel=absent` 守卫）。
+- **③ 要求**：① `Predictor == nil` ⇒ `PathFallback` + `CauseModelUnavailable` + `Action=baseline`，产出与 `Baseline{}.Predict` **逐字相等**（不是 0、不是上次值）；② 同一 `Input` 连续两次 `Decide` 的 `Output` / `Decision` canonical 字节与 digest 逐字相等（含独立装配的第二实例）；③ `on_unavailable=reject` ⇒ `errors.Is(err, ErrRejected)` 且**零产出**（无假的模型输出、无 0 顶替、不记成 `PathModel`）；④ `unavailable` / `inconclusive` 的 `ModelEvaluation` 不得被当作 `passed`（形状合法但 `verdict != passed`；带增量 / 带指标 / 缺 reason 由 `Validate` 拒）；⑤ 有 `event_kernel=absent` 守卫；⑥ 正例腿：接上替身推理器可走到 `PathModel`，且与同输入的回退结论指纹不同（否则第 ① 条是空断言）。
+- **④ 约束与非目标（不做什么）**：**不改生产代码**（`pkg/model` / `pkg/backtest` / `cmd/paperday` 零改动，无「为让测试通过」的分支）；不实现任何模型族；不 `plugin.Open`；不建第二套指标 / 第二本账 / 第二份 canonical；不新增表、端点、依赖；不要求 PG / DSN / 网络。
+- **⑤ 验收（可机械执行）**：`go build ./...` / `go vet ./e2e/v3m4/...` / `gofmt -l e2e/v3m4`（空）全绿；`go test ./e2e/v3m4/... -count=1` 绿。破坏验证 2 条（独立 worktree：不可用路径标成 `PathModel` ⇒ 红；把 `unavailable` / `inconclusive` 当成 `passed`（弱化「可当作通过」门）⇒ 红），逐字节还原 + SHA256 一致后复绿。
+- **⑥ 边界**：本条只验 core 侧回退语义与确定性；`run_evidence(kind=model_evaluation)` 入账归 orchestration、扣费后增量归 analytics、制品 / 生命周期归 strategy；HTTP 面 / 真栈 / 跨仓联调不在本单。
+
+**完成记录（2026-12-08，T6 core 腿）**
+
+- **落地位置**：`e2e/v3m4/model_fallback_e2e_test.go`（进程内链路，零 DB / 零网络 / 零新依赖）。用例：`TestV3M4ModelUnavailableFallsBackToBaseline`（①不可用回基线）、`TestV3M4DecisionIsByteIdenticalAcrossTwoRuns`（②同输入两次逐字相等）、`TestV3M4RejectPathProducesNothing`（③拒绝不产出）、`TestV3M4NegativeVerdictIsNotPassed`（④负结论不折成通过，含 `passed` 正例反证腿）、`TestV3M4EventKernelAbsentIsDeclared`（⑤`event_kernel=absent`）、`TestV3M4ModelPathIsDistinguishableFromBaseline`（⑥正例腿：两路结论指纹可分辨）。
+- **出口映射（设计 §11 第 4 条「失败回确定性基线，不叠加复杂度」）**：`TestV3M4ModelUnavailableFallsBackToBaseline` + `TestNoSilentKeepLastOutput`（`pkg/model`）+ `TestV3M4RejectPathProducesNothing`；本单 commit 即该出口的 core 证据。
+- **验收证据**：`go build ./...` 绿；`go vet ./e2e/v3m4/...` 无警告；`gofmt -l e2e/v3m4` 无输出；`go test ./e2e/v3m4/... -count=1` → `ok tellurion/e2e/v3m4 0.056s`（6 条用例 / 11 个子例）。
+- **破坏验证（独立 worktree `..\wt-core-v3m4e2e` @ `8c1efc3`，2/2 红后逐字节还原）**：A「把存在当通过」= `pkg/model/host.go` 的 `fallback()` 里 `Path: PathFallback` 改成 `PathModel` ⇒ `EXIT=1`，`TestV3M4ModelUnavailableFallsBackToBaseline` / `TestV3M4RejectPathProducesNothing` / `TestV3M4ModelPathIsDistinguishableFromBaseline` 红；还原后 `host.go` SHA256 = `6A3FE71D4873C4509EED90773E19BA1771BFF77A44C6F12DDED8CDAFE8E04CCD`（与改坏前一致）、复绿。B「未跑写通过」= 把「可当作通过」判据弱化成 `verdict != ""`（`unavailable` / `inconclusive` 也算 passed）⇒ `EXIT=1`，`TestV3M4NegativeVerdictIsNotPassed` 的 `unavailable` / `inconclusive` 两条子例红；还原后测试文件 SHA256 = `B33044B690F04A314AD573BEFC7EF393B2B3EF8B4EF4B7F01EF86F03B0D40719`、复绿；worktree 已删除，主树 `git status` 仅剩本单新增目录。
+- **未做 / 未验证**：未上真栈（无 DSN）；未跑 `-race`；未跑 CI；未跨仓联调（orchestration 证据入账 / analytics 增量报告 / strategy 制品与生命周期）；未新增表 / 端点 / 契约字段。设计偏差：无（`cmd/paperday` 是 `package main` 不可 import，故引擎 / 日循环接线仍由既有单测与 `internal/repoguard/model_inference_boundary_test.go` 覆盖，本单不重复）。
+
 ## 维护本文件
 
 - 新增 task 必须按 [AGENTS.md §8.5](../AGENTS.md) 写全六字段；**六字段里必须显式引用冻结契约的路径与节号**（本代 wave-0 的冻结文本在 `docs/design/qt-decoupling/p0-round2-review.md` §8、`p0-remediation-design.md`、`adr-029-amendment-host-api-v2.md`）。
