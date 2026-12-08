@@ -59,9 +59,12 @@ func testParams(pool []string) domain.BacktestParams {
 func TestModelDecisionInputFromParams(t *testing.T) {
 	t.Parallel()
 
-	in, err := modelDecisionInput(testParams([]string{"600000.SH", "000001.SZ", "600000.SH", "  "}))
+	in, ok, err := modelDecisionInput(testParams([]string{"600000.SH", "000001.SZ", "600000.SH", "  "}))
 	if err != nil {
 		t.Fatalf("派生推理输入失败: %v", err)
+	}
+	if !ok {
+		t.Fatal("显式票池必须派生出可推理的输入（ok=true）")
 	}
 	if in.AsOf != "2026-12-08T00:00:00Z" {
 		t.Fatalf("as_of=%q，期望 2026-12-08T00:00:00Z", in.AsOf)
@@ -89,6 +92,24 @@ func TestDecideModelAtRunStartSkipsWhenUnwired(t *testing.T) {
 	rc := newTestRun(t, eng)
 	if err := rc.decideModelAtRunStart(context.Background(), "run-1", testParams([]string{"000001.SZ"})); err != nil {
 		t.Fatalf("未接线时不得报错: %v", err)
+	}
+}
+
+// TestDecideModelAtRunStartSkipsEmptyStockPool：请求未显式指定票池（常规 run 的形态）
+// 时，模型路径跳过且 run 继续 —— 不报错、不产生推理调用，也不伪造一次全市场推理。
+func TestDecideModelAtRunStartSkipsEmptyStockPool(t *testing.T) {
+	t.Parallel()
+
+	eng := newTestEngine(t)
+	decider := &fakeDecider{out: baselineDecision(t)}
+	eng.modelDecider = decider
+	rc := newTestRun(t, eng)
+
+	if err := rc.decideModelAtRunStart(context.Background(), "run-1", testParams(nil)); err != nil {
+		t.Fatalf("空票池只该跳过模型路径，不该让 run 失败: %v", err)
+	}
+	if decider.calls != 0 {
+		t.Fatalf("空票池不得产生推理调用，实际 %d 次", decider.calls)
 	}
 }
 

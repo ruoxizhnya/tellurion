@@ -48,6 +48,7 @@ import (
 	"tellurion/pkg/backtest"
 	"tellurion/pkg/kernel"
 	"tellurion/pkg/marketdata"
+	coremodel "tellurion/pkg/model"
 	"tellurion/pkg/risk"
 	"tellurion/pkg/sandbox"
 	"tellurion/pkg/storage"
@@ -192,6 +193,14 @@ type StrategyRuntimeDeps struct {
 	// 都不认识 pgxpool）。nil = 装配没传：引擎按"审计不可用"处理并打 Warn，
 	// 越权仍拒绝、但库中无痕 —— 该状态经就绪态 checks.sandbox_pit_audit 可见。
 	PITAuditSink sandbox.AuditSink
+
+	// Model 是可选模型推理宿主（V3 M4 T4），由 cmd/analysis 经
+	// `bootstrap.LoadModelHost` 构造后传进来。nil = 未启用（引擎不产生推理调用）；
+	// 非 nil 时 run 起点判一次「模型路径可用不可用」，回退/拒绝语义见 pkg/model。
+	//
+	// 用具体类型而不是 `backtest.ModelDecider` 接口：typed-nil 装进接口会变成
+	// 「已接线但每次 Decide 报错」，把「未启用」悄悄改写成「启用且失败」。
+	Model *coremodel.Host
 }
 
 // StrategyRuntimeModule 持有回测引擎，并在 Init 时完成对前序模块产物的
@@ -257,6 +266,15 @@ func (m *StrategyRuntimeModule) Init(context.Context) error {
 	engine.SetPITAuditSink(d.PITAuditSink)
 	engine.SetDataAdapter(d.DataEngine.Adapter)
 	engine.SetRiskManager(d.RiskEngine.RiskManager)
+	// V3 M4 T4：模型推理宿主。未启用 ⇒ 不调用（引擎行为与接线前逐字节一致）；
+	// 启用后 run 起点判一次模型路径，回退/拒绝语义在 pkg/model + pkg/backtest。
+	if d.Model != nil {
+		engine.SetModelDecider(d.Model)
+		m.logger.Info().
+			Str("artifact_hash", d.Model.Artifact().ArtifactHash).
+			Str("serving_id", d.Model.Serving().ServingID).
+			Msg("模型推理宿主已接入回测引擎（V3 M4 T4）—— run 起点判一次模型路径可用性")
+	}
 	// V-36：阈值熔断的**权益观测生产者**。回测/研究侧本来就有权益曲线
 	// （Tracker.RecordDailyValue / GetTotalValue），所以阈值触发可以真的判、
 	// 真的落库；未登记维度在启动与每个 run 的日志里点名「不可判」。

@@ -1759,6 +1759,23 @@ verified-by: 2026-12-08 V3.0 M4 全面收口轮（三条既有红收口：E-V44-
 - **破坏验证（独立 worktree `..\wt-core-v3m4e2e` @ `8c1efc3`，2/2 红后逐字节还原）**：A「把存在当通过」= `pkg/model/host.go` 的 `fallback()` 里 `Path: PathFallback` 改成 `PathModel` ⇒ `EXIT=1`，`TestV3M4ModelUnavailableFallsBackToBaseline` / `TestV3M4RejectPathProducesNothing` / `TestV3M4ModelPathIsDistinguishableFromBaseline` 红；还原后 `host.go` SHA256 = `6A3FE71D4873C4509EED90773E19BA1771BFF77A44C6F12DDED8CDAFE8E04CCD`（与改坏前一致）、复绿。B「未跑写通过」= 把「可当作通过」判据弱化成 `verdict != ""`（`unavailable` / `inconclusive` 也算 passed）⇒ `EXIT=1`，`TestV3M4NegativeVerdictIsNotPassed` 的 `unavailable` / `inconclusive` 两条子例红；还原后测试文件 SHA256 = `B33044B690F04A314AD573BEFC7EF393B2B3EF8B4EF4B7F01EF86F03B0D40719`、复绿；worktree 已删除，主树 `git status` 仅剩本单新增目录。
 - **未做 / 未验证**：未上真栈（无 DSN）；未跑 `-race`；未跑 CI；未跨仓联调（orchestration 证据入账 / analytics 增量报告 / strategy 制品与生命周期）；未新增表 / 端点 / 契约字段。设计偏差：无（`cmd/paperday` 是 `package main` 不可 import，故引擎 / 日循环接线仍由既有单测与 `internal/repoguard/model_inference_boundary_test.go` 覆盖，本单不重复）。
 
+### CORE-V3-M4-MODEL-WIRING · M4 T4 生产接入（配置 → 宿主 → 引擎 / 日循环）[P1] ✅ 2026-12-08
+
+- **① 目标**：把已落地的推理宿主真正接进生产装配 —— 配置可启用、引擎在 run 起点判一次模型路径、`cmd/paperday` 在推进前判一次；未启用时行为与接线前**逐字节一致**（设计 §10 T4「`pkg/backtest` / `cmd/paperday` 接入」；裁决 D-5）。
+- **② 上下文**：宿主与端口已就位（`pkg/model` 的 `NewHost` / `Config`；`pkg/backtest` 的 `ModelDecider` + `WithModelDecider` + `decideModelAtRunStart`；`cmd/paperday` 的 `RunnerDeps.Model`）。缺口在装配：`pkg/bootstrap.BuildBacktestEngine`、`cmd/analysis`（`assembleKernel` → `wiring.StrategyRuntimeDeps` → `StrategyRuntimeModule.Init`、`main.go` 的 walk-forward `newEngine`）、`cmd/paperday.main` 之前都没有构造 / 注入宿主（传 nil）。
+- **③ 要求**：① `pkg/bootstrap` 新增 `LoadModelHost(v, logger)` 与 `BindModelEnv(v)`：读 `model.*` 原始字段 → 现算 `artifact_hash` / `content_hash` / `serving_id` / `fallback_policy_ref` → `model.NewHost`；未启用返回 `(nil, nil)`；半配置、字段非法、`format` 含 `plugin` 一律返回 error（fail-closed）。② `Engine.SetModelDecider` 与 `WithModelDecider` 同源。③ 四处装配接线：`BuildBacktestEngine`、strategy-runtime 模块 Init、walk-forward 窗口工厂、paperday `buildServer`；`nil` 不注入（typed-nil 会把「未启用」改写成「启用且每次报错」）。④ `modelDecisionInput` 遇空 `stock_pool` 返回跳过信号（记 Warn、跑基线），不打断常规 run。⑤ 配置示例以注释态写入 `config/analysis-service.yaml`。
+- **④ 约束与非目标（不做什么）**：不实现任何模型族（`Predictor` 恒 nil）；不新增表 / DDL / 依赖；不改 `pkg/model` 与 `cmd/paperday` 的判定语义；不改 `RunSpec` / `ResultSpec` 冻结面（结论指纹仍只进日志，证据归 orchestration `run_evidence`）。
+- **⑤ 验收（可机械执行）**：`go build ./...` / `go vet ./...` / `gofmt -l .`（空）；`pkg/bootstrap` 新增五条用例（未启用 nil / 半配置拒 / 字段非法拒 / plugin 格式拒 / 启用后回基线且指纹稳定）；`pkg/backtest` 新增「空票池跳过」用例；`go test ./... -count=1 -race` 带 `TEST_DATABASE_DSN` 全绿。破坏验证 2 条（独立 worktree：删「空票池跳过」⇒ 红；派生 `serving_id` 不回填 ⇒ 红）。
+- **⑥ 边界**：本单只做 core 侧生产接线与判据；模型制品 / 训练 / 校准归 strategy，证据入账与预注册对照归 orchestration，扣费后增量归 analytics。
+
+**完成记录（2026-12-08）**
+
+- **落地位置**：`pkg/bootstrap/model.go`（`LoadModelHost` / `BindModelEnv` / 键闭集）+ `pkg/bootstrap/model_test.go`（5 条）；`pkg/backtest/model_decider.go`（`SetModelDecider` + 空票池跳过）+ `model_decider_test.go`（`TestDecideModelAtRunStartSkipsEmptyStockPool`）；`pkg/backtest/options.go`（`WithModelDecider` 改调 `SetModelDecider`）；`pkg/bootstrap/engine.go`、`cmd/analysis/kernel_wiring.go`、`cmd/analysis/wiring/modules_analysis.go`、`cmd/analysis/main.go`、`cmd/paperday/main.go`（四处装配 + env-only 宿主）；`config/analysis-service.yaml`（注释态 `model:` 示例）。
+- **派生字段纪律**：`artifact_hash` / `content_hash` / `serving_id` / `fallback_policy_ref` **不进配置**，由内容现算并经契约 `Validate` 复算 —— 配置里自报 hash 会直接被拒。
+- **验收证据**：`go build ./...` / `go vet ./...` / `gofmt -l pkg cmd internal` 全绿；`TEST_DATABASE_DSN=…/tellurion_core_m4_test go test ./pkg/bootstrap/... ./pkg/backtest/... ./cmd/paperday/... ./cmd/worker/... ./internal/repoguard/... ./cmd/analysis/... -count=1` 全绿（含 DB 腿）；全量 `go test ./... -count=1 -race`（同 DSN）`EXIT=0`。
+- **破坏验证（独立 worktree `%TEMP%\wt-model-skip`，2/2 红后逐字节还原）**：M1 删 `decideModelAtRunStart` 的「空票池跳过」分支 ⇒ `TestDecideModelAtRunStartSkipsEmptyStockPool` 红（「空票池不得产生推理调用，实际 1 次」）；M2 `serving.ServingID` 不回填 ⇒ `TestLoadModelHostFallsBackToBaseline` 红（「serving_id 必填」）。还原后 `pkg/bootstrap/model.go` SHA256 = `545BDC4799C790078BCACEBC21DC19BA7328FFD2A2CE7F5B1FF0A788C2101BDF`、`pkg/backtest/model_decider.go` SHA256 = `1791D07928EC0C696F0465A6A8BC219A36D6812099D3273C827E7D17B6385138`（与改坏前一致），复跑绿，worktree 已删除。
+- **未做 / 未验证**：未上真栈（无隔离栈 + 无模型制品，交接条件不变）；未跑 CI；未跨仓联调；真启用 `model.enabled=true` 的部署仍需一个真实制品（今天只有基线可执行，启动日志会 WARN 说明）。
+
 ## 维护本文件
 
 - 新增 task 必须按 [AGENTS.md §8.5](../AGENTS.md) 写全六字段；**六字段里必须显式引用冻结契约的路径与节号**（本代 wave-0 的冻结文本在 `docs/design/qt-decoupling/p0-round2-review.md` §8、`p0-remediation-design.md`、`adr-029-amendment-host-api-v2.md`）。

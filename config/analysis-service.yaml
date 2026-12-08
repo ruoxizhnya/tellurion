@@ -455,6 +455,40 @@ logging:
   level: "info"
   format: "json"
 
+# ── V3 M4 T4：可选模型推理宿主（默认未启用）────────────────────────
+#
+# 启用（enabled: true）后，每次 run 起点判一次「模型路径可用不可用」：
+#   - 模型可用 ⇒ 跑模型；
+#   - 不可用 / 推理失败 / 超差 ⇒ 按 fallback 策略回确定性基线并留痕；
+#   - 策略为 reject ⇒ 该 run 失败，不产出结果（不伪造成功）。
+#
+# 今天**没有模型族实现**：Predictor 恒为 nil，启用后每次推理都如实记
+# model_unavailable 并回 baseline —— 这是 M4 T4 的预期形态（族内推理另单落地）。
+# 四个派生字段（artifact_hash / content_hash / serving_id / fallback_policy_ref）
+# 由 pkg/bootstrap.LoadModelHost 现算，**不要**写进本文件。
+# 半配置（enabled 非 true 却填了其它 model.* 键）会让启动失败，不会静默忽略。
+# env 覆盖：MODEL_*（`model.artifact.model_family` → `MODEL_ARTIFACT_MODEL_FAMILY`）。
+#
+# model:
+#   enabled: false
+#   artifact:
+#     artifact_id: "0123456789abcdef0123456789abcdef"      # 32 位小写 hex
+#     definition_hash: "<64 位小写 hex，绑定的策略定义>"
+#     model_family: gbdt                                   # gbdt/dl/generative_feature/router/distilled
+#     code_ref: "repo://tellurion-strategy/gbdt/train"
+#     weights_ref: "s3://models/gbdt/weights.bin"
+#     format: onnx                                         # 不得含 plugin
+#     train_data_ref: "snapshot://market/2026-11-30"
+#     trained_at: "2026-12-01T00:00:00Z"                   # RFC3339 UTC 秒级
+#   fallback:
+#     policy_id: "0123456789abcdef0123456789abcdef"        # 32 位小写 hex
+#     on_unavailable: baseline                             # baseline/reject/last_known_good:<64hex>
+#     on_drift: baseline
+#     on_retrain_fail: baseline
+#   serving:
+#     calibration_id: "0123456789abcdef0123456789abcdef"   # 32 位小写 hex
+#     determinism_seed: 0
+
 # ── 回测结果保留期清理（CORE-RESULT-RETENTION）────────────────────
 #
 # 口径见 docs/result-retention.md：

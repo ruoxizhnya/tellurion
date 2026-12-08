@@ -12,11 +12,14 @@ package backtest
 //
 // # 失败不伪造成功
 //
-// 两种结局，都在 run 结果之前定论：
+// 三种结局，都在 run 结果之前定论：
 //   - 回退到基线（`Decision.Fallback()`）⇒ 记一条 Warn（含原因与结论指纹）后照常跑 ——
 //     基线就是引擎本来在跑的东西，回退不是降级、是**回到唯一可信的那条路**；
 //   - 策略要求拒绝 / 版本锚不可交付（`Decide` 返回 error）⇒ run **失败**，
-//     不产出任何结果。让一份「模型没跑成」的 run 顶着 `completed` 出库，等于伪造。
+//     不产出任何结果。让一份「模型没跑成」的 run 顶着 `completed` 出库，等于伪造；
+//   - 请求没有显式票池（`modelDecisionInput` 返回 ok=false）⇒ **跳过**模型路径并记
+//     Warn：常规 run 的票池由引擎从 provider 派生，请求里常常为空，这不构成失败，
+//     也不许伪造一次「模型看过全市场」的推理。
 //
 // # 为什么不落库、不进 BacktestResponse
 //
@@ -47,23 +50,39 @@ type ModelDecider interface {
 	Decide(ctx context.Context, in coremodel.Input) (coremodel.Decision, error)
 }
 
+// SetModelDecider 注入可选模型推理端口（V3 M4 T4），等价于 `WithModelDecider`。
+//
+// 两个入口指向同一处赋值：`WithModelDecider` 给 `NewEngineWithOptions` 的调用方，
+// 本方法给「引擎先构造、后接线」的生产装配（strategy-runtime 模块 Init、
+// walk-forward 窗口工厂、`bootstrap.BuildBacktestEngine`）。传 nil = 未接。
+func (e *Engine) SetModelDecider(d ModelDecider) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.modelDecider = d
+}
+
 // modelDecisionInput 从 run 参数派生一次推理输入。
 //
 // 口径：`as_of` = 回放区间起点（run 的信息截止时刻），票池 = 请求的 `stock_pool`
 // （排序去重后）。**不掺任何特征**：特征属于策略 / 因子层，模型族未接时基线的分数
 // 与特征无关，硬塞一份「引擎视角的特征」只会让「模型看到了什么」出现第二个真相。
-func modelDecisionInput(params domain.BacktestParams) (coremodel.Input, error) {
+//
+// 第二个返回值 ok=false 表示**这次 run 没有可推理的票池**（请求未显式指定
+// `stock_pool`）。它不是错误：常规 run 的票池由引擎从 provider 派生，请求里
+// 常常是空的。此时模型路径不适用 —— 调用方记 Warn 后照常跑确定性基线，
+// 既不伪造一次「模型看过全市场」的推理，也不因为接了宿主就打断 run。
+func modelDecisionInput(params domain.BacktestParams) (coremodel.Input, bool, error) {
 	if params.StartDate.IsZero() {
-		return coremodel.Input{}, fmt.Errorf("%w: run 参数缺 start_date", coremodel.ErrInvalidInput)
+		return coremodel.Input{}, false, fmt.Errorf("%w: run 参数缺 start_date", coremodel.ErrInvalidInput)
 	}
 	symbols := normalizeModelSymbols(params.StockPool)
 	if len(symbols) == 0 {
-		return coremodel.Input{}, fmt.Errorf("%w: run 参数缺 stock_pool", coremodel.ErrInvalidInput)
+		return coremodel.Input{}, false, nil
 	}
 	return coremodel.Input{
 		AsOf:    params.StartDate.UTC().Truncate(time.Second).Format(time.RFC3339),
 		Symbols: symbols,
-	}, nil
+	}, true, nil
 }
 
 // normalizeModelSymbols 排序 + 去重 + 去空白（推理输入要求升序，见 `model.Input.Validate`）。
@@ -95,10 +114,16 @@ func (rc *runContext) decideModelAtRunStart(ctx context.Context, runID string, p
 		return nil
 	}
 
-	in, err := modelDecisionInput(params)
+	in, ok, err := modelDecisionInput(params)
 	if err != nil {
 		return apperrors.Wrap(err, apperrors.ErrCodeInvalidInput,
 			"model inference input cannot be formed from run params", "RunBacktest")
+	}
+	if !ok {
+		runLogger := rc.e.logger.With().Str("backtest_id", runID).Logger()
+		runLogger.Warn().Msg("run 未显式指定 stock_pool ⇒ 模型路径跳过，跑确定性基线" +
+			"（模型输入要求非空票池，不伪造全市场推理）")
+		return nil
 	}
 
 	decision, decideErr := decider.Decide(ctx, in)

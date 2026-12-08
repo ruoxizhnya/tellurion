@@ -176,6 +176,11 @@ func main() {
 			return nil, err
 		}
 		eng.SetRiskManager(riskManager)
+		// V3 M4 T4：与主引擎同一个模型推理宿主实例（nil = 未启用 ⇒ 不接线）。
+		// 漏掉这一条，walk-forward 每个窗口的 run 起点都不会判模型路径。
+		if ak.Wiring.Model != nil {
+			eng.SetModelDecider(ak.Wiring.Model)
+		}
 		// QT-51：实盘通道经装配层适配成 execution.ExecutionPort 再注入；
 		// 回测包不再认识 pkg/trading。
 		// SVC-CORE-BROKER-RETIRE：core 只有 broker HTTP 一条通道，主引擎与

@@ -190,9 +190,7 @@ func WithSignalProvider(p strategy.SignalProvider) EngineOption {
 // 端口故意窄到一个 `Decide`：引擎不该知道宿主怎么装配、策略怎么校验、基线怎么算。
 func WithModelDecider(d ModelDecider) EngineOption {
 	return func(e *Engine) {
-		e.mu.Lock()
-		e.modelDecider = d
-		e.mu.Unlock()
+		e.SetModelDecider(d)
 	}
 }
 

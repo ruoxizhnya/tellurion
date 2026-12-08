@@ -4014,15 +4014,23 @@ Decision = {path: model|fallback, cause, action, artifact_hash, output, reason}
 
 **接入点（最小侵入，端口注入）**：
 
-- `pkg/backtest`：`ModelDecider`（唯一方法 `Decide`）+ `WithModelDecider`。
+- `pkg/backtest`：`ModelDecider`（唯一方法 `Decide`）+ `WithModelDecider` / `SetModelDecider`
+  （同一赋值：前者给构造期，后者给「先建引擎、后接线」的装配）。
   `runBacktestInternal` 在 **run 起点**判一次：回退 ⇒ Warn 后照常跑确定性基线；拒绝 /
-  版本锚不可交付 ⇒ **本次 run 失败**（不产出结果，不伪造成功）。未注入 = no-op。
+  版本锚不可交付 ⇒ **本次 run 失败**（不产出结果，不伪造成功）；请求未显式给
+  `stock_pool` ⇒ 记 Warn 后**跳过**模型路径（常规 run 的票池由引擎派生，不伪造全市场推理）。
+  未注入 = no-op。
 - `cmd/paperday`：`RunnerDeps.Model`，在**本日推进之前**（`markToMarket` 之前）判一次：
   回退 ⇒ Warn 后按基线推进；拒绝 ⇒ `503 paper_model_unavailable` 且**一行状态都不写**；
   无持仓时跳过（不伪造一次空推理）。同日幂等读回不触发推理。
 
-**未接线即为真话**：生产装配（`cmd/paperday` / analysis 的引擎构造）今日都传 `nil` ——
-M4 无模型族制品可上线；接线时传 `*model.Host`，回退语义随两条路径自动生效。
+**生产装配（V3 M4 T4，2026-12-08）**：`pkg/bootstrap.LoadModelHost` 把 `model.*` 配置
+（`model.enabled` 缺省 false = 未启用 ⇒ 返回 nil；`cmd/paperday` 走 `BindModelEnv` 的
+`MODEL_*`）读成 contracts 五形状并**现算** `artifact_hash` / `content_hash` /
+`serving_id` / `fallback_policy_ref`（派生字段不进配置）。启用后：`BuildBacktestEngine`、
+analysis 的 strategy-runtime 模块与 walk-forward 窗口工厂、`cmd/paperday` 四处都注入
+同一个 `*model.Host`；半配置 / 字段非法 / `format` 含 `plugin` 一律装配期拒绝。
+`Predictor` 恒为 nil ⇒ 每次推理如实记 `model_unavailable` 并回基线（启动日志 WARN 说明）。
 模型分数**尚未进入选股 / 下单热路径**（Tier 2 族内落地后接）。
 
 ### ResultSpec 冻结（K9，2026-10-12）：BacktestResponse canonical schema

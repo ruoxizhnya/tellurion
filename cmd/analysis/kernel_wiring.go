@@ -49,6 +49,7 @@ import (
 	"tellurion/pkg/eventstore"
 	"tellurion/pkg/kernel"
 	"tellurion/pkg/marketdata"
+	coremodel "tellurion/pkg/model"
 	"tellurion/pkg/msgbus"
 	"tellurion/pkg/risk"
 	"tellurion/pkg/sandbox"
@@ -92,6 +93,13 @@ type AnalysisWiring struct {
 	// walk-forward 的窗口引擎经本字段拿到**同一个实例** —— 只在主引擎注入
 	// 会让批量回测那条路继续"拒绝发生、库里无痕"。
 	PITAuditSink sandbox.AuditSink
+
+	// Model 是可选模型推理宿主（V3 M4 T4）。nil = 未启用。
+	//
+	// 主引擎已在 strategy-runtime Init 注入；walk-forward 的窗口工厂经本字段
+	// 拿到**同一个实例** —— 只给主引擎注入，批量那条路的 run 起点就没有模型
+	// 路径判定（又一处「零件在、没通电」）。
+	Model *coremodel.Host
 }
 
 // AnalysisKernel 聚合 Boot 成功后的内核与产物检索结果。
@@ -176,6 +184,13 @@ func assembleKernel(v *viper.Viper, store *storage.PostgresStore, logger zerolog
 		return nil, fmt.Errorf("kernel: PIT 越权审计落地面不可用（拒绝会留不下痕，服务不启动）: %w", auditErr)
 	}
 
+	// V3 M4 T4：可选模型推理宿主。未启用 ⇒ nil（引擎不产生推理调用）；
+	// 启用但配置不成立 ⇒ Boot 失败（不带半套配置对外服务）。
+	modelHost, modelErr := bootstrap.LoadModelHost(v, logger)
+	if modelErr != nil {
+		return nil, fmt.Errorf("kernel: %w", modelErr)
+	}
+
 	// strategy-runtime（第 7 位）：引擎构造 + 全部 Set* 注入在模块 Init 内
 	// 完成（依赖前序产物，缺失即 fail-fast，见 modules_analysis.go）。
 	strategyMod := wiring.NewStrategyRuntimeModule(v, logger, &wiring.StrategyRuntimeDeps{
@@ -188,6 +203,8 @@ func assembleKernel(v *viper.Viper, store *storage.PostgresStore, logger zerolog
 		PITAuditSink: pitAuditSink,
 		// CORE-V2-P1A：数据版本取数口与取数面同址（Boot 前解析的那一个）。
 		DataServiceURL: dataServiceBase,
+		// V3 M4 T4：模型推理宿主（nil = 未启用）。
+		Model: modelHost,
 	})
 
 	// 三个 Noop 槽位（4/8/9）—— 理由见 cmd/analysis/wiring/modules_analysis.go 头部
@@ -271,6 +288,7 @@ func assembleKernel(v *viper.Viper, store *storage.PostgresStore, logger zerolog
 		ExecutionTrader: execMod.Trader,
 		ExecutionPort:   execPort,
 		PITAuditSink:    pitAuditSink,
+		Model:           modelHost,
 	}
 
 	logger.Info().

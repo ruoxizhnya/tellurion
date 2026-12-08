@@ -48,6 +48,7 @@ import (
 	"tellurion/pkg/auth"
 	"tellurion/pkg/bootstrap"
 	"tellurion/pkg/marketdata"
+	coremodel "tellurion/pkg/model"
 	"tellurion/pkg/storage"
 )
 
@@ -72,7 +73,16 @@ func main() {
 	}
 	defer store.Close()
 
-	svc, err := buildServer(store, *addr, logger)
+	// V3 M4 T4：模型推理宿主（env-only：`MODEL_*`）。未启用（`MODEL_ENABLED`
+	// 缺省 false）⇒ nil；启用但配置不成立 ⇒ 拒绝启动（fail-closed）。
+	modelViper := viper.New()
+	bootstrap.BindModelEnv(modelViper)
+	modelHost, err := bootstrap.LoadModelHost(modelViper, logger)
+	if err != nil {
+		logger.Fatal().Err(err).Msg("paperday: 模型推理宿主配置不成立（不带半套配置跑日循环）")
+	}
+
+	svc, err := buildServer(store, *addr, logger, modelHost)
 	if err != nil {
 		logger.Fatal().Err(err).Msg("paperday: 装配失败")
 	}
@@ -113,7 +123,7 @@ func newStore(ctx context.Context, dsn string) (*storage.PostgresStore, error) {
 // 鉴权三态裁决照 core 统一口径（bootstrap.DecideAuthStartup）：有 JWT_SECRET
 // 全闸；无 secret 且未显式声明时，只有回环绑定才允许以降级态启动
 // （受保护端点 503 auth_unavailable），非回环绑定直接拒绝启动。
-func buildServer(store *storage.PostgresStore, addr string, logger zerolog.Logger) (*gin.Engine, error) {
+func buildServer(store *storage.PostgresStore, addr string, logger zerolog.Logger, modelHost *coremodel.Host) (*gin.Engine, error) {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
 	router.Use(gin.Recovery())
@@ -134,17 +144,20 @@ func buildServer(store *storage.PostgresStore, addr string, logger zerolog.Logge
 	})
 
 	authSvc := buildAuth(store, addr, logger)
-	registerPaperRoutes(router, authSvc, &RunnerDeps{
+	deps := &RunnerDeps{
 		Baseline:   store,
 		Equity:     store,
 		Bars:       marketdata.NewRouter(store.DB()),
 		Provenance: store,
 		Activity:   store,
-		// Model 留空：V3 M4 T4 落的是**推理宿主骨架 + 确定性基线 + 回退**，尚无模型族制品
-		// 可上线（族内推理由闸门选族后另单落地，设计 §10 Tier 2）。接线时这里传
-		// `*model.Host`（装配判据在 model.NewHost），回退语义随 runDay 生效。
-		Logger: logger,
-	})
+		Logger:     logger,
+	}
+	// V3 M4 T4：模型宿主未启用时保持 nil —— 直接把 typed-nil 装进接口会让
+	// 「未接线」变成「接了但每次 Decide 报错」，日循环语义从这里开始分叉。
+	if modelHost != nil {
+		deps.Model = modelHost
+	}
+	registerPaperRoutes(router, authSvc, deps)
 
 	return router, nil
 }

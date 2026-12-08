@@ -37,6 +37,16 @@ func BuildBacktestEngine(v *viper.Viper, fundamentals marketdata.FundamentalQuer
 		return nil, nil, fmt.Errorf("initialize backtest engine: %w", err)
 	}
 
+	// V3 M4 T4：模型推理宿主。未启用（`model.enabled` 缺省 false）⇒ nil，引擎行为
+	// 与接线前逐字节一致；启用但配置不成立 ⇒ 装配失败（fail-closed，不带半套配置跑）。
+	modelHost, err := LoadModelHost(v, logger)
+	if err != nil {
+		return nil, nil, fmt.Errorf("initialize model inference host (V3 M4 T4): %w", err)
+	}
+	if modelHost != nil {
+		engine.SetModelDecider(modelHost)
+	}
+
 	// V-35.P5（E-V35-3）：回测侧接线冷静期 —— 与实盘路径（pkg/trading.LiveEngine）
 	// 走 `pkg/risk` 的同一处状态机。回测不接冷静期等于系统性高估收益，所以这里
 	// 是**默认接线**而不是可选开关；配置不可用即装配失败，不退化成「没有冷静期」。
