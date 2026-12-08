@@ -56,7 +56,8 @@ func TestComposeHealthchecksUseCanonicalHealthz(t *testing.T) {
 	}
 
 	// 8 个服务有 healthcheck，但 strategy 用的是 TCP 探针（`nc -z 127.0.0.1 8090`），
-	// 不在 HTTP 判据内 ⇒ 期望恰好 7 条 HTTP 探针。数量守卫防抓漏后假绿。
-	assert.Equal(t, 7, checked,
-		"compose 里带 HTTP 探针的服务应为 7 个（实际 %d 个）——探针被抓漏时本用例不能假绿", checked)
+	// 不在 HTTP 判据内 ⇒ 期望恰好 8 条 HTTP 探针（paperday 于 2026-12-09 起带 /healthz）。
+	// 数量守卫防抓漏后假绿。
+	assert.Equal(t, 8, checked,
+		"compose 里带 HTTP 探针的服务应为 8 个（实际 %d 个）——探针被抓漏时本用例不能假绿", checked)
 }
