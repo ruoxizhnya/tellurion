@@ -1686,7 +1686,7 @@ verified-by: 2026-12-07 V3.0 M1 core 腿边界登记（§七 三条：`CORE-V3-M
 - **⑤ 验收**：`TestBuildRunMonitorReport_DriftEvidenceCoordinates`（有结论有坐标 + 同结论同 hash + 没测无坐标）；`SKIP_DB_TESTS=1 go test ./pkg/backtest/... -count=1` 绿；破坏验证（把 `available=false` 也派生坐标 / hash 掺入时间）真红真还原。
 - **⑥ 边界**：计算与坐标在本仓；漂移报告渲染归 analytics（M4 T5）；orchestration 不重算。
 - **收口（2026-12-08）**：`pkg/backtest/monitor_report.go` 增加 `driftEvidenceCoordinates` / `driftEvidenceBody`；`state.DriftSummary` 增 `Ref`/`Hash`；`engine.go` 调 `buildRunMonitorReport` 传入 `state.ID`；`docs/openapi.yaml` 的 `/api/backtest/{id}/monitor` drift schema 同步。破坏验证与真库腿结果见 P0-D。
-- **既有红登记（非本单引入）**：P0-D 全量测试发现 `cmd/analysis` 的 `TestV1ElementsReport` 红——`reports/v2/E-V44-3/` 已存在（`30cd26a` / `513c157` 提交），但 `v1Elements()` 仍把「OOS+身份」登记为 `absent`，判据要求该目录不存在。已在 HEAD 独立 worktree 复跑确认与本单无关；修法归属 v1 五要素登记面（需裁决 E-V44-3 究竟 present 还是 absent），不在 P0-C 范围。
+- **既有红登记（非本单引入，`14c5430` 隔离复跑确认）**：P0-D 全量测试发现三条红，均与本单无关——① `cmd/analysis` 的 `TestV1ElementsReport`：`reports/v2/E-V44-3/` 已存在（`30cd26a` / `513c157`）但 `v1Elements()` 仍登记 `absent`；② `internal/repoguard` 的 `TestV2Evidence`：同一 `E-V44-3` 目录在 git 索引里但未进证据登记面（R-D）；③ `internal/repoguard` 的 `TestTasksSuspendedCensusMatchesLedgerLine`：`docs/TASKS.md` §八的挂起计数行没写该分区（实际 0 条）。修法分别归属 v1 五要素登记面（E-V44-3 究竟 present 还是 absent 待裁决）与 §八 census 行，不在 P0-C 范围。
 
 ### CORE-V3-M3C-REVALIDATION-SOURCES · 再验证八类可观测源 [P1] ✅ 2026-12-08
 
