@@ -290,13 +290,19 @@ const (
 	// v1EvidenceRealStackFile 是五要素的**真栈实测**记录（2026-12-01，analysis 重建到 HEAD
 	// 后逐项探测）；登记面的状态以它为准，进程内测试不能再当 `present` 的唯一依据。
 	v1EvidenceRealStackFile = "reports/v2/E-V44-1/real-stack.md"
+	// v1EvidenceOOSFile 是 OOS 一档的真栈 WFA 报告（E-V44-2）。
+	v1EvidenceOOSFile = "reports/v2/E-V44-2/oos.md"
+	// v1EvidenceIdentityFile 是身份一档的**单元 + 库层**证据（E-V44-3，2026-12-07 入库）。
+	// 它自己 §6 写明 HTTP 真栈探针 environment_failed —— 有报告不等于真栈闭合。
+	v1EvidenceIdentityFile = "reports/v2/E-V44-3/real-stack.md"
 )
 
 // v1Elements 是 V1 五要素**今天**的证据盘点（只读、不生成）。
 //
 // 每项各自报状态：有的给坐标（报告文件 + 节 + 机器判据），没有的写清缺什么。
-// 这份清单不允许为了「让闸门变绿」去补一份看起来像验收的报告 —— E-V44-2/3
-// 不存在就是不存在，本表的 `absent` 就是事实本身。
+// 这份清单不允许为了「让闸门变绿」去补一份看起来像验收的报告 —— 状态就是事实本身：
+// E-V44-3 已入库，所以 oos_and_identity 的理由改指向它，但它的真栈腿是
+// `environment_failed`，状态仍是 absent（有报告 ≠ 真栈闭合）。
 //
 // 判据 `TestV1ElementsReport` 会逐项核对：`present` 的坐标文件必须真的存在、
 // `absent` 的必须写明缺什么；谁把某一项改成 present 却没有证据，测试当场红。
@@ -335,8 +341,11 @@ func v1Elements() []championEvidenceElement {
 			Element:     v1ElementOOSAndID,
 			Label:       "OOS + 身份（报告 + 门禁 + 冻结，I-V44.P5/P6）",
 			Status:      evidence.StatusAbsent,
-			TestCommand: "POST /api/walkforward（真栈；报告 reports/v2/E-V44-2/oos.md）；E-V44-3 冻结报告尚不存在",
-			Missing:     "E-V44-2 已产出（reports/v2/E-V44-2/oos.md：真栈 WFA，oos_status=locked / oos_valid=true，票池与 digest 见报告）；但 E-V44-3（身份冻结与复现）仍缺：provenance 的 version_hash / risk_rules_hash 为空，冻结只能覆盖 run_spec 与数据集两维（" + v1EvidenceRealStackFile + " §6）。两项齐全前本要素不得报 present",
+			TestCommand: "POST /api/walkforward（真栈；报告 " + v1EvidenceOOSFile + "）；身份一档见 " + v1EvidenceIdentityFile + "（单元 + 库层，非 HTTP 真栈）",
+			Missing: "E-V44-2 已产出（" + v1EvidenceOOSFile + "：真栈 WFA，oos_status=locked / oos_valid=true，票池与 digest 见报告）；" +
+				"E-V44-3 也已在库（" + v1EvidenceIdentityFile + "：身份修复后 §3 六条用例 PASS、§4 真实 PG 六行 version_hash 非空且与契约编码器逐字复算相等）。" +
+				"但身份一档仍不闭合两点：① 该报告 §6 明确 **HTTP 真栈探针 environment_failed** —— 「线上栈产出的 version_hash 非空」尚未取得；" +
+				"② provenance 的 risk_rules_hash 仍为空串（内置限额），身份只覆盖策略代码一维。两条都取得前本要素不得报 present（" + v1EvidenceRealStackFile + " §6）",
 		},
 	}
 }

@@ -25,8 +25,9 @@ func repoRelative(t *testing.T, rel string) string {
 }
 
 func TestV1ElementsReport(t *testing.T) {
-	// 2026-12-01 实测：E-V44-1 只有事件引擎 + 风控两腿，湖/宽表归 data 仓，
-	// E-V44-2/3 不存在。状态写死在这里是**故意的** —— 它必须与证据同步改。
+	// 2026-12-01 实测：E-V44-1 只有事件引擎 + 风控两腿，湖/宽表归 data 仓；
+	// 2026-12-07 起 E-V44-2（OOS 真栈）与 E-V44-3（身份，单元 + 库层）均已入库。
+	// 状态写死在这里是**故意的** —— 它必须与证据同步改。
 	// 2026-12-01 真栈实测（reports/v2/E-V44-1/real-stack.md）：事件内核未注册
 	// （kernel event_kernel → 400），所以 event_engine 从 present 下调为 absent；
 	// 风控防火墙保留 present（真栈有实际拒绝与读面），但带「四道门未评估」的保留。
@@ -73,13 +74,27 @@ func TestV1ElementsReport(t *testing.T) {
 	_, err := os.Stat(repoRelative(t, "reports/v2/E-V44-1/real-stack.md"))
 	require.NoError(t, err, "五要素真栈实测报告不存在：登记面的状态就没有可复核的来源")
 
-	// E-V44-2 已按真栈 WFA 产出 ⇒ 报告必须真在；E-V44-3（身份冻结）仍不存在 ⇒ 该要素继续 absent。
+	// E-V44-2 已按真栈 WFA 产出 ⇒ 报告必须真在；E-V44-3（身份）2026-12-07 已入库。
 	_, err = os.Stat(repoRelative(t, "reports/v2/E-V44-2/oos.md"))
 	require.NoError(t, err, "E-V44-2 已登记为「产出」，报告必须存在（absent 的理由不能再是「报告不存在」）")
 
-	_, err = os.Stat(repoRelative(t, "reports/v2/E-V44-3"))
-	require.True(t, os.IsNotExist(err),
-		"reports/v2/E-V44-3 已存在：OOS+身份一档的证据变了，必须重新登记状态而不是让判据继续报 absent")
+	// 2026-12-07 起 E-V44-3 已在库（单元 + 库层身份证据）。OOS+身份一档的证据变了 ⇒
+	// 必须重新登记，但**重新登记的是理由，不是状态**：那份报告 §6 自己写明 HTTP 真栈探针
+	// `environment_failed`，真栈 version_hash 非空这一条仍未取得 —— 改成 present 就是拿
+	// 单元 + 库层证据冒充真栈证据。
+	_, err = os.Stat(repoRelative(t, "reports/v2/E-V44-3/real-stack.md"))
+	require.NoError(t, err, "E-V44-3 已入库：absent 的理由必须指向它，不能再说「报告不存在」")
+
+	var oos *championEvidenceElement
+	for i := range elements {
+		if elements[i].Element == v1ElementOOSAndID {
+			oos = &elements[i]
+		}
+	}
+	require.NotNil(t, oos, "oos_and_identity 必须仍在五要素里")
+	require.Contains(t, oos.Missing, "E-V44-3", "E-V44-3 已入库：absent 的理由必须点名它")
+	require.Contains(t, oos.Missing, "environment_failed",
+		"E-V44-3 §6 的真栈缺口必须在理由里写明，否则「报告存在」会被读成「真栈通过」")
 }
 
 // TestV1ElementsClassAggregates：聚合状态只在五项全有证据时才是 present。

@@ -1,0 +1,76 @@
+# E-V44-3 · 策略代码身份破坏验证
+
+任务：`CORE-V2-EV44-3-IDENTITY-REGISTER`（V3.0 M4 收口轮补登记）。E-V44-3 的判据不是「有一份
+`real-stack.md`」，而是「退化构建标签不得被当成代码身份」：`devel` / `unknown` / 空注入必须退回
+可执行文件摘要（可 `sha256sum` 复核），而不是冒充某个 commit。这条闸门在
+`pkg/backtest/strategy_source_identity.go` 的 `cleanBuildCommit`，本文件留一刀证明它**能红**。
+
+**纪律**：在独立 worktree（`git worktree add --detach %TEMP%\wt-ev443-mut HEAD`）里做；
+「改坏 → 跑判据记红 → 逐字节还原 → 再跑复绿」。还原用 `git checkout -- <path>` 只作用于
+**该隔离 worktree**，主工作树全程未被触碰（`git status` 只有本单自己的文档/判据改动）。
+
+判据入口：
+
+```
+$ go test ./pkg/backtest -run "TestStrategyCodeIdentity|TestExecutableSHA256|TestRunProvenance_BuiltinStrategy|TestRunProvenance_FailsWhen" -count=1
+```
+
+改坏对象：`pkg/backtest/strategy_source_identity.go`，sha256
+`b3ce953c1475421745d969070b8a78efb7c6bb095f00d917e8c3168b4c4318fc`（**还原后 = 改坏前**的值）。
+
+基线（改坏前）：
+
+```
+$ go test ./pkg/backtest -run "TestStrategyCodeIdentity|TestExecutableSHA256|TestRunProvenance_BuiltinStrategy|TestRunProvenance_FailsWhen" -count=1
+ok  	tellurion/pkg/backtest	0.150s
+exit 0
+```
+
+---
+
+## M1 去掉退化标签守卫（`ValidateEngineVersionStamp` 被短路）
+
+改动：`cleanBuildCommit` 里
+
+```go
+if err := ValidateEngineVersionStamp(version); err != nil {
+	return "", false
+}
+```
+
+改成 `_ = ValidateEngineVersionStamp`，于是 `devel` / `unknown` / 空串都被当作「干净 commit」
+直接进身份（`git:devel`），不再退回可执行文件摘要。
+
+```
+--- FAIL: TestStrategyCodeIdentity_RefusesDegenerateBuildTags (0.02s)
+    --- FAIL: TestStrategyCodeIdentity_RefusesDegenerateBuildTags/空注入 (0.00s)
+        	Error:      	Not equal:
+        	            	expected: "exe-sha256:6354e9ed603a3a170f03ffa020e66adf4728a581b2e08c8fe7fc8b51ef49fb40"
+        	            	actual  : "git:devel"
+        	Messages:   	空注入：必须退回可执行文件摘要，而不是把 "" 当作代码身份（没有来源）
+    --- FAIL: TestStrategyCodeIdentity_RefusesDegenerateBuildTags/devel (0.00s)
+        	Error:      	Not equal:
+        	            	expected: "exe-sha256:6354e9ed603a3a170f03ffa020e66adf4728a581b2e08c8fe7fc8b51ef49fb40"
+        	            	actual  : "git:devel"
+        	Messages:   	devel：必须退回可执行文件摘要，而不是把 "devel" 当作代码身份（退化标签不指向任何构建）
+--- FAIL: TestStrategyCodeIdentity_RefusesDegenerateBuildTags (0.02s)
+FAIL
+FAIL	tellurion/pkg/backtest	0.157s
+exit 1
+```
+
+红在 `TestStrategyCodeIdentity_RefusesDegenerateBuildTags` 的三个子用例（`空注入` / `devel` /
+`unknown`）：退化标签被当成身份后，`version_hash` 会落成 `git:devel` —— 一个**反查不到任何源码**
+的值，正是 E-V44-3 要挡的东西。`钻脏工作树` 子用例仍绿（`-dirty` 后缀守卫未动），说明这一刀
+只切中「退化标签」这一条，不是把整条判据打哑。
+
+还原后：sha256 = `b3ce953c1475421745d969070b8a78efb7c6bb095f00d917e8c3168b4c4318fc`
+（与改坏前逐字节一致），复跑 `ok tellurion/pkg/backtest`、exit 0。
+
+---
+
+## 判据入口（与上文同一命令）
+
+```
+go test ./pkg/backtest -run "TestStrategyCodeIdentity|TestExecutableSHA256|TestRunProvenance_BuiltinStrategy|TestRunProvenance_FailsWhen" -count=1
+```
