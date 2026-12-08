@@ -1619,7 +1619,7 @@ verified-by: 2026-12-07 V3.0 M1 core 腿边界登记（§七 三条：`CORE-V3-M
 
 > 来源：`tellurion-docs:docs/design/v3-0-m3-implementation-design.md` §4 / §6 / §7 / §9（T3 / T5 / T8 / T13 core 腿 / T15 core 腿）；用户 2026-12-08 授权 M3（D-1 控制面归 orchestration、D-4 五维 core 算、D-7 不扩 bundle v1）。三单按 M3a → M3b → M3c 顺序开工，段门不过不进入下一段。
 
-### CORE-V3-M3A-DUAL-RUN-EXEC · 双跑执行与逐日对比（含 M3a e2e）[P0] ⬜
+### CORE-V3-M3A-DUAL-RUN-EXEC · 双跑执行与逐日对比（含 M3a e2e）[P0] ✅ 2026-12-08
 
 - **① 目标**：复用 `cmd/paperday` runner 跑候选 / 权威两链，按契约 `Tolerance` 逐日判 `DiffConclusion`，证据经 `dual_run_diff` 上报；口径不一致先拒比；e2e 证明候选失败不影响旧链（设计 §4.1、§8.1、§9.1 T3/T5）。
 - **② 上下文**：M2 T8 已落 `cmd/paperday`（buy-and-hold v1，无成交无调仓）；影子口径锁在 `pkg/backtest/shadow_caliber.go`；契约形状来自 `CT-V3-M3-DUALRUN-SHAPES`；执行账 / 决策身份按 M1（`decision_id`）。
@@ -1627,6 +1627,12 @@ verified-by: 2026-12-07 V3.0 M1 core 腿边界登记（§七 三条：`CORE-V3-M
 - **④ 约束与非目标**：不复制切窗 / 执行算法 / 指标；不自动切换权威；不改 `cmd/dualrun`（Go vs NT 侧车，仅复用容差工程模式，不作策略双跑证据）；不建第二运行账。
 - **⑤ 验收**：`go build ./...` / `go vet ./...` / `gofmt -l .` 空；`go test ./pkg/... ./e2e/v3m3/... -count=1` 全绿；同输入两次结论逐字相等；`TestDualRunDiffWithinToleranceOrAttributed`、`TestDualRunUnattributedIsInconclusive`、`TestCandidateFailureDoesNotAffectAuthority`、`TestDualRunCompletionDoesNotSwitch`。破坏验证 3 条（跳过口径校验 / 超差标 consistent / 候选失败污染旧链），独立 worktree 真做。
 - **⑥ 边界**：执行与对比在本仓；控制面与日账归 orchestration；报告归 analytics；契约形状在 contracts。
+- **完成记录（2026-12-08）**：`pkg/backtest/dualrun`（执行器 + 逐日容差判定 + 口径拒比 + 证据载荷，零 storage 依赖）；`cmd/paperday/dualrun.go` 是
+  `dualrun.Runner` 的生产适配（两条链都走 `runDay` = `/api/paper/run-day` 同一条代码路径）+ 装配 `NewDualRunExecutor`，HTTP 触发面仍归 orchestration T2
+  （本单不新增端点）。e2e 在 `e2e/v3m3/dual_run_test.go`。**登记两处与设计的偏差（供 T6 回写）**：① 窗口级 `report_hash` 用新域标签
+  `tellurion.dualrun.diff_digest/v1`（设计 §5 表未列 windows 级对象；它只是逐日指纹的复核锚，落账与幂等仍以 `DailyRecord.ComputeHash()` 为准）；
+  ② v1 日循环没有回测 `run_id`，`ChainDay.run_id` 取内容派生的 `paperday:<paper_id>:<trading_day>`（不是 `run.backtest_results` 的 run_id，T9 接真栈后替换）。
+  归因端口（`dualrun.Attributor`）在生产装配里留空 ⇒ 超差落 `inconclusive`（四类归因归 analytics T4，core 不猜）。
 
 ### CORE-V3-M3B-ACTUAL-EXPECTED · 五维实际 vs 预期成对计算 [P1] ⬜
 

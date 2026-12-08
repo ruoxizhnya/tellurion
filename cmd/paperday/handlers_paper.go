@@ -150,8 +150,6 @@ func respondError(c *gin.Context, status int, code, message string) {
 }
 
 func handleRunDay(c *gin.Context, deps *RunnerDeps) {
-	ctx := c.Request.Context()
-
 	var req runDayRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		respondError(c, http.StatusBadRequest, codeInvalidParams,
@@ -159,40 +157,58 @@ func handleRunDay(c *gin.Context, deps *RunnerDeps) {
 		return
 	}
 
-	// spec_hash 复算先行：篡改指纹必须得到专属错误码（破坏验证③的对端），
-	// 不能淹没在 invalid_params 里。
-	computed, err := req.Spec.ComputeSpecHash()
-	if err != nil {
-		respondError(c, http.StatusBadRequest, codeInvalidParams,
-			"spec_hash 无法复算（spec 内容不可编码）："+err.Error())
+	resp, failure := runDay(c.Request.Context(), deps, req.Spec, req.TradingDay)
+	if failure != nil {
+		respondError(c, failure.Status, failure.Code, failure.Message)
 		return
 	}
-	if req.Spec.SpecHash != computed {
-		respondError(c, http.StatusBadRequest, codeSpecHashMismatch,
-			"spec_hash 与复算值不符（调用方传值 = "+req.Spec.SpecHash+"，复算 = "+computed+
-				"）—— 预注册指纹必须由内容派生，篡改即拒")
-		return
+	c.JSON(http.StatusOK, resp)
+}
+
+// dayFailure 是「这一天没推进成功」的结构化原因：HTTP 层据此渲染状态码与
+// error_code，双跑执行器据此判该链当日是 `failed` 还是 `unavailable`
+// （503 = 环境读不到，其余 = 这一天的输入本身不成立）。
+type dayFailure struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+// runDay 推进一条 Paper 链的一天 —— **HTTP 处理与双跑执行器共用这同一条代码路径**
+// （V3 M3a T3：双跑不得复制执行算法，只许换调用方）。
+//
+// 语义与 T8 逐字一致（见文件头）：spec_hash 复算先行 → 契约校验 → baseline 结论面
+// → 权益状态幂等 / 乱序 / 推进 → 当日 mark-to-market → 落状态。
+func runDay(ctx context.Context, deps *RunnerDeps, spec forwardpaper.Spec, tradingDayRaw string) (runDayResponse, *dayFailure) {
+	// spec_hash 复算先行：篡改指纹必须得到专属错误码（破坏验证③的对端），
+	// 不能淹没在 invalid_params 里。
+	computed, err := spec.ComputeSpecHash()
+	if err != nil {
+		return runDayResponse{}, &dayFailure{http.StatusBadRequest, codeInvalidParams,
+			"spec_hash 无法复算（spec 内容不可编码）：" + err.Error()}
+	}
+	if spec.SpecHash != computed {
+		return runDayResponse{}, &dayFailure{http.StatusBadRequest, codeSpecHashMismatch,
+			"spec_hash 与复算值不符（调用方传值 = " + spec.SpecHash + "，复算 = " + computed +
+				"）—— 预注册指纹必须由内容派生，篡改即拒"}
 	}
 	// 契约校验（形状 / 停止条件闭集 / 指纹一致性 —— Validate 内部也会复算一遍，
 	// 这里显式先比是为了给篡改发专属码）。
-	if err := req.Spec.Validate(); err != nil {
-		respondError(c, http.StatusBadRequest, codeInvalidParams,
-			"spec 未通过契约校验："+err.Error())
-		return
+	if err := spec.Validate(); err != nil {
+		return runDayResponse{}, &dayFailure{http.StatusBadRequest, codeInvalidParams,
+			"spec 未通过契约校验：" + err.Error()}
 	}
 
-	tradingDay, err := time.Parse(dateLayout, req.TradingDay)
-	if err != nil || req.TradingDay != tradingDay.Format(dateLayout) {
-		respondError(c, http.StatusBadRequest, codeInvalidParams,
-			"trading_day="+req.TradingDay+" 必须是规范写法的 YYYY-MM-DD 日期")
-		return
+	tradingDay, err := time.Parse(dateLayout, tradingDayRaw)
+	if err != nil || tradingDayRaw != tradingDay.Format(dateLayout) {
+		return runDayResponse{}, &dayFailure{http.StatusBadRequest, codeInvalidParams,
+			"trading_day=" + tradingDayRaw + " 必须是规范写法的 YYYY-MM-DD 日期"}
 	}
 
-	runID, ok := strings.CutPrefix(req.Spec.BaselineRef, baselineRefPrefix)
+	runID, ok := strings.CutPrefix(spec.BaselineRef, baselineRefPrefix)
 	if !ok || strings.TrimSpace(runID) == "" {
-		respondError(c, http.StatusBadRequest, codeInvalidParams,
-			"baseline_ref="+req.Spec.BaselineRef+" 必须是 core://runs/{run_id}（v1 组合只来自 core 结论面的期末持仓）")
-		return
+		return runDayResponse{}, &dayFailure{http.StatusBadRequest, codeInvalidParams,
+			"baseline_ref=" + spec.BaselineRef + " 必须是 core://runs/{run_id}（v1 组合只来自 core 结论面的期末持仓）"}
 	}
 
 	// baseline 结论面：run 缺席 / 未完成 ⇒ 409（环境缺数据 ≠ 策略失败，也不
@@ -200,39 +216,34 @@ func handleRunDay(c *gin.Context, deps *RunnerDeps) {
 	baseline, err := deps.Baseline.GetBacktestResult(ctx, runID)
 	if err != nil {
 		if errors.Is(err, storage.ErrBacktestResultNotFound) {
-			respondError(c, http.StatusConflict, codeBaselineNotCompleted,
-				"baseline_ref 指向的 run "+runID+" 在 run.backtest_results 中不存在")
-			return
+			return runDayResponse{}, &dayFailure{http.StatusConflict, codeBaselineNotCompleted,
+				"baseline_ref 指向的 run " + runID + " 在 run.backtest_results 中不存在"}
 		}
 		deps.Logger.Error().Err(err).Str("run_id", runID).Msg("run-day: 读 baseline 结论失败")
-		respondError(c, http.StatusServiceUnavailable, codePaperStoreUnavailable,
-			"读 run.backtest_results 失败："+err.Error())
-		return
+		return runDayResponse{}, &dayFailure{http.StatusServiceUnavailable, codePaperStoreUnavailable,
+			"读 run.backtest_results 失败：" + err.Error()}
 	}
 	if baseline.ResultStatus != "completed" {
-		respondError(c, http.StatusConflict, codeBaselineNotCompleted,
-			"baseline run "+runID+" 的 result_status="+baseline.ResultStatus+"（要求 completed）")
-		return
+		return runDayResponse{}, &dayFailure{http.StatusConflict, codeBaselineNotCompleted,
+			"baseline run " + runID + " 的 result_status=" + baseline.ResultStatus + "（要求 completed）"}
 	}
 	positions, initialEquity, err := deriveBaselineHoldings(baseline.Result)
 	if err != nil {
-		respondError(c, http.StatusConflict, codeBaselineResultUnusable,
-			"baseline run "+runID+" 的结果载荷推不出期末持仓/权益："+err.Error())
-		return
+		return runDayResponse{}, &dayFailure{http.StatusConflict, codeBaselineResultUnusable,
+			"baseline run " + runID + " 的结果载荷推不出期末持仓/权益：" + err.Error()}
 	}
 
 	// 权益状态：幂等 / 乱序 / 推进。
-	state, err := deps.Equity.LoadPaperEquity(ctx, req.Spec.PaperID)
+	state, err := deps.Equity.LoadPaperEquity(ctx, spec.PaperID)
 	if err != nil {
 		if !errors.Is(err, storage.ErrPaperEquityNotFound) {
-			deps.Logger.Error().Err(err).Str("paper_id", req.Spec.PaperID).Msg("run-day: 读权益状态失败")
-			respondError(c, http.StatusServiceUnavailable, codePaperStoreUnavailable,
-				"读 quant.paper_equity 失败："+err.Error())
-			return
+			deps.Logger.Error().Err(err).Str("paper_id", spec.PaperID).Msg("run-day: 读权益状态失败")
+			return runDayResponse{}, &dayFailure{http.StatusServiceUnavailable, codePaperStoreUnavailable,
+				"读 quant.paper_equity 失败：" + err.Error()}
 		}
 		// 首次推进：种子权益 = baseline 期末权益，持仓 = 期末持仓快照。
 		state = &storage.PaperEquityState{
-			PaperID:       req.Spec.PaperID,
+			PaperID:       spec.PaperID,
 			Equity:        initialEquity,
 			Positions:     positions,
 			PeakEquity:    initialEquity,
@@ -242,54 +253,48 @@ func handleRunDay(c *gin.Context, deps *RunnerDeps) {
 	}
 
 	switch {
-	case state.LastDay == req.TradingDay:
+	case state.LastDay == tradingDayRaw:
 		// 同日幂等：读回既有状态，不重复推进（同日重推两次权益翻倍 = 破坏验证①的红）。
-		respondState(c, state, state.LastGapDays)
-		return
+		return stateResponse(state, state.LastGapDays), nil
 	case state.LastDay != "" && tradingDay.Format(dateLayout) < state.LastDay:
-		respondError(c, http.StatusConflict, codePaperDayOutOfOrder,
-			"trading_day="+req.TradingDay+" 早于已推进的 last_day="+state.LastDay+
-				"（按日幂等只认同日，回退拒绝）")
-		return
+		return runDayResponse{}, &dayFailure{http.StatusConflict, codePaperDayOutOfOrder,
+			"trading_day=" + tradingDayRaw + " 早于已推进的 last_day=" + state.LastDay +
+				"（按日幂等只认同日，回退拒绝）"}
 	}
 
 	gapDays, err := markToMarket(ctx, deps.Bars, state, tradingDay)
 	if err != nil {
-		deps.Logger.Error().Err(err).Str("paper_id", req.Spec.PaperID).Msg("run-day: 行情表不可用")
-		respondError(c, http.StatusServiceUnavailable, codePaperStoreUnavailable,
-			"读当日 bar 失败（行情表不可用，与「当日缺口」是两件事）："+err.Error())
-		return
+		deps.Logger.Error().Err(err).Str("paper_id", spec.PaperID).Msg("run-day: 行情表不可用")
+		return runDayResponse{}, &dayFailure{http.StatusServiceUnavailable, codePaperStoreUnavailable,
+			"读当日 bar 失败（行情表不可用，与「当日缺口」是两件事）：" + err.Error()}
 	}
 	state.LastGapDays = gapDays
-	state.LastDay = req.TradingDay
+	state.LastDay = tradingDayRaw
 
 	saved, err := deps.Equity.SavePaperEquity(ctx, state)
 	if err != nil {
 		if errors.Is(err, storage.ErrPaperEquityStale) {
 			// 并发写者已推进到同一日或更晚：按幂等口径读回（诚实重报既有态）。
-			deps.Logger.Warn().Str("paper_id", req.Spec.PaperID).Msg("run-day: 状态已被并发推进，读回既有态")
-			latest, loadErr := deps.Equity.LoadPaperEquity(ctx, req.Spec.PaperID)
+			deps.Logger.Warn().Str("paper_id", spec.PaperID).Msg("run-day: 状态已被并发推进，读回既有态")
+			latest, loadErr := deps.Equity.LoadPaperEquity(ctx, spec.PaperID)
 			if loadErr != nil {
-				respondError(c, http.StatusServiceUnavailable, codePaperStoreUnavailable,
-					"读回 quant.paper_equity 失败："+loadErr.Error())
-				return
+				return runDayResponse{}, &dayFailure{http.StatusServiceUnavailable, codePaperStoreUnavailable,
+					"读回 quant.paper_equity 失败：" + loadErr.Error()}
 			}
-			respondState(c, latest, latest.LastGapDays)
-			return
+			return stateResponse(latest, latest.LastGapDays), nil
 		}
-		deps.Logger.Error().Err(err).Str("paper_id", req.Spec.PaperID).Msg("run-day: 写权益状态失败")
-		respondError(c, http.StatusServiceUnavailable, codePaperStoreUnavailable,
-			"写 quant.paper_equity 失败："+err.Error())
-		return
+		deps.Logger.Error().Err(err).Str("paper_id", spec.PaperID).Msg("run-day: 写权益状态失败")
+		return runDayResponse{}, &dayFailure{http.StatusServiceUnavailable, codePaperStoreUnavailable,
+			"写 quant.paper_equity 失败：" + err.Error()}
 	}
-	respondState(c, saved, gapDays)
+	return stateResponse(saved, gapDays), nil
 }
 
-// respondState 渲染 200 响应：RunRecord 字段 + metrics（当日值）。v1 无成交：
+// stateResponse 渲染 200 响应体：RunRecord 字段 + metrics（当日值）。v1 无成交：
 // state 恒 running、filled=0、run_id/decision_id 空、error_code 空 —— 缺口日
 // 也照常 200（三态诚实：缺口由编排侧停止条件判）。
-func respondState(c *gin.Context, st *storage.PaperEquityState, gapDays int) {
-	c.JSON(http.StatusOK, runDayResponse{
+func stateResponse(st *storage.PaperEquityState, gapDays int) runDayResponse {
+	return runDayResponse{
 		PaperID:    st.PaperID,
 		TradingDay: st.LastDay,
 		State:      forwardpaper.StateRunning,
@@ -298,7 +303,7 @@ func respondState(c *gin.Context, st *storage.PaperEquityState, gapDays int) {
 			DataGapDays:   gapDays,
 			InitialEquity: st.InitialEquity,
 		},
-	})
+	}
 }
 
 // maxDrawdownOf 计算累计回撤（分母 = 历史峰值，含种子权益）。峰值缺失或为零
