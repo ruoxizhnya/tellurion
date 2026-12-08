@@ -5,8 +5,8 @@ package main
 // 两条验收：
 //  1. DDL 迁移幂等：专用库 tellurion_paperday_test 上连续两次启动（各跑一遍
 //     migrate()），第二次零重放 —— 账本（core_schema_migrations）的行集与
-//     applied_at 逐字节不动，且序列尾部的两条迁移指纹 == PaperEquitySchemaDDL
-//     （Migration 082 确实接在序列最末尾）。
+//     applied_at 逐字节不动，且 PaperEquitySchemaDDL 的每条语句指纹都以当前文本
+//     出现在账本里（Migration 082 接进了序列；其后还有 083 / 084 追加迁移）。
 //  2. 状态腿走真存储：baseline 结论面（run.backtest_results）+ 行情夹具
 //     （testenv 的外仓表镜像 + 直插日线）+ quant.paper_equity 真读写，
 //     run-day 全链路（首推种子 → 次日部分缺口 → 同日幂等 → 乱序 409 →
@@ -79,6 +79,36 @@ func ensurePaperdayTestDB(t *testing.T) string {
 	return paper.String()
 }
 
+// dropPaperdayTestDB 删掉上一次可能残留的专用测试库（WITH (FORCE) 断开残留连接），
+// 让「迁移指纹校验」永远对着「当前代码在全新库上迁移的结果」，而不是某次旧运行
+// 留下的账本。
+//
+// 为什么要有它（TP-G0-02，2026-12-09）：`ensurePaperdayTestDB` 只在库不存在时建库、
+// 否则复用 —— 本机复用的 `tellurion_paperday_test` 若是在 `PaperEquitySchemaDDL`
+// 被改之前迁移的，账本里 migration 082 的指纹就是旧文本，`TestPaperDayDBMigration
+// ReplayZero` 会把「当前代码的 DDL 指纹」与「旧库的账本」相比而假红。CI 用一次性
+// 库天然复现不到，本地会随环境漂 —— 与本轮「测试结果不依赖环境」的取向相反。
+// 只删专用测试库，绝不碰 TEST_DATABASE_DSN 本身指向的库。
+func dropPaperdayTestDB(t *testing.T) {
+	t.Helper()
+	raw := testenv.DatabaseDSN()
+	u, err := url.Parse(raw)
+	require.NoError(t, err, "TEST_DATABASE_DSN 必须是 URL 形态的 DSN: %s", raw)
+	require.NotEmpty(t, u.Scheme, "TEST_DATABASE_DSN 必须是 URL 形态的 DSN: %s", raw)
+
+	admin := *u
+	admin.Path = "/postgres"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, admin.String())
+	require.NoError(t, err, "连管理库（postgres）失败：%s", admin.String())
+	defer conn.Close(ctx)
+
+	_, err = conn.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`,
+		pgx.Identifier{paperdayTestDBName}.Sanitize()))
+	require.NoError(t, err, "删除专用测试库 %s 失败", paperdayTestDBName)
+}
+
 // paperdayLedgerRow 是 core_schema_migrations 的一行快照。
 type paperdayLedgerRow struct {
 	Version   int
@@ -109,6 +139,8 @@ func TestPaperDayDBMigrationReplayZero(t *testing.T) {
 		testenv.SkipNoDB(t)
 		return
 	}
+	// 全新库：让下面的 migration 082 指纹校验对着当前代码的 DDL，而不是旧库残留账本。
+	dropPaperdayTestDB(t)
 	paperDSN := ensurePaperdayTestDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -119,15 +151,19 @@ func TestPaperDayDBMigrationReplayZero(t *testing.T) {
 	before := snapshotLedger(ctx, boot1)
 	require.NotEmpty(t, before, "迁移账本为空 —— 第一次启动没有记账？")
 
-	// 序列尾部的两条迁移指纹必须 == PaperEquitySchemaDDL（Migration 082 在最末尾，
-	// 且真的是本单的表）。
-	require.GreaterOrEqual(t, len(before), 2)
-	lastTwo := before[len(before)-2:]
+	// PaperEquitySchemaDDL（Migration 082）的每条语句都必须以**当前文本**接进迁移
+	// 序列并记账。注意 082 之后还有 083 / 084（run_provenance 的追加列迁移），所以
+	// 082 早已不在序列最末尾 —— 按「指纹是否出现在账本里」判，而不是按位置取尾部两行
+	// （旧写法假设 082 是尾巴，随 083/084 追加后必然假红，而无 DSN 时又被跳过掩盖）。
+	ledgerChecksums := make(map[string]int, len(before))
+	for _, r := range before {
+		ledgerChecksums[r.Checksum]++
+	}
 	for i, stmt := range storage.PaperEquitySchemaDDL {
 		sum := sha256.Sum256([]byte(strings.TrimSpace(stmt)))
 		want := hex.EncodeToString(sum[:])
-		require.Equal(t, want, lastTwo[i].Checksum,
-			"Migration 082 的第 %d 条指纹与 PaperEquitySchemaDDL 不符 —— DDL 没接进迁移序列或被改动", i+1)
+		require.Greaterf(t, ledgerChecksums[want], 0,
+			"PaperEquitySchemaDDL 第 %d 条的指纹未以当前文本出现在迁移账本里（DDL 没接进迁移序列或被改动）", i+1)
 	}
 
 	boot2, err := newStore(ctx, paperDSN)
