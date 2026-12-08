@@ -29,7 +29,6 @@ func (f fakeReviewSource) Pending(ctx context.Context) (int, error) {
 }
 
 func newReviewPendingRouter(sources []reviewPendingSource) *gin.Engine {
-	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	NewReviewPendingHandler(sources, zerolog.Nop()).RegisterRoutes(router)
 	return router

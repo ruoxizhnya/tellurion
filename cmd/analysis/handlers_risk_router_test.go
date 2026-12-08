@@ -63,7 +63,6 @@ func trendBars(n int) []domain.OHLCV {
 
 func routerDecisionHandler(t *testing.T, engine routerDecisionEngine, store riskOHLCVStore) (*RiskHandler, *risk.RiskManager) {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 	manager, err := risk.NewRiskManager(risk.DefaultRiskManagerConfig(), zerolog.Nop())
 	require.NoError(t, err)
 	handler := NewRiskHandler(manager, zerolog.Nop())

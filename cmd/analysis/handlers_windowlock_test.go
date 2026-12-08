@@ -32,7 +32,6 @@ import (
 const windowLockPath = "/api/walkforward/window-lock"
 
 func windowLockRouter() *gin.Engine {
-	gin.SetMode(gin.TestMode)
 	calendar := func(_ context.Context, _, _ time.Time) ([]time.Time, error) { return nil, nil }
 	wfEng := walkforward.NewWalkForwardEngine(
 		func() (contracts.EngineRunner, error) { return &wfStubRunner{}, nil }, zerolog.Nop())

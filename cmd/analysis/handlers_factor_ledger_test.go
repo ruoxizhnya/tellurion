@@ -87,7 +87,6 @@ func testFactorRegistration(name cdom.FactorType, status domain.RegistrationStat
 }
 
 func newFactorLedgerRouter(ledger *factorLedger) *gin.Engine {
-	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	NewFactorLedgerHandler(ledger, zerolog.Nop()).RegisterRoutes(r)
 	return r

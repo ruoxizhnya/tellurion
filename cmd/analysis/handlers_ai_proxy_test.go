@@ -22,7 +22,6 @@ import (
 )
 
 func TestAIProxy_UnresolvableHostFailsOnFirstCallNamingEnv(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	v := viper.New()
 	v.Set("ai_service.url", "http://ai-service-that-does-not-exist.invalid:8086")
 

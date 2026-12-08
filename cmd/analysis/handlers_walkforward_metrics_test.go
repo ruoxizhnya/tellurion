@@ -30,7 +30,6 @@ const windowMetricsPath = "/api/walkforward/metrics"
 
 // windowMetricsRouter 只挂 walk-forward 那一组路由（端点无状态、无外部依赖）。
 func windowMetricsRouter() *gin.Engine {
-	gin.SetMode(gin.TestMode)
 	wfEng := walkforward.NewWalkForwardEngine(nil, zerolog.Nop())
 	r := gin.New()
 	registerWalkForwardRoutes(r, wfEng, nil, zerolog.Nop())

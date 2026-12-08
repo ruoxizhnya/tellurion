@@ -19,7 +19,6 @@ import (
 
 func newOrderRouter(t *testing.T, brokerURL string) *gin.Engine {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 	trader, err := brokerhttp.NewTrader(brokerhttp.BrokerHTTPOptions{
 		BaseURL:      brokerURL,
 		ServiceToken: "svc-test",

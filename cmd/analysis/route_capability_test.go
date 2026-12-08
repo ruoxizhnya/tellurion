@@ -40,7 +40,6 @@ type capabilityProbe struct {
 // capabilityTestRouter 只装能力闸（不含业务 handler），便于判定「谁被拦」。
 func capabilityTestRouter(t *testing.T, sink CapabilityAuditSink) *gin.Engine {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 	r := gin.New()
 
 	// 身份注入替身：与 auth.Middleware 写进 context 的形态一致。

@@ -67,7 +67,6 @@ func (c *countingTrader) calls() int {
 
 func postOrderBody(t *testing.T, h *ExecutionHandler, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.POST("/api/execution/orders", h.createOrder)
 	req := httptest.NewRequest(http.MethodPost, "/api/execution/orders", strings.NewReader(body))

@@ -33,7 +33,6 @@ func (f fakeMonitorSource) GetBacktestMonitorReport(string) (*backtest.RunMonito
 
 func serveMonitorRequest(t *testing.T, h gin.HandlerFunc, id string) *httptest.ResponseRecorder {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	router.GET("/api/backtest/:id/monitor", h)
 	rec := httptest.NewRecorder()

@@ -91,7 +91,6 @@ type leakageRouter struct {
 // newLeakageRouter 装配与生产同形的路由：引擎与锁签发共用同一份日历。
 func newLeakageRouter(t *testing.T, days []time.Time) *leakageRouter {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 	runner := &wfStubRunner{}
 	calendar := func(_ context.Context, _, _ time.Time) ([]time.Time, error) { return days, nil }
 	wfEng := walkforward.NewWalkForwardEngine(
@@ -411,7 +410,6 @@ func TestADV_LockForgery_ClientLockRejected(t *testing.T) {
 // TestWriteWalkForwardReport_MergeKeepsNonFiniteSemantics 钉住「自证块并入」不破坏
 // 报告自己的 MarshalJSON：NaN 指标仍写 null + undefined_metrics，同时带 leakage_control。
 func TestWriteWalkForwardReport_MergeKeepsNonFiniteSemantics(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 

@@ -116,7 +116,6 @@ func championTestEvidence(identity champion.Identity) (champion.StageRequest, *c
 
 // newChampionTestRouter 挂载待测路由（gin 测试模式）。
 func newChampionTestRouter(freeze *champion.V1Freeze, stages ChampionStageSource) *gin.Engine {
-	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	NewChampionHandler(freeze, stages, zerolog.Nop()).RegisterRoutes(router)
 	return router

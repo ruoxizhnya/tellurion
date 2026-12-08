@@ -28,7 +28,6 @@ const listingStatusFixture = `{
 
 func listingStatusRouter(t *testing.T, loader *listingseed.Loader) *gin.Engine {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	NewListingStatusHandler(loader).RegisterRoutes(router)
 	return router

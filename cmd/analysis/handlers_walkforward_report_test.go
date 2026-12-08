@@ -22,7 +22,6 @@ import (
 func TestWriteWalkForwardReport_MalformedReportFails(t *testing.T) {
 	t.Parallel()
 
-	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 
@@ -41,7 +40,6 @@ func TestWriteWalkForwardReport_MalformedReportFails(t *testing.T) {
 func TestWriteWalkForwardReport_NonFiniteIsEncodable(t *testing.T) {
 	t.Parallel()
 
-	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 
@@ -85,7 +83,6 @@ func TestWriteWalkForwardReport_NonFiniteIsEncodable(t *testing.T) {
 func TestWriteWalkForwardReport_WritesBody(t *testing.T) {
 	t.Parallel()
 
-	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 

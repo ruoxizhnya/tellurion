@@ -55,7 +55,6 @@ func newFactorAnalyticsRouter(store factorAnalyticsStore, computer *factoranalyt
 }
 
 func newFactorAnalyticsRouterWithLedger(store factorAnalyticsStore, computer *factoranalytics.Computer, ledger *factorLedger) *gin.Engine {
-	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	NewFactorAnalyticsHandler(store, computer, ledger, zerolog.Nop()).RegisterRoutes(r)
 	return r

@@ -36,7 +36,6 @@ func (f *fakeFundamentalReader) GetFundamental(_ context.Context, symbol string,
 }
 
 func newFundamentalServer(reader fundamentalReader) *gin.Engine {
-	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	registerFundamentalRoutes(router, reader)
 	return router
