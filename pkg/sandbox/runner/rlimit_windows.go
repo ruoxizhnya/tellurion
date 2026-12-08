@@ -163,14 +163,14 @@ func degradeOrFail(unenforced, l Limits, allowUnenforced bool, cause error) (Lim
 		ErrLimitSetupFailed, l.Describe(), cause)
 }
 
-// createJobObject builds a Job Object carrying every limit in l that
-// Windows can express.
-func createJobObject(l Limits) (windows.Handle, error) {
-	job, err := windows.CreateJobObject(nil, nil)
-	if err != nil {
-		return 0, fmt.Errorf("CreateJobObject: %w", err)
-	}
-
+// jobObjectInfo builds the extended-limit information for l. It is a pure
+// function (no handles, no OS calls): the flag/field mapping is exactly the
+// thing that "looks right while being wrong", so it is asserted directly
+// against the struct rather than through a QueryInformationJobObject
+// read-back, which has been observed to occasionally return all-zero flags
+// with no error on this machine (G0 evidence, TP-G0-02 E) — using it as an
+// oracle would keep a random red in the suite.
+func jobObjectInfo(l Limits) windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
 	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	// KILL_ON_JOB_CLOSE is the safety net: if this process dies without
 	// closing the handle, the child goes with it, so a runaway build
@@ -206,7 +206,19 @@ func createJobObject(l Limits) (windows.Handle, error) {
 		// that would be generous under RLIMIT_NPROC can be tight here.
 		info.BasicLimitInformation.ActiveProcessLimit = uint32(l.NumProcs)
 	}
+	return info
+}
 
+// createJobObject builds a Job Object carrying every limit in l that
+// Windows can express. The limit→flag mapping lives in jobObjectInfo;
+// this only creates the handle and applies the info.
+func createJobObject(l Limits) (windows.Handle, error) {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return 0, fmt.Errorf("CreateJobObject: %w", err)
+	}
+
+	info := jobObjectInfo(l)
 	if _, err := windows.SetInformationJobObject(job,
 		uint32(windows.JobObjectExtendedLimitInformation),
 		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {

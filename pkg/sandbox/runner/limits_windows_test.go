@@ -80,14 +80,18 @@ func TestCreateJobObject_MapsEverySupportedLimit(t *testing.T) {
 // TestCreateJobObject_SetsNoFlagForUnmappableLimits is the other half of
 // the mapping: a cap that cannot be expressed must not be quietly
 // translated into a different one.
+//
+// Asserted against jobObjectInfo (pure) rather than a
+// QueryInformationJobObject read-back. The read-back has been observed to
+// occasionally return all-zero flags **with no error** on this machine
+// (G0 evidence, TP-G0-02 E) — using it as the oracle here kept a random red
+// in the suite. The "it really gets applied" half stays covered by
+// TestCreateJobObject_MapsEverySupportedLimit, which still reads the job
+// object back from the OS.
 func TestCreateJobObject_SetsNoFlagForUnmappableLimits(t *testing.T) {
 	t.Parallel()
 
-	job, err := createJobObject(Limits{OpenFiles: 256, FileSize: 1 << 20})
-	require.NoError(t, err)
-	defer windows.CloseHandle(job)
-
-	flags := queryJobObject(t, job).BasicLimitInformation.LimitFlags
+	flags := jobObjectInfo(Limits{OpenFiles: 256, FileSize: 1 << 20}).BasicLimitInformation.LimitFlags
 	for name, f := range map[string]uint32{
 		"PROCESS_TIME":   windows.JOB_OBJECT_LIMIT_PROCESS_TIME,
 		"PROCESS_MEMORY": windows.JOB_OBJECT_LIMIT_PROCESS_MEMORY,
