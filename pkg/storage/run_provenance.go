@@ -11,6 +11,13 @@ import (
 	"tellurion/pkg/persistence"
 )
 
+// V3A-03 / R2-1：storage 侧沿用「类型别名 + 常量别名」的既有形态，
+// 让调用方不必同时 import persistence。
+const (
+	DefinitionBound   = persistence.DefinitionBound
+	DefinitionUnbound = persistence.DefinitionUnbound
+)
+
 // QT-63 · quant.run_provenance 的读写。
 //
 // 这张表只存**输入身份**（三份 hash + 生效参数 + 生效口径），**不存 run 状态**：
@@ -61,6 +68,37 @@ var RunProvenanceSchemaDDL = []string{
 	`CREATE INDEX IF NOT EXISTS idx_run_provenance_run_spec_hash ON quant.run_provenance (run_spec_hash)`,
 }
 
+// RunProvenanceDefinitionBindingDDL 是 Migration 083（V3A-03 / R2-1）的增量 DDL。
+//
+// **必须单独成一条迁移、追加在 migrationStatements() 末尾**，不能并进上面的
+// `RunProvenanceSchemaDDL`：
+//
+//   - 迁移身份是「数组下标 + 1」+ 语句文本 SHA-256（postgres.go:775-795）；
+//   - 改一条已应用语句的文本 ⇒ 指纹不符，`planMigrations` 拒绝启动；
+//   - 在中间插入语句 ⇒ 后续所有版本号整体错位，同样拒绝启动。
+//
+// 所以即使「还在开发阶段」，历史迁移也只能追加、不能改写。老库靠
+// `ADD COLUMN IF NOT EXISTS` 补齐，这正是 Migration 061 的同款写法。
+var RunProvenanceDefinitionBindingDDL = []string{
+	`ALTER TABLE quant.run_provenance ADD COLUMN IF NOT EXISTS definition_hash VARCHAR(64) NOT NULL DEFAULT ''`,
+	`ALTER TABLE quant.run_provenance ADD COLUMN IF NOT EXISTS definition_binding VARCHAR(16) NOT NULL DEFAULT 'unbound'`,
+}
+
+// RunProvenanceProtocolRefsDDL 是 Migration 084（V3A-05 / R2-3）的增量 DDL。
+//
+// 补上「研究协议先于结果」在执行侧落点：protocol_hash 记「这条 run 属于哪一份
+// 研究协议」，universe_ref / label_ref 记「用了协议里的哪个宇宙 / 标签」。
+//
+// 与 Migration 083 同一条纪律：单独成组、追加在末尾，不并进建表文本、不改历史
+// 语句（迁移身份含语句指纹，改写会让老库拒绝启动）。老库靠
+// `ADD COLUMN IF NOT EXISTS` 补齐。
+var RunProvenanceProtocolRefsDDL = []string{
+	`ALTER TABLE quant.run_provenance ADD COLUMN IF NOT EXISTS protocol_hash VARCHAR(64) NOT NULL DEFAULT ''`,
+	`ALTER TABLE quant.run_provenance ADD COLUMN IF NOT EXISTS protocol_binding VARCHAR(16) NOT NULL DEFAULT 'unbound'`,
+	`ALTER TABLE quant.run_provenance ADD COLUMN IF NOT EXISTS universe_ref VARCHAR(256) NOT NULL DEFAULT ''`,
+	`ALTER TABLE quant.run_provenance ADD COLUMN IF NOT EXISTS label_ref VARCHAR(256) NOT NULL DEFAULT ''`,
+}
+
 // SaveRunProvenance 写入一行 provenance。
 //
 // 幂等边界：同一个 run_id **且四份 hash 全同**重复写入是允许的（进程重试、
@@ -82,23 +120,35 @@ func (s *PostgresStore) SaveRunProvenance(ctx context.Context, rec *RunProvenanc
 	if !json.Valid(paramsJSON) {
 		return fmt.Errorf("SaveRunProvenance: params_json is not valid JSON")
 	}
+	binding, err := normalizeDefinitionBinding(rec)
+	if err != nil {
+		return err
+	}
+	protocolBinding, err := normalizeProtocolBinding(rec)
+	if err != nil {
+		return err
+	}
 
 	const q = `
 		INSERT INTO quant.run_provenance (
 			run_id, run_spec_hash, dataset_snapshot_hash, artifact_hash, version_hash,
 			strategy_ref_input, params_json, params_hash, seed, kernel, engine_version,
-			fill_timing, risk_rules_hash
-		) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,NULLIF($13,''))
+			fill_timing, risk_rules_hash, definition_hash, definition_binding,
+			protocol_hash, protocol_binding, universe_ref, label_ref
+		) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,NULLIF($13,''),$14,$15,$16,$17,$18,$19)
 		ON CONFLICT (run_id) DO UPDATE SET run_id = EXCLUDED.run_id
 		WHERE quant.run_provenance.run_spec_hash         = EXCLUDED.run_spec_hash
 		  AND quant.run_provenance.dataset_snapshot_hash = EXCLUDED.dataset_snapshot_hash
 		  AND quant.run_provenance.artifact_hash         = EXCLUDED.artifact_hash
 		  AND quant.run_provenance.version_hash          = EXCLUDED.version_hash
+		  AND quant.run_provenance.definition_hash       = EXCLUDED.definition_hash
+		  AND quant.run_provenance.protocol_hash         = EXCLUDED.protocol_hash
 	`
 	tag, err := s.pool.Exec(ctx, q,
 		rec.RunID, rec.RunSpecHash, rec.DatasetSnapshotHash, rec.ArtifactHash, rec.VersionHash,
 		rec.StrategyRefInput, string(paramsJSON), rec.ParamsHash, rec.Seed, rec.Kernel, rec.EngineVersion,
-		rec.FillTiming, rec.RiskRulesHash,
+		rec.FillTiming, rec.RiskRulesHash, rec.DefinitionHash, binding,
+		rec.ProtocolHash, protocolBinding, rec.UniverseRef, rec.LabelRef,
 	)
 	if err != nil {
 		return fmt.Errorf("save run provenance for %s: %w", rec.RunID, err)
@@ -110,19 +160,81 @@ func (s *PostgresStore) SaveRunProvenance(ctx context.Context, rec *RunProvenanc
 	return nil
 }
 
-// GetRunProvenance 读回一行；不存在时返回 (nil, nil)。
+// normalizeDefinitionBinding 把 definition 的「hash + 状态」规范成一致的两值事实。
+func normalizeDefinitionBinding(rec *RunProvenanceRecord) (string, error) {
+	return normalizeHashBinding(rec.DefinitionHash, rec.DefinitionBinding, "definition_hash", "definition_binding")
+}
+
+// normalizeProtocolBinding 对 protocol_hash 施加与 definition_hash 相同的两值事实口径（V3A-05 / R2-3）。
+func normalizeProtocolBinding(rec *RunProvenanceRecord) (string, error) {
+	return normalizeHashBinding(rec.ProtocolHash, rec.ProtocolBinding, "protocol_hash", "protocol_binding")
+}
+
+// normalizeHashBinding 把「hash + 状态」规范成一致的两值事实（definition / protocol 共用）。
+//
+// 三条拒绝（都是调用方自相矛盾，不允许写入）：
+//   - hash 为空却声称 bound —— 空串不是绑定；
+//   - hash 非空却声称 unbound —— 有身份却说没有；
+//   - hash 非空但不是 64 位小写 hex —— 契约要求的形状（V3A-03 / V3A-05）。
+//
+// 未显式给状态时按 hash 推导：非空 → bound，空 → unbound。
+func normalizeHashBinding(hash, binding, hashField, bindingField string) (string, error) {
+	hasHash := hash != ""
+	if hasHash && !isLowerHex64(hash) {
+		return "", fmt.Errorf(
+			"SaveRunProvenance: %s 必须是 64 位小写 hex，实际 %q", hashField, hash)
+	}
+	switch binding {
+	case "":
+		if hasHash {
+			return DefinitionBound, nil
+		}
+		return DefinitionUnbound, nil
+	case DefinitionBound:
+		if !hasHash {
+			return "", fmt.Errorf("SaveRunProvenance: %s=bound 但 %s 为空", bindingField, hashField)
+		}
+		return DefinitionBound, nil
+	case DefinitionUnbound:
+		if hasHash {
+			return "", fmt.Errorf("SaveRunProvenance: %s=unbound 但 %s 非空", bindingField, hashField)
+		}
+		return DefinitionUnbound, nil
+	default:
+		return "", fmt.Errorf("SaveRunProvenance: 未知 %s %q", bindingField, binding)
+	}
+}
+
+// isLowerHex64 判断字符串是否为 64 位小写 hex（sha256 十六进制）。
+func isLowerHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
 func (s *PostgresStore) GetRunProvenance(ctx context.Context, runID string) (*RunProvenanceRecord, error) {
 	const q = `
 		SELECT run_id, run_spec_hash, dataset_snapshot_hash, artifact_hash, version_hash,
 		       strategy_ref_input, params_json, params_hash, seed, kernel, engine_version,
-		       fill_timing, COALESCE(risk_rules_hash, ''), created_at
+		       fill_timing, COALESCE(risk_rules_hash, ''),
+		       COALESCE(definition_hash, ''), COALESCE(definition_binding, 'unbound'),
+		       COALESCE(protocol_hash, ''), COALESCE(protocol_binding, 'unbound'),
+		       COALESCE(universe_ref, ''), COALESCE(label_ref, ''), created_at
 		FROM quant.run_provenance WHERE run_id = $1
 	`
 	var rec RunProvenanceRecord
 	err := s.pool.QueryRow(ctx, q, runID).Scan(
 		&rec.RunID, &rec.RunSpecHash, &rec.DatasetSnapshotHash, &rec.ArtifactHash, &rec.VersionHash,
 		&rec.StrategyRefInput, &rec.ParamsJSON, &rec.ParamsHash, &rec.Seed, &rec.Kernel,
-		&rec.EngineVersion, &rec.FillTiming, &rec.RiskRulesHash, &rec.CreatedAt,
+		&rec.EngineVersion, &rec.FillTiming, &rec.RiskRulesHash,
+		&rec.DefinitionHash, &rec.DefinitionBinding,
+		&rec.ProtocolHash, &rec.ProtocolBinding, &rec.UniverseRef, &rec.LabelRef, &rec.CreatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -143,14 +255,19 @@ func (s *PostgresStore) GetLatestRunProvenance(ctx context.Context) (*RunProvena
 	const q = `
 		SELECT run_id, run_spec_hash, dataset_snapshot_hash, artifact_hash, version_hash,
 		       strategy_ref_input, params_json, params_hash, seed, kernel, engine_version,
-		       fill_timing, COALESCE(risk_rules_hash, ''), created_at
+		       fill_timing, COALESCE(risk_rules_hash, ''),
+		       COALESCE(definition_hash, ''), COALESCE(definition_binding, 'unbound'),
+		       COALESCE(protocol_hash, ''), COALESCE(protocol_binding, 'unbound'),
+		       COALESCE(universe_ref, ''), COALESCE(label_ref, ''), created_at
 		FROM quant.run_provenance ORDER BY created_at DESC, run_id DESC LIMIT 1
 	`
 	var rec RunProvenanceRecord
 	err := s.pool.QueryRow(ctx, q).Scan(
 		&rec.RunID, &rec.RunSpecHash, &rec.DatasetSnapshotHash, &rec.ArtifactHash, &rec.VersionHash,
 		&rec.StrategyRefInput, &rec.ParamsJSON, &rec.ParamsHash, &rec.Seed, &rec.Kernel,
-		&rec.EngineVersion, &rec.FillTiming, &rec.RiskRulesHash, &rec.CreatedAt,
+		&rec.EngineVersion, &rec.FillTiming, &rec.RiskRulesHash,
+		&rec.DefinitionHash, &rec.DefinitionBinding,
+		&rec.ProtocolHash, &rec.ProtocolBinding, &rec.UniverseRef, &rec.LabelRef, &rec.CreatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

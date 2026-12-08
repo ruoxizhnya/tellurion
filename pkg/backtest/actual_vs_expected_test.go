@@ -274,6 +274,88 @@ func TestActualVsExpectedRejectsFabricatedValues(t *testing.T) {
 	assert.Contains(t, err.Error(), "不得折 0")
 }
 
+// TestTCAFiveDimensionFillPair 是 V3A-11 / R4-6 的 TCA 场景：同窗口、同成本口径下，
+// 把「成交」维扩成一对成交成本指标（fill_count + slippage_bps），验证五维成对计算
+// 能把「实际成交 vs 预期成交」的成本偏差收敛成可判读的 delta 与容差状态。
+//
+// 为什么这补上了 V3A-11：此前成交维只在 data_gap 场景验过（fill_count=0），没有
+// 「同窗口、同成本」的正向对照；这里两侧用的是同一份费率 / 滑点口径（见 refs 注释），
+// 实际侧是 paper 执行账、预期侧是基线 run，成交成本偏差由 slippage_bps 承载。
+func TestTCAFiveDimensionFillPair(t *testing.T) {
+	tolerance := func(t *testing.T) cdualrun.Tolerance {
+		t.Helper()
+		tol := cdualrun.Tolerance{
+			ToleranceID: "tca-fill-pair-test",
+			Version:     cdualrun.ToleranceVersion,
+			Items: []cdualrun.ToleranceItem{
+				{Dimension: cdualrun.DimensionReturns, Metric: "equity_ratio", AbsTolerance: 0.01, MinSamples: 1},
+				{Dimension: cdualrun.DimensionExposure, Metric: "position_count", RelTolerance: 0.5, MinSamples: 1},
+				{Dimension: cdualrun.DimensionFills, Metric: "fill_count", AbsTolerance: 0.5, MinSamples: 1},
+				{Dimension: cdualrun.DimensionFills, Metric: "slippage_bps", AbsTolerance: 2.0, MinSamples: 1},
+				{Dimension: cdualrun.DimensionRisk, Metric: "max_drawdown", RelTolerance: 0.1, MinSamples: 1},
+				{Dimension: cdualrun.DimensionStability, Metric: "data_gap_days", AbsTolerance: 1, MinSamples: 1},
+			},
+		}
+		hash, err := tol.ComputeContentHash()
+		require.NoError(t, err)
+		tol.ContentHash = hash
+		require.NoError(t, tol.Validate())
+		return tol
+	}
+
+	build := func(t *testing.T, actualSlippage float64) ActualVsExpectedInput {
+		t.Helper()
+		in := sampleInput(t)
+		in.Tolerance = tolerance(t)
+		// 同窗口：单一 PeriodStart/End 覆盖两侧；同成本：两侧 ref 指向同一份费率快照口径。
+		in.Dimensions = []ObservedDimension{
+			sampleDimension(cdualrun.DimensionReturns, "equity_ratio", 1.05, 1.04),
+			sampleDimension(cdualrun.DimensionExposure, "position_count", 3, 3),
+			{
+				Name:     cdualrun.DimensionFills,
+				Actual:   presentSide("core://paper/paper-1/fills@2026-06-01..2026-06-02", testActualHash),
+				Expected: presentSide("core://runs/run-1/fills@2026-06-01..2026-06-02", testExpectedHash),
+				Metrics: []ObservedMetric{
+					{Name: "fill_count", Actual: floatPtr(40), Expected: floatPtr(40)},
+					{Name: "slippage_bps", Actual: floatPtr(actualSlippage), Expected: floatPtr(4.0)},
+				},
+			},
+			sampleDimension(cdualrun.DimensionRisk, "max_drawdown", 0.10, 0.10),
+			sampleDimension(cdualrun.DimensionStability, "data_gap_days", 0, 0),
+		}
+		return in
+	}
+
+	// 正例：成交成本偏差 1.0 bps，在容差 2.0 内。
+	snapshot, err := BuildActualVsExpected(build(t, 5.0))
+	require.NoError(t, err)
+	require.NoError(t, snapshot.Validate())
+	assert.Equal(t, cmonitor.CoverageComplete, snapshot.Coverage)
+
+	fills := dimensionByName(t, snapshot, cdualrun.DimensionFills)
+	require.Len(t, fills.Metrics, 2, "成交维应同时承载 fill_count 与 slippage_bps")
+	// 指标按名字升序：fill_count < slippage_bps。
+	assert.Equal(t, "fill_count", fills.Metrics[0].Name)
+	assert.Equal(t, "slippage_bps", fills.Metrics[1].Name)
+	assert.InDelta(t, 0.0, *fills.Metrics[0].Delta, 1e-12, "成交笔数无差")
+	assert.InDelta(t, 1.0, *fills.Metrics[1].Delta, 1e-12, "成交成本偏差 = 5.0 − 4.0 bps")
+	assert.Equal(t, cmonitor.ToleranceWithin, fills.Metrics[1].ToleranceStatus, "1.0 bps 在 2.0 容差内")
+
+	// 反例：偏差 3.0 bps 超出容差 ⇒ exceeded（证明该维真的会咬）。
+	exceeded, err := BuildActualVsExpected(build(t, 7.0))
+	require.NoError(t, err)
+	exceeds := dimensionByName(t, exceeded, cdualrun.DimensionFills)
+	require.Len(t, exceeds.Metrics, 2)
+	assert.Equal(t, cmonitor.ToleranceExceeded, exceeds.Metrics[1].ToleranceStatus,
+		"3.0 bps 超出 2.0 容差必须判 exceeded")
+
+	// 同输入两次派生指纹一致（同窗口 / 同成本的可重放性）。
+	again, err := BuildActualVsExpected(build(t, 5.0))
+	require.NoError(t, err)
+	assert.Equal(t, snapshot.SnapshotID, again.SnapshotID)
+	assert.Equal(t, snapshot.ContentHash, again.ContentHash)
+}
+
 // TestActualVsExpectedRejectsUndocumentedTolerance：两侧都有值但容差表没声明该指标 ⇒
 // 该维 unavailable（不得默认判一致）。
 func TestActualVsExpectedRejectsUndocumentedTolerance(t *testing.T) {

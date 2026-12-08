@@ -127,6 +127,14 @@ type Engine struct {
 	// Pass nil (default) to fall back to HTTP-based risk service calls.
 	riskManager *risk.RiskManager
 
+	// portfolioChainMode / portfolioChain 是 V3 组合链的生产入口（V3A-01 / R1-1）。
+	//
+	// 零值 = 未接线（等价 off），行为与接线前逐位一致。`shadow` 只计算目标组合
+	// 并留痕，不改下单量；`authoritative` 在 R1-3 之前 fail-closed。装配点在
+	// pkg/bootstrap.BuildBacktestEngine（见 portfolio_chain.go 的口径说明）。
+	portfolioChainMode PortfolioChainMode
+	portfolioChain     PortfolioChain
+
 	// cooldownCfg 是 V-35.P5（E-V35-3）的冷静期配置：**非 nil 即接线**，每个
 	// run 用 `risk.NewCooldownState` 造一份私有状态（runContext.cooldown）。
 	//
@@ -756,7 +764,26 @@ func (e *Engine) effectiveProvider() marketdata.Provider {
 }
 
 // RunBacktest executes a backtest with the given parameters.
+//
+// 等价于 `RunBacktestWithIdentity(ctx, req, RunIdentity{})`：不带 V3 策略定义
+// 身份的调用保持原样，provenance 落 `definition_binding=unbound`。
 func (e *Engine) RunBacktest(ctx context.Context, req BacktestRequest) (*BacktestResponse, error) {
+	return e.RunBacktestWithIdentity(ctx, req, RunIdentity{})
+}
+
+// RunBacktestWithIdentity 是 RunBacktest 的**带身份**版本（V3A-03 / R2-2）。
+//
+// 身份是**单次 run 的输入**，不是引擎级配置：同一台 Engine 会被并发 run 共享，
+// 把 definition_hash 挂在引擎上会让 A run 的身份写到 B run 的 provenance
+// （与冷静期状态机同一条教训：状态必须按 run 构造）。
+//
+// 未给 identity 时行为与 RunBacktest 逐字节一致。
+func (e *Engine) RunBacktestWithIdentity(
+	ctx context.Context, req BacktestRequest, identity RunIdentity,
+) (*BacktestResponse, error) {
+	if err := ValidateRunIdentity(identity); err != nil {
+		return nil, err
+	}
 	startDate, endDate, err := e.parseBacktestDateRange(ctx, req)
 	if err != nil {
 		return nil, err
@@ -808,6 +835,14 @@ func (e *Engine) RunBacktest(ctx context.Context, req BacktestRequest) (*Backtes
 		backtestID = uuid.New().String()
 	}
 	state := e.newBacktestState(backtestID, req, stockPool, startDate, endDate, initialCapital, riskFreeRate)
+	// V3A-03 / R2-2：把本 run 的策略定义身份写进 run 私有状态（不是引擎字段）。
+	// provenance 从 state.Params 读它，落到 definition_hash / definition_binding。
+	state.Params.DefinitionHash = identity.DefinitionHash
+	// V3A-05 / R2-3：研究协议身份同样按 run 构造，落到 protocol_hash /
+	// protocol_binding 与 universe_ref / label_ref。
+	state.Params.ProtocolHash = identity.ProtocolHash
+	state.Params.UniverseRef = identity.UniverseRef
+	state.Params.LabelRef = identity.LabelRef
 	// QT-20：把生效参数写进本 run 的 params（domain.BacktestParams.Params 的
 	// 契约语义就是「实际生效值」）。provider 的 RunMeta.Params 与
 	// provenance 的 params_json / params_hash 都从这里取，三处同源。
@@ -2690,6 +2725,18 @@ func (e *Engine) GetFactorZScore(factor cdom.FactorType, date time.Time, symbol 
 // When set, calculatePosition/checkStopLosses/detectRegime use local computation
 // (zero HTTP latency) instead of calling the external risk-service.
 // Pass nil to clear and fall back to HTTP-based risk service calls.
+//
+// 两路径口径（V3A-04，2026-12-09 钉住；详见 docs/SPEC.md 的执行单节）：
+//   - **回测 run 的订单不走六门闸门链**（`risk.Firewall` / `risk.OrderChain.Evaluate`）。
+//     本引擎只用 RiskManager 的 `calculatePosition` / `checkStopLosses` /
+//     `detectRegime`（仓位计算、止损/止盈、状态检测），不跑「新鲜度 / 熔断 / 冷静期 /
+//     换手 / 边界 / 流动性」整链；
+//   - 六门整链只服务**手工执行单**（`cmd/analysis` 的 `/api/execution/orders`）。
+//
+// 为什么回测不套六门：六门按「交易时钟新鲜度 / 墙钟时戳」判在途委托，历史回放里
+// 没有「现在」，硬套会得出无意义的拒单。这是**被明确接受的差异**，不是遗漏。
+// 重开条件：若裁决要求回测订单也受换手/边界/流动性裁剪，只能走 `EvaluateClip`
+// （否决类仍由 RiskManager），并在接线时补 `TestBacktestClipGatesDoNotVeto` 对拍。
 func (e *Engine) SetRiskManager(rm *risk.RiskManager) {
 	e.mu.Lock()
 	e.riskManager = rm

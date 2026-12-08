@@ -117,6 +117,16 @@ data_service:
   # token 只从 env 注入（DATA_SERVICE_TOKEN），本文件不放真值。
   token: ""
 
+# V3A-01 / R1-2：V3 组合链（目标组合 → 调仓决策 → 订单意图）的启用模式。
+# 顶层块，与 model.* / auth.* 同型 —— 它是**部署级**开关，不是单次 run 的
+# `engine_params`（后者只在请求体里，属于单条 run 的引擎参数）。
+# 取值闭集：
+#   off           默认；回测成交路径与接线前逐字节一致
+#   shadow        装配确定性组合链，只计算目标组合并留痕，不改下单量
+#   authoritative R1-3 之前**启用即拒起**（不静默降级成 shadow）
+portfolio_chain:
+  mode: "off"
+
 # AI 拆仓后 analysis 对四族 AI 路由做纯反代（cmd/analysis/handlers_ai_proxy.go）。
 # 宿主机默认指向本机 8086；容器里由 compose 的 AI_SERVICE_URL 覆盖成
 # http://ai-service:8086（漏配的后果是四族全 503，而 ai-service 自己健康）。

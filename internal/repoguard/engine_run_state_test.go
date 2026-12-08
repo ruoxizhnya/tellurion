@@ -141,6 +141,11 @@ var engineFieldWhitelist = []string{
 	// 不写任何 run 状态、也不持「上一次输出」（那正是 D-5 禁止的静默降级）。
 	// 与 riskRulesProvider / monitorDetector 同型，故不进 engineSeedFields。
 	"modelDecider",
+	// V3 M1（V3A-01 / R1-1）：组合链的启用模式与实现都是**装配期一次性**注入的
+	// 只读依赖（SetPortfolioChain）。run 内只读模式、不写任何 run 状态；
+	// 组合链产出的 Target/RebalanceDecision 属于 run 私有数据，归 runContext，
+	// 不挂在 Engine 上 —— 与 modelDecider / riskRulesProvider 同型。
+	"portfolioChainMode", "portfolioChain",
 	// 种子（run 各拷一份）
 	"cache", "factor", "fundamentals", "dailyBasic", "listing", "intraday",
 	// 进程级

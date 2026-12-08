@@ -32,10 +32,15 @@ package repoguard
 //   - A directory with no non-test .go file is skipped: a test-only package is
 //     not importable, so "zero importers" says nothing about it. (This package
 //     is itself test-only, so it does not check itself.)
-//   - Imports are collected from every parsed .go file **regardless of build
-//     constraints**, so a package imported only by a platform-gated file still
-//     counts as imported. The check is therefore conservative: it can miss a
-//     dead package, never invent one.
+//   - Imports are collected from every parsed **non-test** .go file
+//     **regardless of build constraints**, so a package imported only by a
+//     platform-gated file still counts as imported. The check is therefore
+//     conservative: it can miss a dead package, never invent one.
+//   - `_test.go` imports do NOT count as consumers (2026-12-08, V3A-10). Before
+//     this, an external test package (`package foo_test`) was enough to clear a
+//     package, which is exactly how `pkg/portfolio/rebalance` looked "wired"
+//     while no production code imported it. A test-only consumer proves the
+//     package compiles, not that it runs.
 //   - Transitive deadness is not detected. If a wired package imports an
 //     unwired one, the latter is counted as imported.
 //   - Files that fail to parse are reported as errors, not skipped silently.
@@ -147,9 +152,17 @@ var unwiredPackages = map[string]string{
 	// 因此 policy 有了真实导入者；本护栏把旧条目报成陈旧，这正是它在起作用。
 	// 不要往回加：白名单只列「当前零导入者」的包。
 	//
-	// 同一批新增的 `pkg/portfolio/rebalance` 不进本表：它的外部测试包
-	// （`package rebalance_test`）已经 import 它，按本护栏的口径「有导入者」；
-	// 生产装配点（e2e 三跳链）落地时它会被真正接线。
+	// 2026-12-08（V3A-10，审计偏差修复）：`pkg/portfolio/rebalance` 曾靠「外部测试包
+	// import」被算成「有导入者」——那只能证明它能编译，不能证明它跑在生产上。
+	// 本护栏从本批起只认非 `_test.go` 的 import。同日 R1-1 在
+	// `pkg/backtest/portfolio_chain.go` 里落了生产导入（默认实现委派
+	// `rebalance.Build`），因此本条**不应重新加回**；「装配层是否真的注入」
+	// 由 R1-2 的装配测试单独判，不再由本护栏替它兜底。
+	// 2026-12-08（V3A-10）：收紧口径后浮现的三条「只有测试导入」的包。
+	// 它们不是新问题，是原来被「测试包 import 也算导入者」遮住的事实。
+	"tellurion/pkg/event":             "事件内核 K1 骨架，当前只被 pkg/event 自身的测试与 e2e 引用；R3-1 实现 EngineRunner 并在装配处 Register(\"event_kernel\") 后删除本条",
+	"tellurion/pkg/strategy/examples": "示例策略（value_momentum），生产插件注册表不包含它，仅测试用作基准策略；保留为示例资产，不接线",
+	"tellurion/pkg/testutil/scan":     "结构性护栏共用的扫描底座，消费者按定义就是各包的 `_test.go`；它不是生产能力，不进生产导入者统计",
 }
 
 // retiredPackages maps an import path that was deliberately deleted to the
@@ -223,6 +236,10 @@ func TestEveryPackageHasAConsumer(t *testing.T) {
 			return nil
 		}
 		if !strings.HasSuffix(d.Name(), ".go") {
+			return nil
+		}
+		// 测试文件的 import 不算消费者（V3A-10）：`_test.go` 只证明包能编译。
+		if strings.HasSuffix(d.Name(), "_test.go") {
 			return nil
 		}
 

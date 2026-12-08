@@ -42,4 +42,25 @@ type BacktestParams struct {
 	// 只承载浅层对象（与请求侧校验同口径）；嵌套会让 params_hash 的
 	// 编码失去唯一定义。空/nil = 未提供参数（不是「空参数集」）。
 	Params map[string]any `json:"params,omitempty"`
+
+	// DefinitionHash 是本次 run 绑定的 V3 策略定义身份（V3A-03 / R2-2）。
+	//
+	// 它**不参与** run_spec_hash（run_spec 的口径是「引擎输入」，定义身份是
+	// 「这份输入属于哪个策略版本」，两者正交）；落库走 `quant.run_provenance`
+	// 的 `definition_hash` + `definition_binding` 两列。
+	// 空 = 未绑定，不是「绑定到空版本」。
+	DefinitionHash string `json:"definition_hash,omitempty"`
+
+	// ProtocolHash 是本次 run 所属研究协议的哈希（V3A-05 / R2-3）。
+	//
+	// 与 DefinitionHash 同一条纪律：**不参与** run_spec_hash（研究协议是另一层
+	// 身份，不是引擎输入）；落库走 `quant.run_provenance` 的 `protocol_hash` +
+	// `protocol_binding`。空 = 未绑定。
+	ProtocolHash string `json:"protocol_hash,omitempty"`
+
+	// UniverseRef 是本 run 所用研究宇宙的引用（V3A-05 / R2-3），不透明字符串；
+	// 空 = 未提供。股票池本身由 run_spec_hash 覆盖，这里记的是研究协议里的 universe 定义。
+	UniverseRef string `json:"universe_ref,omitempty"`
+	// LabelRef 是本 run 所用标签定义的引用（V3A-05 / R2-3）；空 = 未提供。
+	LabelRef string `json:"label_ref,omitempty"`
 }

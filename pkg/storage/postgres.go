@@ -744,6 +744,16 @@ func allMigrationStatements() []string {
 	// 与乱序拒绝判定在 handler，库层 UPSERT 的 last_day 守卫再兜一道
 	// （不回写旧日）。DDL 与读写见 pkg/storage/paper_equity.go。
 	migrations = append(migrations, PaperEquitySchemaDDL...)
+	// Migration 083（V3A-03 / R2-1）：quant.run_provenance 的 V3 策略定义身份。
+	// 两列是两值事实：definition_hash 记「绑到哪一版」，definition_binding 记
+	// 「这份值是怎么来的」。只追加、不改 056 的建表文本 —— 迁移身份含语句指纹，
+	// 改写已应用语句会让老库拒绝启动（见 RunProvenanceDefinitionBindingDDL 注释）。
+	migrations = append(migrations, RunProvenanceDefinitionBindingDDL...)
+	// Migration 084（V3A-05 / R2-3）：quant.run_provenance 的研究协议引用。
+	// protocol_hash + protocol_binding 记「这条 run 属于哪一份研究协议」（两值事实，
+	// 与 definition 同口径）；universe_ref / label_ref 记协议里的宇宙 / 标签引用。
+	// 只追加、不改 056 / 083 的既有文本（迁移身份含语句指纹）。
+	migrations = append(migrations, RunProvenanceProtocolRefsDDL...)
 	return migrations
 }
 

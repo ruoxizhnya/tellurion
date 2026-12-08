@@ -430,6 +430,11 @@ func (e *Engine) processSignalsAndExecuteTrades(
 
 	portfolio := state.Tracker.GetPortfolio(pricesCache)
 
+	// V3A-01 / R1-3 前置：shadow 模式下按调仓日计算目标组合并留痕，**不改成交**。
+	// 放在 sizing 之前：off 模式下是空操作，shadow 下只算不写；任何情况下都不
+	// 触碰 positionSizes，故「off 与 shadow 的成交逐位一致」由构造保证。
+	e.runPortfolioShadow(ctx, validSignals, portfolio, date, logger)
+
 	positionSizes, err := e.calculatePositionsBatch(ctx, rc, validSignals, portfolio, regime, pricesCache, marketDataCache)
 	if err != nil {
 		logger.Warn().Err(err).Msg("Batch position sizing failed, falling back to per-signal")

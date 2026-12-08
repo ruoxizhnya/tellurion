@@ -549,6 +549,14 @@ func (e *Engine) buildRunProvenance(
 		EngineVersion:       spec.EngineVersion,
 		FillTiming:          fillTiming.String(),
 		RiskRulesHash:       spec.RiskRulesHash,
+		// V3A-03 / R2-2：策略定义身份。空串会由 storage 层规范化成
+		// `definition_binding=unbound`，这里不自行编造「已绑定」。
+		DefinitionHash: params.DefinitionHash,
+		// V3A-05 / R2-3：研究协议身份与宇宙 / 标签引用。空串同样由 storage 层
+		// 规范化成 `protocol_binding=unbound`。
+		ProtocolHash: params.ProtocolHash,
+		UniverseRef:  params.UniverseRef,
+		LabelRef:     params.LabelRef,
 	}, spec, nil
 }
 

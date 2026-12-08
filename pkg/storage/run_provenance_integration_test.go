@@ -219,6 +219,74 @@ func TestIntegration_BacktestJobProvenance_AbsentRow(t *testing.T) {
 	assert.Nil(t, missing, "run 不存在时返回 (nil, nil)")
 }
 
+// TestIntegration_RunProvenance_ProtocolHashRoundtrip 是 V3A-05 / R2-3 的真 PG 腿：
+// protocol_hash / protocol_binding / universe_ref / label_ref 必须原样落库、读回；
+// 未提供时读回 protocol_binding=unbound、protocol_hash 空串。
+func TestIntegration_RunProvenance_ProtocolHashRoundtrip(t *testing.T) {
+	store, ctx := setUp(t)
+	const (
+		boundRunID   = "r23-protocol-bound-run"
+		unboundRunID = "r23-protocol-unbound-run"
+		protocolHex  = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		universeRef  = "orchestration://run/universe_specs/u-1"
+		labelRef     = "orchestration://run/label_specs/l-1"
+	)
+
+	t.Cleanup(func() {
+		_, _ = store.pool.Exec(ctx, `DELETE FROM quant.run_provenance WHERE run_id = ANY($1)`,
+			[]string{boundRunID, unboundRunID})
+	})
+
+	bound := qt63Record(boundRunID)
+	bound.ProtocolHash = protocolHex
+	bound.UniverseRef = universeRef
+	bound.LabelRef = labelRef
+	require.NoError(t, store.SaveRunProvenance(ctx, bound))
+
+	got, err := store.GetRunProvenance(ctx, boundRunID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, protocolHex, got.ProtocolHash, "protocol_hash 必须原样读回")
+	assert.Equal(t, DefinitionBound, got.ProtocolBinding, "非空协议 hash 必须规范成 bound")
+	assert.Equal(t, universeRef, got.UniverseRef)
+	assert.Equal(t, labelRef, got.LabelRef)
+
+	unbound := qt63Record(unboundRunID)
+	require.NoError(t, store.SaveRunProvenance(ctx, unbound))
+	gotUnbound, err := store.GetRunProvenance(ctx, unboundRunID)
+	require.NoError(t, err)
+	require.NotNil(t, gotUnbound)
+	assert.Empty(t, gotUnbound.ProtocolHash)
+	assert.Equal(t, DefinitionUnbound, gotUnbound.ProtocolBinding,
+		"未提供协议身份必须显式落 unbound，不得伪装成 bound")
+}
+
+// TestIntegration_RunProvenance_ProtocolMismatchIsConflict：同一 run_id 换研究协议
+// 必须 fail-loud（与 definition / 四 hash 同一条身份冲突纪律）。
+func TestIntegration_RunProvenance_ProtocolMismatchIsConflict(t *testing.T) {
+	store, ctx := setUp(t)
+	const runID = "r23-protocol-conflict-run"
+
+	t.Cleanup(func() {
+		_, _ = store.pool.Exec(ctx, `DELETE FROM quant.run_provenance WHERE run_id = $1`, runID)
+	})
+
+	rec := qt63Record(runID)
+	rec.ProtocolHash = strings.Repeat("1", 64)
+	require.NoError(t, store.SaveRunProvenance(ctx, rec))
+
+	// 同协议重复写入：允许。
+	require.NoError(t, store.SaveRunProvenance(ctx, rec))
+
+	// 换协议：同一 run_id 属于另一份研究协议，必须拒绝。
+	drifted := qt63Record(runID)
+	drifted.ProtocolHash = strings.Repeat("2", 64)
+	err := store.SaveRunProvenance(ctx, drifted)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrRunProvenanceConflict),
+		"协议身份漂移必须 fail-loud，实际错误：%v", err)
+}
+
 func TestIntegration_RunProvenance_ConflictFailsLoud(t *testing.T) {
 	store, ctx := setUp(t)
 	const runID = "qt63-conflict-run"

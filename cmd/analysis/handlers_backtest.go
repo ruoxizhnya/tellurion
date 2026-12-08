@@ -71,6 +71,24 @@ type backtestRequestEnvelope struct {
 	// 前置声明**（声明值必须等于这次 run 实际要用的口径），不是 run 的输入
 	// 维度；它不进 run_spec_hash，也不改变任何存量请求的序列化。
 	LockedParams json.RawMessage `json:"locked_params"`
+
+	// DefinitionHash 是 V3A-03 / R2-2 的策略定义身份（64 位小写 hex，可空）。
+	//
+	// 与 market / locked_params 同一条理由：`contracts.BacktestRequest` 是冻结的
+	// 四契约，这里是**入口的前置身份声明**，不是 run 的输入维度。空 = 未绑定，
+	// 落库为 `definition_binding=unbound`（不是「绑定到空版本」）。
+	DefinitionHash string `json:"definition_hash"`
+
+	// ProtocolHash 是本 run 所属研究协议的哈希（V3A-05 / R2-3，64 位小写 hex，可空）。
+	//
+	// 与 definition_hash 同一条理由：冻结的四契约不收该字段，这里是**入口的
+	// 协议身份声明**。空 = 未绑定，落库为 `protocol_binding=unbound`。
+	ProtocolHash string `json:"protocol_hash"`
+
+	// UniverseRef / LabelRef 是协议里的宇宙 / 标签引用（不透明字符串，可空）。
+	// 空 = 未提供；落库为 `universe_ref` / `label_ref`（空串）。
+	UniverseRef string `json:"universe_ref"`
+	LabelRef    string `json:"label_ref"`
 }
 
 // asyncBacktestRequest 是异步回测端点的 **API 层** DTO。
@@ -407,6 +425,30 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 					httpserver.Fail(c, http.StatusBadRequest, err.Error())
 					return
 				}
+				// V3A-03 / R2-2、V3A-05 / R2-3：run 身份（定义 + 研究协议）在
+				// **任何执行与幂等键计算之前**校验。内核不支持带身份执行时拒绝，
+				// 而不是把身份静默丢掉 ——「绑了但被吞」在 provenance 里与「没绑」
+				// 无法区分，审计上不可接受。
+				runIdentity := backtest.RunIdentity{
+					DefinitionHash: strings.TrimSpace(env.DefinitionHash),
+					ProtocolHash:   strings.TrimSpace(env.ProtocolHash),
+					UniverseRef:    strings.TrimSpace(env.UniverseRef),
+					LabelRef:       strings.TrimSpace(env.LabelRef),
+				}
+				if idErr := backtest.ValidateRunIdentity(runIdentity); idErr != nil {
+					httpserver.Error(c, http.StatusBadRequest, idErr)
+					return
+				}
+				var identityRunner backtest.RunIdentityAware
+				if runIdentity.HasIdentity() {
+					aware, ok := runner.(backtest.RunIdentityAware)
+					if !ok {
+						httpserver.Fail(c, http.StatusBadRequest,
+							"该内核不支持 run 身份绑定（definition_hash / protocol_hash / universe_ref / label_ref）：请留空，或改用支持的内核")
+						return
+					}
+					identityRunner = aware
+				}
 				// QT-32 K11：非空 strategy_ref 必须先在资产服务过「promoted +
 				// 审批留痕」闸门。空引用（内置策略）不解析、不联网，行为逐字节
 				// 不变。闸门拒绝发生在任何执行与落库之前。
@@ -459,10 +501,21 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 					httpserver.FailCause(c, http.StatusInternalServerError, "failed to build idempotency caliber", caliberErr)
 					return
 				}
+				// V3A-03 / R2-2、V3A-05 / R2-3：身份进幂等口径 —— 同输入换定义版本
+				// 或换研究协议都必须重跑，不能把上一版 / 上一协议的结论重放给这一版。
+				caliber["definition_hash"] = runIdentity.DefinitionHash
+				caliber["protocol_hash"] = runIdentity.ProtocolHash
+				caliber["universe_ref"] = runIdentity.UniverseRef
+				caliber["label_ref"] = runIdentity.LabelRef
 				idemStore.run(c, idemKey, backtestModeSync, caliber, func() *idempotencyOutcome {
 					ctx, cancel := context.WithTimeout(baseCtx, syncBacktestRunBudget)
 					defer cancel()
-					result, err := runner.RunBacktest(ctx, req)
+					var result *backtest.BacktestResponse
+					if identityRunner != nil {
+						result, err = identityRunner.RunBacktestWithIdentity(ctx, req, runIdentity)
+					} else {
+						result, err = runner.RunBacktest(ctx, req)
+					}
 					if err != nil {
 						// 引擎返回的是**带类别**的错误（pkg/errors），别把它拍平成 500 ——
 						// 见 httpserver.StatusForAppError 的注释（AUD-60）。

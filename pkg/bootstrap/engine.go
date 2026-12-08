@@ -80,6 +80,16 @@ func BuildBacktestEngine(v *viper.Viper, fundamentals marketdata.FundamentalQuer
 		Str("source", "config (defaults when unset); identity enters run_spec_hash").
 		Msg("risk cooldown wired into backtest engine (V-35.P5/P6) — stop-loss triggers symbol cooldown, opens gated")
 
+	// V3A-01 / R1-2：V3 组合链的生产装配点。默认 off（行为不变）；shadow 只装配
+	// 确定性实现；authoritative 在 R1-3 之前装配期即拒绝（见 portfolio_chain.go）。
+	portfolioMode, err := portfolioChainWiring(v)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := wirePortfolioChain(engine, portfolioMode, logger); err != nil {
+		return nil, nil, err
+	}
+
 	return engine, provider, nil
 }
 

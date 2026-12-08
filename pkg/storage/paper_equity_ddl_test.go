@@ -49,13 +49,23 @@ func TestPaperEquitySchemaDDLShape(t *testing.T) {
 	}
 }
 
-func TestPaperEquitySchemaDDLIsLastMigration(t *testing.T) {
+// TestNewestMigrationIsLast 钉住「最新迁移一定在数组末尾」这条位置约束。
+//
+// 它不关心最新一条是哪个业务表 —— 只要求调用方在追加新迁移时**同步把这里的
+// 期望值换成新的 DDL 变量**。忘记换会红，忘记「追加到末尾」也会红。
+//
+// 2026-12-08（V3A-03 / R2-1）：最新迁移从 Migration 082（paper_equity）
+// 换成 Migration 083（run_provenance.definition_binding）。
+// 2026-12-08（V3A-05 / R2-3）：最新迁移再往后换成 Migration 084
+// （run_provenance 的 protocol_hash / universe_ref / label_ref）。
+func TestNewestMigrationIsLast(t *testing.T) {
 	t.Parallel()
 
 	stmts := allMigrationStatements()
 	last := stmts[len(stmts)-1]
-	if !strings.Contains(last, "quant.paper_equity") {
-		t.Errorf("迁移序列的最后一条不是 Migration 082（got %q）—— 新迁移只能追加在最末尾，"+
-			"插入中部会让存量库账本指纹整体错位（CORE-MIGRATION-REPLAY-GUARD 拒绝启动）", last)
+	wantNewest := RunProvenanceProtocolRefsDDL[len(RunProvenanceProtocolRefsDDL)-1]
+	if last != wantNewest {
+		t.Errorf("迁移序列的最后一条不是最新迁移（got %q，want %q）—— 新迁移只能追加在最末尾，"+
+			"插入中部会让存量库账本指纹整体错位（CORE-MIGRATION-REPLAY-GUARD 拒绝启动）", last, wantNewest)
 	}
 }

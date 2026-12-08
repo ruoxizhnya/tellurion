@@ -23,21 +23,60 @@ import (
 // 列清单由 QT-63 ③-⑦ 固定；新增列要先过那张单。RiskRulesHash 可空
 // （QT-42 预留：风控规则版本化之后才有人填）。
 type RunProvenanceRecord struct {
-	RunID               string    `json:"run_id"`
-	RunSpecHash         string    `json:"run_spec_hash"`
-	DatasetSnapshotHash string    `json:"dataset_snapshot_hash"`
-	ArtifactHash        string    `json:"artifact_hash"`
-	VersionHash         string    `json:"version_hash"`
-	StrategyRefInput    string    `json:"strategy_ref_input"`
-	ParamsJSON          []byte    `json:"params_json"`
-	ParamsHash          string    `json:"params_hash"`
-	Seed                int64     `json:"seed"`
-	Kernel              string    `json:"kernel"`
-	EngineVersion       string    `json:"engine_version"`
-	FillTiming          string    `json:"fill_timing"`
-	RiskRulesHash       string    `json:"risk_rules_hash,omitempty"`
-	CreatedAt           time.Time `json:"created_at"`
+	RunID               string `json:"run_id"`
+	RunSpecHash         string `json:"run_spec_hash"`
+	DatasetSnapshotHash string `json:"dataset_snapshot_hash"`
+	ArtifactHash        string `json:"artifact_hash"`
+	VersionHash         string `json:"version_hash"`
+	StrategyRefInput    string `json:"strategy_ref_input"`
+	ParamsJSON          []byte `json:"params_json"`
+	ParamsHash          string `json:"params_hash"`
+	Seed                int64  `json:"seed"`
+	Kernel              string `json:"kernel"`
+	EngineVersion       string `json:"engine_version"`
+	FillTiming          string `json:"fill_timing"`
+	RiskRulesHash       string `json:"risk_rules_hash,omitempty"`
+	// DefinitionHash 是本 run 绑定的 V3 策略定义身份（`StrategyDefinition.definition_hash`）。
+	//
+	// 空串**不是**「没有这回事」：它与 DefinitionBinding 一起构成两值事实
+	// （V3A-03 / R2-1）。白皮书 §5.4 要求「任何订单都必须能回溯到策略版本」，
+	// 所以这里同时记「值」和「这份值是怎么来的」——只记值会让 legacy 行看起来像
+	// 已绑定，只记状态又查不到绑定到哪一版。
+	DefinitionHash string `json:"definition_hash,omitempty"`
+	// DefinitionBinding 是绑定状态，两值闭集：
+	//   - `bound`：调用方给了 64 位小写 hex 的 definition_hash；
+	//   - `unbound`：没有提供（legacy / 非协议 run）——**不得**当作已验证。
+	// 口径照 `LockedParams{Verified,Unverifiable,Unrecorded}`：缺失也是一种事实，
+	// 要显式落库，不能让空串冒充绑定。
+	DefinitionBinding string `json:"definition_binding"`
+	// ProtocolHash 是本 run 所属研究协议的哈希（V3A-05 / R2-3，`ResearchProtocolHash`）。
+	//
+	// 与 DefinitionHash 同一套两值事实口径：空串不是「没有这回事」，要与
+	// ProtocolBinding 一起读；只记值会让 legacy 行看起来像「协议已绑定」。
+	// 它**不参与** run_spec_hash（与 DefinitionHash 同一条纪律：run_spec 是引擎
+	// 输入口径，研究协议是另一层身份，两者正交）。
+	ProtocolHash string `json:"protocol_hash,omitempty"`
+	// ProtocolBinding 是协议绑定状态，两值闭集（`bound` / `unbound`）。
+	ProtocolBinding string `json:"protocol_binding"`
+	// UniverseRef 是本 run 所用研究宇宙的引用（V3A-05 / R2-3，`UniverseSpec` 的身份）。
+	//
+	// 它是不透明引用（通常是 `orchestration://…`），不是股票池本身：股票池由
+	// run_spec_hash 覆盖，这里记的是「研究协议里的哪一个 universe 定义」。空 = 未提供。
+	UniverseRef string `json:"universe_ref,omitempty"`
+	// LabelRef 是本 run 所用标签定义的引用（V3A-05 / R2-3，`LabelSpec` 的身份）。
+	// 空 = 未提供。
+	LabelRef  string    `json:"label_ref,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }
+
+// DefinitionBinding 的两值（V3A-03 / R2-1）。
+const (
+	// DefinitionBound：本行带合法的 definition_hash。
+	DefinitionBound = "bound"
+	// DefinitionUnbound：本行没有 definition_hash（legacy 或非协议 run）。
+	// 读面必须原样给出它，不得回落成 bound。
+	DefinitionUnbound = "unbound"
+)
 
 // 锁定参数的校验结论（V-40 · `CORE-V2-V40-LOCKED-PARAMS-RECORD`）。
 //
