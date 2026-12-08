@@ -1615,6 +1615,37 @@ verified-by: 2026-12-07 V3.0 M1 core 腿边界登记（§七 三条：`CORE-V3-M
 - **⑤ 验收（可机械执行）**：`go test ./e2e/v3m1 -run TestV3M1EventKernelAbsentIsDeclared -count=1 -v` 绿（它读的是**真实注册表** `contracts.EngineRegistry.Names()`，不是文件里搜字符串）；注册集合变成非 `[go]` 即红（新增内核必须同批改这条用例与真栈证据）。
 - **⑥ 边界**：M1 只做装配层 + 进程内；真栈 Event 权威归 M3（ADR-044 K2–K4）。
 
+## 八、V3.0 M3 施工单（2026-12-08，已授权）
+
+> 来源：`tellurion-docs:docs/design/v3-0-m3-implementation-design.md` §4 / §6 / §7 / §9（T3 / T5 / T8 / T13 core 腿 / T15 core 腿）；用户 2026-12-08 授权 M3（D-1 控制面归 orchestration、D-4 五维 core 算、D-7 不扩 bundle v1）。三单按 M3a → M3b → M3c 顺序开工，段门不过不进入下一段。
+
+### CORE-V3-M3A-DUAL-RUN-EXEC · 双跑执行与逐日对比（含 M3a e2e）[P0] ⬜
+
+- **① 目标**：复用 `cmd/paperday` runner 跑候选 / 权威两链，按契约 `Tolerance` 逐日判 `DiffConclusion`，证据经 `dual_run_diff` 上报；口径不一致先拒比；e2e 证明候选失败不影响旧链（设计 §4.1、§8.1、§9.1 T3/T5）。
+- **② 上下文**：M2 T8 已落 `cmd/paperday`（buy-and-hold v1，无成交无调仓）；影子口径锁在 `pkg/backtest/shadow_caliber.go`；契约形状来自 `CT-V3-M3-DUALRUN-SHAPES`；执行账 / 决策身份按 M1（`decision_id`）。
+- **③ 要求**：① 两链复用同一 runner 与同一 `universe_ref` / `cost_model_ref` / `risk_policy_ref` / `baseline_ref`；`shadow_spec_hash` 任一不同 ⇒ 不比较并如实记原因；② 按 `Tolerance` 逐日判四值结论；超差未归因 ⇒ `inconclusive`；任一链 `status != ok` ⇒ `unavailable`；③ 候选链输出标 `authority=candidate`，失败只停候选（`stopped(candidate_failed)`）；④ 证据上报 `run_evidence(kind=dual_run_diff)`；⑤ 新增 `e2e/v3m3/dual_run_test.go`：两链同口径、候选失败隔离、切换前旧链可读、`event_kernel=absent` 声明不丢。
+- **④ 约束与非目标**：不复制切窗 / 执行算法 / 指标；不自动切换权威；不改 `cmd/dualrun`（Go vs NT 侧车，仅复用容差工程模式，不作策略双跑证据）；不建第二运行账。
+- **⑤ 验收**：`go build ./...` / `go vet ./...` / `gofmt -l .` 空；`go test ./pkg/... ./e2e/v3m3/... -count=1` 全绿；同输入两次结论逐字相等；`TestDualRunDiffWithinToleranceOrAttributed`、`TestDualRunUnattributedIsInconclusive`、`TestCandidateFailureDoesNotAffectAuthority`、`TestDualRunCompletionDoesNotSwitch`。破坏验证 3 条（跳过口径校验 / 超差标 consistent / 候选失败污染旧链），独立 worktree 真做。
+- **⑥ 边界**：执行与对比在本仓；控制面与日账归 orchestration；报告归 analytics；契约形状在 contracts。
+
+### CORE-V3-M3B-ACTUAL-EXPECTED · 五维实际 vs 预期成对计算 [P1] ⬜
+
+- **① 目标**：扩展 `pkg/backtest/monitor_report.go` 收尾汇总：actual = paper 执行账、expected = ForwardPaper spec / 基线，产出恰好五维 `ActualVsExpected`（设计 §4.2、§9.2 T8；D-4）。
+- **② 上下文**：五维 = returns / exposure / fills / risk / stability；形状来自 `CT-V3-M3-MONITOR-SHAPES`；既有运行期监控在 `pkg/strategy/monitor/monitor.go`（告警三态，不复用作退役状态机）；TCA / 归因归 analytics。
+- **③ 要求**：① 每维成对计算并给 `actual_ref/hash` + `expected_ref/hash`；② 任一维缺输入 ⇒ 该维 `unavailable` 且不带数值，顶层 `coverage` 按设计 §6 三态；③ `snapshot_id` / `content_hash` 按契约 canonical 复算；④ 新增只读端点供 orchestration 调度取数；⑤ 不重算 TCA。
+- **④ 约束与非目标**：不新建第二套指标；不把「没有实际成交」写成「实际=预期」；不物化第二写账；不改 analytics 冻结面。
+- **⑤ 验收**：`TestActualVsExpectedFiveDimensions`（恰好 5 维、升序）；缺成交 / 缺基线用例分别落 `unavailable`；`go test ./pkg/backtest/... -count=1` 绿。破坏验证 3 条（缺成交当 0 / 缺基线当一致 / 失败静默 ok）。
+- **⑥ 边界**：计算在本仓；调度入账归 orchestration；报告归 analytics。
+
+### CORE-V3-M3C-REVALIDATION-SOURCES · 再验证八类可观测源 [P1] ⬜
+
+- **① 目标**：为八类再验证触发提供可复核可观测源（数据快照 / 标签 / 定义 / 执行语义 / 漂移 / 成本容量 / 依赖升级 / 休眠重启），只供数不改状态（设计 §4.3、§8.4；D-5）。
+- **② 上下文**：评估器与入账归 orchestration（`ORCH-V3-M3C-REVALIDATION`）；触发形状来自 `CT-V3-M3-LIFECYCLE-SHAPES`；漂移 / 成本容量源复用既有监控与 `pkg/marketimpact`。
+- **③ 要求**：① 每类给出可观测端点或内部访问器，返回 `fired/not_fired/unavailable` + `source_ref`；② 读不到 ⇒ `unavailable` + reason，不得默认 `not_fired`；③ 源必须可复核（同输入两次 `source_ref` 与结论逐字相等）；④ 不调用任何迁移写入面。
+- **④ 约束与非目标**：不自动降权 / 暂停 / 退役；不定义业务阈值策略（阈值归 orchestration 评估器配置，本仓只供原始观测）；不写 `strategy.*` / `risk.*`。
+- **⑤ 验收**：八类各有正例 + 反例；`TestRevalidationSourcesDoNotChangeState`；破坏验证 3 条（读不到当未触发 / 观测值不稳定 / 源直接触发迁移）。
+- **⑥ 边界**：供数在本仓；评估与事件归 orchestration；状态迁移归 strategy；报告归 analytics。
+
 ## 维护本文件
 
 - 新增 task 必须按 [AGENTS.md §8.5](../AGENTS.md) 写全六字段；**六字段里必须显式引用冻结契约的路径与节号**（本代 wave-0 的冻结文本在 `docs/design/qt-decoupling/p0-round2-review.md` §8、`p0-remediation-design.md`、`adr-029-amendment-host-api-v2.md`）。
