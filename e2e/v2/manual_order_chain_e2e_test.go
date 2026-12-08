@@ -337,6 +337,14 @@ func TestManualOrderChainAdjudicated_AssertionIsLive(t *testing.T) {
 //   - 需要鉴权（401/403）⇒ 未验证（本套件不带 token）；
 //   - broker/依赖不可用（503）⇒ 未验证（这条用例本次没有证明订单链结论）。
 func TestManualOrderChain_RealStack(t *testing.T) {
+	// TP-G0-02（2026-12-09）：活栈用例改为显式 opt-in —— 默认不跑，避免
+	// 「结果取决于机器上恰好有个（可能是旧镜像的）栈在听」。要真验，设
+	// E2E_REQUIRE_STACK=1 且栈由当前提交构建。
+	if os.Getenv("E2E_REQUIRE_STACK") != "1" {
+		fmt.Println("e2e/v2: 本用例未验证任何东西 —— 需要 E2E_REQUIRE_STACK=1 且栈由当前提交构建（0 条用例执行）。")
+		t.Skip("未验证：需要 E2E_REQUIRE_STACK=1")
+	}
+
 	base := os.Getenv("E2E_ANALYSIS_BASE_URL")
 	if base == "" {
 		base = "http://localhost:8085"

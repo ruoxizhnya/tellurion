@@ -55,6 +55,18 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 
+	// TP-G0-02（2026-12-09）：活栈 e2e 改为**显式 opt-in**。
+	//
+	// 旧判据是「机器上有没有 /healthz 在听」—— 而监听者可能是别的提交构建的旧镜像
+	// （本机 tellurion-next 就常驻一个早于 base_sha 的 analysis 镜像），于是测试结果
+	// 取决于环境而非被测提交。现在默认一条都不跑：要真验，明确设 E2E_REQUIRE_STACK=1，
+	// 且栈必须由当前提交构建。这样 `go test ./...` 在无栈 / 旧栈机器上不再随环境飘。
+	if os.Getenv("E2E_REQUIRE_STACK") != "1" {
+		fmt.Println("e2e: 本套件未验证任何东西 —— 需要 E2E_REQUIRE_STACK=1 且栈由当前提交构建（0 条用例执行）。")
+		fmt.Println("     起栈后：E2E_REQUIRE_STACK=1 go test ./e2e/tests")
+		os.Exit(0)
+	}
+
 	st := probeIntegrationEnv()
 	if !st.analysisUp {
 		// 2026-12-01 收紧：以前这里是静默 exit 0，看起来像「通过」。没起栈时
@@ -510,11 +522,16 @@ func TestExecutionService_RiskRejectedOrder(t *testing.T) {
 	// 一个本栈里没有近期日线的标的：参考价查不到，裁决必然拒绝。
 	const symbol = "000000.SZ"
 	body, _ := json.Marshal(map[string]interface{}{
-		"symbol":   symbol,
-		"side":     "long",
-		"type":     "market",
-		"quantity": 100,
-		"price":    0,
+		// V3 M1 §5.3（2026-12-07）起手工单 decision_id 必填（空串 ⇒ 400
+		// decision_id_required）。给一个与 OrderPersistence 同一自洽的测试决策
+		// 身份即可；本条只验**风控拒绝路径**，断言（422 / risk_rejected /
+		// 无 order_id）不放宽。
+		"decision_id": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+		"symbol":      symbol,
+		"side":        "long",
+		"type":        "market",
+		"quantity":    100,
+		"price":       0,
 	})
 
 	client := &http.Client{Timeout: timeout}
