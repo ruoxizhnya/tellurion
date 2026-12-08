@@ -197,13 +197,19 @@ const (
 // 引用，散落成字符串迟早拼错（拼错 = 探测一张不存在的表 = 永远「不可用」）。
 const (
 	// TableOHLCV 日线行情（前复权）——本项目唯一有大量数据的表。
-	TableOHLCV = "ohlcv_daily_qfq"
-	// TableFundamentals 财报（PIT 对齐）。
+	//
+	// 前三张是 **tellurion-data 拥有的 `market.*` 表**，必须带 schema：本仓不设
+	// `search_path`，裸名会落到 `public`，而部署库里 `public` 有一批 D4 搬迁
+	// 留下的空壳同名表（实测 `public.ohlcv_daily_qfq` 0 行 / `market` 9,781 行）。
+	// 裸名探测不会报错，只会把「有数据」答成「空」——整族字段被误判不可用。
+	TableOHLCV = "market.ohlcv_daily_qfq"
+	// TableFundamentals 财报（PIT 对齐）。**这张是 core 自己的表**（`public.stock_fundamentals`，
+	// 由 `pkg/storage` 的迁移建），不归数据仓，所以保持不带 schema。
 	TableFundamentals = "stock_fundamentals"
 	// TableMarketActivity 市场活跃度（D5：换手率族，daily_basic 导入）。
-	TableMarketActivity = "market_activity"
+	TableMarketActivity = "market.market_activity"
 	// TableSectorMap 个股 → 板块映射（cs_neutralize 的 sector 分组标签来源）。
-	TableSectorMap = "stock_sector_map"
+	TableSectorMap = "market.stock_sector_map"
 )
 
 // FieldDef 是一个字段的完整声明：来源类别 + 依赖的物理数据表。

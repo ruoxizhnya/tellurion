@@ -133,8 +133,15 @@ func (s *PostgresStore) Ping(ctx context.Context) error {
 // TableHasRows 报告某张表当前是否有数据（只读可用性探测）。
 //
 // 用途：表达式字段目录要回答「已登记但源表为空」与「字段不存在」是两件事
-// （OBS-08 切片 2 的可用性层）。表名按标识符转义后拼进 SQL
-// （pgx.Identifier.Sanitize），调用方仍只应传注册表常量，不透传用户输入。
+// （OBS-08 切片 2 的可用性层）。表名可以带 schema（`market.ohlcv_daily_qfq`），
+// 两段各自按标识符转义后拼进 SQL（pgx.Identifier.Sanitize）；不带 schema 的
+// 名字保持旧行为（落到 search_path 的 public）。调用方仍只应传注册表常量，
+// 不透传用户输入。
+//
+// 为什么必须支持带 schema：本仓不设 `search_path`，而 `public` 里有一批 D4
+// 搬迁留下的**空壳同名表**（实测 `public.ohlcv_daily_qfq` 0 行 / `market` 9,781 行）。
+// 裸名探测会把「市场活跃度/板块映射明明是空的吗」答成「空」，进而把整族字段
+// 判成不可用——这是 2026-12-08 真栈验收发现并修掉的那类静默错读。
 //
 // 池未装配 / 查询失败时返回 error（fail-closed）：把「探测失败」当成
 // 「表是空的」会让字段不可用与探测故障混为一谈。
@@ -143,11 +150,21 @@ func (s *PostgresStore) TableHasRows(ctx context.Context, table string) (bool, e
 		return false, fmt.Errorf("storage: TableHasRows(%q): connection pool is not configured", table)
 	}
 	var has bool
-	query := "SELECT EXISTS (SELECT 1 FROM " + pgx.Identifier{table}.Sanitize() + " LIMIT 1)"
+	query := "SELECT EXISTS (SELECT 1 FROM " + quoteQualifiedIdentifier(table) + " LIMIT 1)"
 	if err := s.pool.QueryRow(ctx, query).Scan(&has); err != nil {
 		return false, fmt.Errorf("storage: TableHasRows(%q): %w", table, err)
 	}
 	return has, nil
+}
+
+// quoteQualifiedIdentifier 把 "schema.table" 拆成两段分别消毒；没有点号时等价于
+// 旧行为（单段标识符）。只接受一段点号（`a.b`），多段直接按整体消毒——宁可
+// 报「关系不存在」，也不拼出意料之外的 SQL。
+func quoteQualifiedIdentifier(name string) string {
+	if schema, table, ok := strings.Cut(name, "."); ok && !strings.Contains(table, ".") {
+		return pgx.Identifier{schema, table}.Sanitize()
+	}
+	return pgx.Identifier{name}.Sanitize()
 }
 
 // migrationStatements 返回 migrate() 按序执行的全部建表 DDL：基础数组 +

@@ -227,17 +227,20 @@ L1  数据层       行情 | 财务 | 产业链图谱 | 研究洞察 | 实验日
 >
 > `SVC-CORE-DATA-RETIRE` 之后，`market.*` 的 **DDL owner = `tellurion-data`**
 > （`tellurion-data:internal/schema/market.go`），本仓生产迁移里不再建这些表。
-> core 仍有**只读**依赖的裸表名只有四张，且都只出现在下列位置（**2026-12-08 起
-> 全部改成 `market.` 显式限定**：本仓不设 `search_path`，裸名会落到 `public`，
+> core 仍有**只读**依赖的表只有四张，且都只出现在下列位置（**2026-12-08 起
+> 全部带 `market.` 显式限定**：本仓不设 `search_path`，裸名会落到 `public`，
 > 而部署库里 `public.ohlcv_daily_qfq` 是 D4 搬迁留下的空壳（实测 0 行）、真数据在
-> `market.*`——裸名查询不报错，只静默返回空 bar）：
+> `market.*`——裸名查询不报错，只静默返回空 bar）。
 >
 > | 表 | core 读它的位置 | 为什么仍直读 PG（而不是走 data-service HTTP） |
 > |---|---|---|
-> | `ohlcv_daily_qfq` | `pkg/marketdata/router.go`（1d） | 回测取数主路径；本仓 `migrations/00000002` 仍保留该表 DDL（历史基线，本轮不动） |
-> | `ohlcv_minute` | `pkg/marketdata/router.go`（1m / 15m 聚合） | 分钟线是日内 warm-up 的高频输入；`tellurion-data` 的硬边界禁止「逐 bar / 逐笔的远程取数」，内网直读 PG 是唯一符合延迟预算的路径 |
-> | `stock_sector_map` | `pkg/expression` 的字段可用性探测（`sector`） | 同上：探测只查行数，不值得为它引入 HTTP 往返 |
-> | `market_activity` | `pkg/expression` 的字段可用性探测（`turnover_rate*`） | 同上 |
+> | `market.ohlcv_daily_qfq` | `pkg/marketdata/router.go`（1d）、`cmd/dualrun`（对齐门禁） | 回测取数主路径；本仓 `migrations/00000002` 仍保留该表 DDL（历史基线，本轮不动） |
+> | `market.ohlcv_minute` | `pkg/marketdata/router.go`（1m / 15m 聚合） | 分钟线是日内 warm-up 的高频输入；`tellurion-data` 的硬边界禁止「逐 bar / 逐笔的远程取数」，内网直读 PG 是唯一符合延迟预算的路径 |
+> | `market.stock_sector_map` | `pkg/expression` 的字段可用性探测（`sector`） | 同上：探测只查行数，不值得为它引入 HTTP 往返 |
+> | `market.market_activity` | `pkg/expression` 的字段可用性探测（`turnover_rate*`） | 同上 |
+>
+> ⚠️ `stock_fundamentals` **不在**上表：它是 core 自己的表（`public.stock_fundamentals`，
+> 由 `pkg/storage` 迁移建），不归数据仓，所以探测时保持不带 schema。
 >
 > 测试库（`TEST_DATABASE_DSN`）用 core 迁移搭建时不含这四张的 data 侧 DDL ⇒
 > `pkg/testenv/market_tables.go` 按 data 仓**列形状镜像**在 `market` schema 里补空表

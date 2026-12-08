@@ -38,7 +38,13 @@
 -- 窗口 2024-01-02..2024-12-31 = dualrun 默认实验窗（bh / quarterly 两条
 -- 信号流的调仓日 2024-04-01/07-01/10-08 全部落在其内）。
 
-CREATE TABLE IF NOT EXISTS public.ohlcv_daily_qfq (
+-- 表落点：**`market.` schema**（2026-12-08 起）。本仓不设 `search_path`，
+-- 而 `public.ohlcv_daily_qfq` 是 D4 搬迁留下的空壳：夹具若还建在 public，
+-- `cmd/dualrun` 读 `market.ohlcv_daily_qfq` 就会「relation does not exist」，
+-- 或者（更糟）在双表并存的库里读到 0 行、把门禁判成行情缺失。
+CREATE SCHEMA IF NOT EXISTS market;
+
+CREATE TABLE IF NOT EXISTS market.ohlcv_daily_qfq (
     symbol VARCHAR(20) NOT NULL,
     trade_date DATE NOT NULL,
     open DOUBLE PRECISION NOT NULL,
@@ -53,11 +59,11 @@ CREATE TABLE IF NOT EXISTS public.ohlcv_daily_qfq (
 );
 
 -- 幂等：同批重灌不重复插行（与 P2-1/P2-2 ETL 幂等纪律一致）。
-DELETE FROM public.ohlcv_daily_qfq
+DELETE FROM market.ohlcv_daily_qfq
 WHERE symbol IN ('000001.SZ', '600000.SH')
   AND trade_date BETWEEN '2024-01-02' AND '2024-12-31';
 
-INSERT INTO public.ohlcv_daily_qfq
+INSERT INTO market.ohlcv_daily_qfq
     (symbol, trade_date, open, high, low, close, volume, turnover, trade_days)
 WITH days AS (
     SELECT (ts)::date AS trade_date,
