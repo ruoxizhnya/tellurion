@@ -139,7 +139,7 @@ func (f fakeBarSource) DailyBars(context.Context, cengine.BacktestRequest) ([]ma
 func TestKernelImplementsEngineRunner(t *testing.T) {
 	k := NewKernel(fakeBarSource{bars: k1Bars(t)}, KernelConfig{})
 	resp, err := k.RunBacktest(context.Background(), cengine.BacktestRequest{
-		Strategy:       "unit",
+		Strategy:       WeightReplayStrategy,
 		InitialCapital: 100000,
 		StartDate:      "2026-09-01",
 		EndDate:        "2026-09-03",
@@ -152,4 +152,30 @@ func TestKernelImplementsEngineRunner(t *testing.T) {
 	assert.Len(t, resp.PortfolioValues, 3)
 	assert.GreaterOrEqual(t, resp.TotalTrades, 1)
 	assert.Greater(t, resp.TotalReturn, 0.0, "价格上行且持仓，总收益应为正")
+}
+
+// TestKernelRejectsNonWeightReplayInputs 钉住事件内核的输入边界：
+// 没有 signals 或策略名不是 weight_replay 时一律拒绝 —— 静默跑成一条现金曲线
+// 或「权重回放冒充别的策略」都是「以为在测 X 其实在测 Y」。
+func TestKernelRejectsNonWeightReplayInputs(t *testing.T) {
+	k := NewKernel(fakeBarSource{bars: k1Bars(t)}, KernelConfig{})
+
+	_, err := k.RunBacktest(context.Background(), cengine.BacktestRequest{
+		Strategy:       "momentum",
+		InitialCapital: 100000,
+		StartDate:      "2026-09-01",
+		EndDate:        "2026-09-03",
+		Signals:        k1Signals(),
+	})
+	require.Error(t, err, "非 weight_replay 策略必须拒绝")
+	assert.Contains(t, err.Error(), WeightReplayStrategy)
+
+	_, err = k.RunBacktest(context.Background(), cengine.BacktestRequest{
+		Strategy:       WeightReplayStrategy,
+		InitialCapital: 100000,
+		StartDate:      "2026-09-01",
+		EndDate:        "2026-09-03",
+	})
+	require.Error(t, err, "缺 signals 必须拒绝（否则只会产出一条现金曲线）")
+	assert.Contains(t, err.Error(), "signals")
 }

@@ -1,10 +1,12 @@
 // Package v3m1 是 V3.0 M1 的端到端用例：把 T3（PortfolioPolicy）→ T4（三跳链）→ T5
 // （风控裁决携带决策身份）串成一条**可重放**的进程内链路，并把三条边界钉成事实。
 //
-// 本包**不证明**「Batch 指标与 Event 指标一致」——core 未注册 `event_kernel`
-// （`registered kernels: [go]`），`pkg/event` 只有事件序骨架，根本不产绩效指标。
-// 任何在此断言「两侧指标一致」的用例都是造假；`TestV3M1EventKernelAbsentIsDeclared`
-// 的作用正是让这句事实变红就会失败，防止后续把 M1 写成「已一致」。
+// 本包**不证明**「Batch 指标与 Event 指标一致」——`event_kernel` 已于 K3 注册
+// （2026-12-09，K2 对拍已过），但 K3 的权威切换**未完成**：事件内核今天只消费
+// 目标权重信号流，本包也不在真栈上跑 event run。它的产物在 `k3_before` 阶段一律
+// 是 reference。任何在此断言「两侧指标一致 / 事件权威已验证」的用例都是造假；
+// `TestV3M1EventKernelRegisteredButNotAuthoritative` 的作用正是让这两句事实变红
+// 就会失败，防止后续把「已注册」写成「已获权威」。
 //
 // 跨仓的「归因」不在本仓验证：core 不能 import tellurion-analytics /
 // tellurion-orchestration（module 是单段名 `tellurion`），只能靠共享 JSON 夹具
@@ -29,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"tellurion/pkg/backtest"
 	"tellurion/pkg/event"
 	"tellurion/pkg/portfolio/policy"
 	"tellurion/pkg/portfolio/rebalance"
@@ -410,29 +413,47 @@ func TestV3M1ChainTurnoverExceededNoPartial(t *testing.T) {
 		"决策上保留的 est_turnover 必须能解释这次拒绝（估计值本身是事实）")
 }
 
-// ── 边界 3：event_kernel 缺席是声明的事实，不是省略 ───────────────────────
+// ── 边界 3：event_kernel 已注册，但未获权威（K3 未完成）──────────────────
 
-// TestV3M1EventKernelAbsentIsDeclared 把「core 没有 event_kernel」钉成事实。
+// TestV3M1EventKernelRegisteredButNotAuthoritative 把「注册 ≠ 权威」钉成事实。
 //
 // 判据来自**真实注册表**（`contracts.EngineRegistry.Names()`，装配处
-// `cmd/analysis/setup.go:249` 用的同一个类型），不是「在文件里搜字符串」。
-func TestV3M1EventKernelAbsentIsDeclared(t *testing.T) {
-	// 镜像生产装配：只注册默认 go 内核（nautilus 受 $NT_SIDECAR_ENABLED 控制，
-	// 默认不注册）。真栈证据里 400 报的正是 `registered kernels: [go]`。
+// `cmd/analysis/main.go` 用的同一个类型），不是「在文件里搜字符串」。
+//
+// 两句话必须同时成立：① 它已在注册表里（K2 对拍后挂名，`kernel:"event_kernel"`
+// 不再 400）；② 它**不是**权威——`k3_before` 阶段单跑即拒绝，显式双跑也只出
+// reference 产物。有人把 ② 改成 ①，或反过来，这条用例就红。
+func TestV3M1EventKernelRegisteredButNotAuthoritative(t *testing.T) {
+	// 镜像生产装配：go + event_kernel（nautilus 受 $NT_SIDECAR_ENABLED 控制，
+	// 默认不注册）。
 	registry := cengine.NewEngineRegistry()
 	registry.Register(cengine.DefaultKernel, goKernelStub{})
+	registry.Register(event.KernelName, goKernelStub{})
 
 	names := registry.Names()
-	require.Equal(t, []string{cengine.DefaultKernel}, names,
-		"注册集合变了：core 只注册 go 内核；新增内核必须同步这条用例与真栈证据")
-	assert.NotContains(t, names, "event_kernel", "core 不得注册 event_kernel（M1 明确不实现）")
+	require.Equal(t, []string{event.KernelName, cengine.DefaultKernel}, names,
+		"注册集合变了：生产装配必须同时有 go 与 event_kernel；增删内核必须同步这条用例")
 
-	_, err := registry.Resolve("event_kernel")
-	require.Error(t, err, "Resolve(event_kernel) 必须 fail-closed")
-	assert.True(t, errors.Is(err, cengine.ErrKernelNotRegistered), "错误必须是 ErrKernelNotRegistered")
-	assert.Contains(t, err.Error(), "registered kernels: [go]", "错误必须点名已注册集合")
+	runner, err := registry.Resolve(event.KernelName)
+	require.NoError(t, err, "K3 注册后 Resolve(event_kernel) 必须成功（不再 fail-closed）")
+	require.NotNil(t, runner)
 
-	// pkg/event 的产出只有「事件数 + 摘要」：没有撮合、没有组合状态机、没有指标。
+	// 注册 ≠ 权威：K3 的权威切换未完成前，事件内核单跑不得出数。
+	_, err = backtest.NewMetricAuthority(backtest.EngineEventKernel, false).Class(backtest.PhaseBeforeK3)
+	assert.Error(t, err, "K3 前事件内核不得单跑出数")
+
+	class, err := backtest.NewMetricAuthority(backtest.EngineEventKernel, true).Class(backtest.PhaseBeforeK3)
+	require.NoError(t, err)
+	assert.Equal(t, backtest.ArtifactReference, class,
+		"K3 前事件内核即使声明双跑，产物也只能标 reference")
+
+	legacyClass, err := backtest.NewMetricAuthority(backtest.EngineLegacyDailyBar, false).Class(backtest.PhaseBeforeK3)
+	require.NoError(t, err)
+	assert.Equal(t, backtest.ArtifactAuthoritative, legacyClass,
+		"K3 前权威仍在日频引擎 —— 注册事件内核没有改变这一条")
+
+	// pkg/event 的 `Run`（事件序骨架）产出仍只有「事件数 + 摘要」：事件内核的
+	// 绩效指标由 RunDaily + pkg/backtest/metrics 产出，不塞回这个形状。
 	result, err := event.Run(nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, result.Events)
@@ -440,7 +461,7 @@ func TestV3M1EventKernelAbsentIsDeclared(t *testing.T) {
 
 	typ := reflect.TypeOf(event.RunResult{})
 	require.Equal(t, 2, typ.NumField(),
-		"pkg/event 的产出形状变了：M1 只允许 {事件数, 摘要}；出现第三个字段就要先证明它不是绩效指标")
+		"pkg/event 的 Run 产出形状变了：它只允许 {事件数, 摘要}；出现第三个字段就要先证明它不是重复的绩效指标实现")
 	assert.Equal(t, "Events", typ.Field(0).Name)
 	assert.Equal(t, reflect.Int, typ.Field(0).Type.Kind())
 	assert.Equal(t, "Digest", typ.Field(1).Name)
@@ -486,7 +507,8 @@ func TestV3M1SameVersionAcrossEntries(t *testing.T) {
 // handshake 是 `testdata/batch_event_handshake.json` 的形状（字段序即写入序）。
 //
 // 它**只承载身份**：两侧指标字段都必须为 null——
-// M1 没有执行 Batch run（无 PG 行情栈），Event 侧更没有指标（`event_kernel` absent）。
+// M1 没有执行 Batch run（无 PG 行情栈），也没有执行 event run
+// （`event_kernel` 已注册，但 K3 权威切换未完成，本轮不跑）。
 // 填 0 是「没数据」伪装成「指标为零」，读的人会拿它当绩效结论，故两侧一律 null。
 type handshake struct {
 	DefinitionHash string          `json:"definition_hash"`
@@ -501,7 +523,7 @@ type handshake struct {
 
 // handshakeNote 是夹具的说明：前半句固定（M1 的出口措辞），后半句明说
 // 「指标缺失」不是「指标为零」，本夹具不得被读成效结论。
-const handshakeNote = "M1：两侧指标均为 null（Batch run 未执行；event_kernel absent，Event 侧本就没有指标）。" +
+const handshakeNote = "M1：两侧指标均为 null（Batch run 未执行；本轮未跑 event run —— event_kernel 已注册但 K3 权威未切换，Event 侧没有指标）。" +
 	"本夹具只承载同版本身份（definition_hash / policy_hash / run_id），供跨仓对齐用；" +
 	"analytics 的 BuildBatchEventDiff 由它自己的用例在『同引擎两口径』合成数据上验证，不消费本文件的空指标。" +
 	"把 null 读成 0 即为误读。"
@@ -527,8 +549,8 @@ func TestV3M1BatchEventHandshake(t *testing.T) {
 		DefinitionHash: decision.DefinitionHash,
 		PolicyHash:     decision.PolicyHash,
 		BatchRunID:     decision.RunID,
-		EventRunID:     "N/A: event_kernel absent",
-		// 两侧指标一律 null：M1 没跑 Batch run，Event 侧没有指标。
+		EventRunID:     "N/A: no event run in M1 (event_kernel registered, K3 authority not switched)",
+		// 两侧指标一律 null：M1 没跑 Batch run，也没有跑 event run。
 		MetricsBatch: nil,
 		MetricsEvent: nil,
 		Tolerance:    0,
@@ -556,8 +578,8 @@ func TestV3M1BatchEventHandshake(t *testing.T) {
 	assert.Equal(t, policyHash, got.PolicyHash, "夹具的 policy_hash 必须与本次 policy 逐字相等")
 	assert.True(t, isHex64(got.DefinitionHash), "definition_hash 必须是 64 位小写 hex")
 	assert.True(t, isHex64(got.PolicyHash), "policy_hash 必须是 64 位小写 hex")
-	assert.Equal(t, "N/A: event_kernel absent", got.EventRunID,
-		"event_run_id 必须逐字声明 absent——不许填一个看起来跑过的 run_id")
+	assert.Equal(t, "N/A: no event run in M1 (event_kernel registered, K3 authority not switched)", got.EventRunID,
+		"event_run_id 必须逐字声明本轮没跑 event run——不许填一个看起来跑过的 run_id")
 	require.Contains(t, string(raw), `"metrics_event": null`,
 		"metrics_event 必须逐字为 null（不许填与 metrics_batch 同值的假数）")
 	assert.Equal(t, "null", string(got.MetricsEvent), "metrics_event 解码后必须是 JSON null（不是 0、不是对象）")
@@ -566,7 +588,7 @@ func TestV3M1BatchEventHandshake(t *testing.T) {
 		"metrics_batch 必须逐字为 null：M1 未执行 Batch run，填 0 是「没数据」伪装成「指标为零」")
 	assert.Equal(t, "null", string(got.MetricsBatch), "metrics_batch 解码后必须是 JSON null（不是 0、不是对象）")
 	assert.Equal(t, float64(accepted), float64(3), "放行腿数必须是 3（该计数不落夹具，只在本用例内断言）")
-	assert.Contains(t, got.Note, "event_kernel absent", "note 必须点名 event_kernel absent")
+	assert.Contains(t, got.Note, "event_kernel 已注册", "note 必须点名 event_kernel 已注册（不是 absent，也不是已获权威）")
 	assert.Contains(t, got.Note, "读成 0 即为误读", "note 必须声明 null 不是 0（夹具不得被读成绩效结论）")
 	assert.Equal(t, 0.0, got.Tolerance)
 }

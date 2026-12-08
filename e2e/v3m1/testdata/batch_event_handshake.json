@@ -2,9 +2,9 @@
   "definition_hash": "3a71c04e9b28d5f64c0e1a2b3d4f5e60718293a4b5c6d7e8f90a1b2c3d4e5f60",
   "policy_hash": "b754c6f1e9b6af44fb1291893f6a83f13f704ed8e61b3eda9eaf056c049f1fd8",
   "batch_run_id": "run-v3m1-e2e-chain",
-  "event_run_id": "N/A: event_kernel absent",
+  "event_run_id": "N/A: no event run in M1 (event_kernel registered, K3 authority not switched)",
   "metrics_batch": null,
   "metrics_event": null,
   "tolerance": 0,
-  "note": "M1：两侧指标均为 null（Batch run 未执行；event_kernel absent，Event 侧本就没有指标）。本夹具只承载同版本身份（definition_hash / policy_hash / run_id），供跨仓对齐用；analytics 的 BuildBatchEventDiff 由它自己的用例在『同引擎两口径』合成数据上验证，不消费本文件的空指标。把 null 读成 0 即为误读。"
+  "note": "M1：两侧指标均为 null（Batch run 未执行；本轮未跑 event run —— event_kernel 已注册但 K3 权威未切换，Event 侧没有指标）。本夹具只承载同版本身份（definition_hash / policy_hash / run_id），供跨仓对齐用；analytics 的 BuildBatchEventDiff 由它自己的用例在『同引擎两口径』合成数据上验证，不消费本文件的空指标。把 null 读成 0 即为误读。"
 }

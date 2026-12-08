@@ -28,6 +28,7 @@ import (
 	"tellurion/internal/orchestrationworker"
 	"tellurion/pkg/backtest"
 	"tellurion/pkg/bootstrap"
+	"tellurion/pkg/marketdata"
 	"tellurion/pkg/persistence"
 	"tellurion/pkg/storage"
 
@@ -96,6 +97,13 @@ func run() error {
 
 	registry := contracts.NewEngineRegistry()
 	registry.Register(contracts.DefaultKernel, engine)
+
+	// K3 注册（2026-12-09）：worker 与 analysis 必须注册同一批内核，否则同一条
+	// run_spec 在两个进程里的可执行性不同。事件内核只支持 weight_replay + signals；
+	// 权威归属不变（K3 权威切换另立），此处只解决「可路由」。
+	if err := wiring.RegisterEventKernel(registry, marketdata.NewRouter(store.DB()), logger); err != nil {
+		return fmt.Errorf("register event_kernel: %w", err)
+	}
 
 	kernels := parseKernels(*kernelsFlag)
 	for _, k := range kernels {

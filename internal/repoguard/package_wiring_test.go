@@ -158,9 +158,10 @@ var unwiredPackages = map[string]string{
 	// `pkg/backtest/portfolio_chain.go` 里落了生产导入（默认实现委派
 	// `rebalance.Build`），因此本条**不应重新加回**；「装配层是否真的注入」
 	// 由 R1-2 的装配测试单独判，不再由本护栏替它兜底。
-	// 2026-12-08（V3A-10）：收紧口径后浮现的三条「只有测试导入」的包。
-	// 它们不是新问题，是原来被「测试包 import 也算导入者」遮住的事实。
-	"tellurion/pkg/event":             "事件内核 K1 骨架，当前只被 pkg/event 自身的测试与 e2e 引用；R3-1 实现 EngineRunner 并在装配处 Register(\"event_kernel\") 后删除本条",
+	// 2026-12-08（V3A-10）：收紧口径后浮现的「只有测试导入」的包——不是新问题，
+	// 是原来被「测试包 import 也算导入者」遮住的事实。
+	// `tellurion/pkg/event` 原在此列（K1 骨架只有测试引用）；2026-12-09 K3 注册后
+	// `cmd/analysis/wiring/event_kernel.go` 生产导入它，按白名单规则删除本条。
 	"tellurion/pkg/strategy/examples": "示例策略（value_momentum），生产插件注册表不包含它，仅测试用作基准策略；保留为示例资产，不接线",
 	"tellurion/pkg/testutil/scan":     "结构性护栏共用的扫描底座，消费者按定义就是各包的 `_test.go`；它不是生产能力，不进生产导入者统计",
 }

@@ -10,7 +10,7 @@ verified-by: 2026-12-08 V3.0 M4 全面收口轮（三条既有红收口：E-V44-
 >
 > 状态：`⬜ 待做` / `🔶 进行中` / `⛔ 阻塞（有未解除前置）` / `⏸ 挂起（外部依赖或已裁决暂不实施；**不计入开放项**，重开须另立单并满足该条「重开条件」）` / `❌ 作废（主任裁决不做或前提证伪；**不计完成、不计入开放项**，留裁决记录）` / `✅ 完成（附日期，随即移入归档）`
 
-> **挂起计数（判据维护，勿手改）**：§一 8 · §二 0 · §三 0 · §四 0 · §五 0 · §六 4 · §七 1 · §八 0 · §九 0 · 合计 13
+> **挂起计数（判据维护，勿手改）**：§一 8 · §二 0 · §三 0 · §四 0 · §五 0 · §六 4 · §七 2 · §八 0 · §九 0 · 合计 14
 > 口径 = 各分区内 `### ` 条目标题含 `⏸` 的条数；判据 = `internal/repoguard/tasks_census_test.go`，手改数字一位即红并点名差在哪几条。下方 2026-11-12 的「18 条」是历史审计快照，不作现状读。
 
 > **台账口径订正（2026-11-12 复核查出）**：
@@ -1616,7 +1616,7 @@ verified-by: 2026-12-08 V3.0 M4 全面收口轮（三条既有红收口：E-V44-
 - **⑥ 边界**：本条只登记「写入面未定」这一事实；M1 出口只认 `RebalanceDecision.rejected[]` + `quant.decision_ledger` 的可复核性。
 - **重开条件**：risk 仓就上述三件事给出裁决。
 
-### CORE-V3-M1-EVENT-KERNEL-ABSENT · `event_kernel` 未注册，M1 的「Batch/Event 同版本」只到装配层 + 进程内 [P1] ⛔ 2026-12-07 登记
+### CORE-V3-M1-EVENT-KERNEL-ABSENT · `event_kernel` 未注册，M1 的「Batch/Event 同版本」只到装配层 + 进程内 [P1] ✅ 2026-12-09（K3 注册完成；权威切换另立）
 
 > 来源：V3 M1 设计 §3.5；判据 `e2e/v3m1/chain_test.go` 的 `TestV3M1EventKernelAbsentIsDeclared`（把「缺」钉成会红的事实）。
 
@@ -1626,6 +1626,45 @@ verified-by: 2026-12-08 V3.0 M4 全面收口轮（三条既有红收口：E-V44-
 - **④ 约束与非目标（不做什么）**：**不注册 `event_kernel`**（没有 K2–K4 的语义就不许挂名）；**不在 core 实现事件侧绩效**；**不断言 Batch == Event**；**不把 M1 的「同版本」写成跨进程 / 真栈结论**；不引入第二套 kernel 路由。
 - **⑤ 验收（可机械执行）**：`go test ./e2e/v3m1 -run TestV3M1EventKernelAbsentIsDeclared -count=1 -v` 绿（它读的是**真实注册表** `contracts.EngineRegistry.Names()`，不是文件里搜字符串）；注册集合变成非 `[go]` 即红（新增内核必须同批改这条用例与真栈证据）。
 - **⑥ 边界**：M1 只做装配层 + 进程内；真栈 Event 权威归 M3（ADR-044 K2–K4）。
+
+**完成记录（2026-12-09，K3 注册）**：`cmd/analysis/wiring/event_kernel.go` 把事件内核接成可路由
+`EngineRunner`，`cmd/analysis/main.go` 与 `cmd/worker/main.go` 装配期 `Register("event_kernel")`——
+`kernel:"event_kernel"` 不再 400（重开条件「K2 六组对拍」已于 2026-12-09 满足，`pkg/event/parity_test.go`）。
+同时钉住三条输入边界（`pkg/event/kernel.go`）：**只接受 `strategy=weight_replay` + 非空 `signals`**
+（别的策略名会被跑成权重回放、无信号会产出一条现金曲线——两者都拒绝）；取数按 signals 的标的集合走
+进程内唯一的规范层 Router，信号标的缺任一行情即失败（缺失 ≠ 权重 0）；绩效指标由 `pkg/backtest/metrics`
+（唯一实现）补齐，成交口径声明 `same_close` + `same_close_fill` 偏差。
+`TestV3M1/V3M3/V3M4EventKernelRegisteredButNotAuthoritative` 三条用例把「注册 ≠ 权威」钉住：
+`k3_before` 阶段事件内核单跑拒绝、双跑只出 `reference`，旧日频引擎仍是唯一权威。
+**仍未完成（另立 `CORE-V3-K3-AUTHORITY-SWITCH`）**：K3 的权威切换、真栈 event run 与 `batch_event_diff` 证据。
+
+### CORE-V3-K3-AUTHORITY-SWITCH · 事件内核权威切换与 `batch_event_diff` 真跑 [P1] ⏸ 2026-12-09 登记
+
+> 来源：ADR-044 D5 的 K3 出口判据（「同一输入的权威指标只来自事件内核；旧引擎不再出现在权威字段」）；
+> V3A-09 残留的**唯一硬阻塞**（`batch_event_diff` / technical 链的 `batch_event_diff_explained`）。
+
+- **① 目标**：把权威从日频引擎切到事件内核，并用一条真实 `kernel:"event_kernel"` run 产出
+  `batch_event_diff` 证据；切换后 `engine=legacy_daily` 不得出现在权威字段。
+- **② 上下文**：注册已完成（见上一条完成记录），400 硬阻塞已解除。**但「能跑」不等于「能切」**：
+  事件内核今天只消费目标权重信号流，不执行策略 / 因子 / 表达式 / WASM——此时切权威会把所有正常
+  run 变成 `reference`（D6 不允许并行两套权威）。另外 `pkg/backtest` 的 Go 内核**不消费**
+  `RunSpec.signals`（只有 nautilus 侧车消费），所以 `batch_event_diff` 的「batch 侧」今天没有
+  「同一信号流」的执行入口——这是口径裁决，不是接线遗漏。
+  **归属裁决重开（2026-12-09）**：事件内核的绩效指标复用 `pkg/backtest/metrics`（ADR-039 唯一实现），
+  新增生产引用面 `cmd/analysis/wiring/event_kernel.go`；`internal/repoguard/analytics_impl_freeze_test.go`
+  的冻结快照同批从 3 处订正为 4 处。理由：指标公式只能有一份实现，另写一套 Sharpe 就是两份真相。
+- **③ 要求**：① 先裁定 `batch` 侧口径（同一信号流走哪条执行路径），再谈 diff；② 事件内核覆盖
+  全部策略执行路径后，才接权威标签（`run_provenance` 权威字段 + 「legacy 写权威字段即红」用例，
+  ADR-044 §6 验收 3）；③ 真栈重建镜像后跑一条 `weight_replay` event run，经 analytics
+  `POST /api/analysis/batch-event-diff` 出 `report_ref` + `report_hash`（归因四类闭集 + 证据坐标）。
+- **④ 约束与非目标**：**不并行两套权威**（ADR-044 D6）；不删旧引擎（K4 才删）；不让无 signals /
+  非 `weight_replay` 的请求进事件内核；不把「已注册」写进任何「事件权威已验证」字段。
+- **⑤ 验收（可机械执行）**：`go test ./e2e/v2 -run TestK3Authority` 全绿；新增「legacy 产物进权威
+  字段 ⇒ 校验红」破坏验证；真栈 `batch_event_diff` 报告 `conclusion` 为三态之一且 `unattributed`
+  与归因账一致（不静默降级 consistent）。
+- **⑥ 边界**：权威切换在 core；control plane / 晋级账在 orchestration；报告在 analytics；契约形状在
+  contracts。真栈重建与前向窗口行情属测试阶段，不在本条代码范围。
+
 
 ### CORE-V3-GENERATIVE-FEATURE-KNOWLEDGE-CUTOFF · 生成式特征的知识截止隔离未触发 [P2] ⏸ 2026-12-09 登记
 

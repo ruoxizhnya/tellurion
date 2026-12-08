@@ -1,0 +1,198 @@
+package wiring
+
+// event_kernel.go —— 事件内核的生产装配（K3 注册，ADR-044 K1/K2 已完成）。
+//
+// 两件事，各自只有一处实现：
+//
+//  1. **取数**：`event.BarSource` 的生产实现——按 `BacktestRequest.Signals` 的
+//     标的集合，从进程内唯一的规范层 Router 取日线并装配成 `market.MarketBar`。
+//     口径声明走 `marketdata.BarAssembler`（单位 / 频率 / 复权 / 交易状态由源
+//     声明，装配层不猜）。
+//  2. **指标补齐**：事件内核只产权益曲线与成交；绩效指标按 ADR-039 由
+//     `pkg/backtest/metrics` 这**唯一实现**计算后填进 `BacktestResponse`。
+//     不在这里另写一套公式——两套公式就会有两套 Sharpe。
+//
+// 权威归属不在本文件：K3 的权威切换要求事件内核覆盖全部策略执行路径，而它今天
+// 只消费目标权重信号流。它的产物在 `k3_before` 阶段只能作 reference（见
+// `pkg/backtest/metric_authority.go`）。注册 ≠ 权威，两件事分开算。
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/rs/zerolog"
+	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
+	cengine "github.com/ruoxizhnya/tellurion-contracts/engine"
+
+	"tellurion/pkg/backtest"
+	"tellurion/pkg/backtest/metrics"
+	"tellurion/pkg/event"
+	"tellurion/pkg/marketdata"
+)
+
+// routeDateLayout 是 RunSpec 的日期形状（wire 上一直是 YYYY-MM-DD）。
+const routeDateLayout = "2006-01-02"
+
+// eventBarSource 从规范层 Router 取日线，装配成事件内核的输入。
+//
+// 取数面声明为 `marketdata.BarReader`（`*marketdata.Router` 天然满足）：
+// 生产注入 Router，测试注入内存源，两者走同一段装配逻辑。
+type eventBarSource struct {
+	router marketdata.BarReader
+	asm    *marketdata.BarAssembler
+}
+
+// DailyBars 实现 `event.BarSource`。
+//
+// 标的集合取自 `Signals`（能成交的标的只可能是被给了权重的那些）；某个信号
+// 标的在窗口内**一条 bar 都没有**即拒绝——静默跳过会让「取不到行情」与
+// 「权重就是 0」在结果里无法区分。
+func (s *eventBarSource) DailyBars(ctx context.Context, req cengine.BacktestRequest) ([]market.MarketBar, error) {
+	start, err := time.Parse(routeDateLayout, req.StartDate)
+	if err != nil {
+		return nil, fmt.Errorf("event_kernel: start_date=%q 不是 %s: %w", req.StartDate, routeDateLayout, err)
+	}
+	end, err := time.Parse(routeDateLayout, req.EndDate)
+	if err != nil {
+		return nil, fmt.Errorf("event_kernel: end_date=%q 不是 %s: %w", req.EndDate, routeDateLayout, err)
+	}
+
+	symbols := signalSymbols(req.Signals)
+	var out []market.MarketBar
+	for _, sym := range symbols {
+		bars, err := s.asm.Load(ctx, s.router, sym, start, end)
+		if err != nil {
+			return nil, fmt.Errorf("event_kernel: 取 %s 的日线失败: %w", sym, err)
+		}
+		if len(bars) == 0 {
+			return nil, fmt.Errorf("event_kernel: 信号标的 %s 在 %s..%s 内没有任何日线 bar —— 缺行情拒绝推进（缺失 ≠ 权重 0）",
+				sym, req.StartDate, req.EndDate)
+		}
+		out = append(out, bars...)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("event_kernel: signals 里没有任何标的，无法取数")
+	}
+	return out, nil
+}
+
+// signalSymbols 返回 signals 里出现过的标的（去重并按字典序，取数序确定）。
+func signalSymbols(signals []cengine.SignalWeight) []string {
+	seen := make(map[string]struct{}, len(signals))
+	out := make([]string, 0, len(signals))
+	for _, s := range signals {
+		if _, ok := seen[s.Symbol]; ok {
+			continue
+		}
+		seen[s.Symbol] = struct{}{}
+		out = append(out, s.Symbol)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// eventMetricsRunner 在事件内核的权益曲线 / 成交之上补齐绩效指标。
+//
+// 事件内核按**当日 bar 收盘**成交，所以回报口径是 `same_close`，并如实带上
+// `same_close_fill` 偏差（口径名与偏差名都走 contracts 的单一实现，不手拼）。
+type eventMetricsRunner struct {
+	kernel *event.Kernel
+}
+
+var _ cengine.EngineRunner = (*eventMetricsRunner)(nil)
+
+// RunBacktest 执行事件内核并补齐指标。
+func (r *eventMetricsRunner) RunBacktest(ctx context.Context, req cengine.BacktestRequest) (*cengine.BacktestResponse, error) {
+	resp, err := r.kernel.RunBacktest(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	start, err := time.Parse(routeDateLayout, req.StartDate)
+	if err != nil {
+		return nil, fmt.Errorf("event_kernel: start_date=%q 不是 %s: %w", req.StartDate, routeDateLayout, err)
+	}
+	end, err := time.Parse(routeDateLayout, req.EndDate)
+	if err != nil {
+		return nil, fmt.Errorf("event_kernel: end_date=%q 不是 %s: %w", req.EndDate, routeDateLayout, err)
+	}
+
+	// 三态：nil = 未提供 ⇒ 进程默认（与 go 内核同一常量）；显式 0 = 0%。
+	riskFree := backtest.DefaultRiskFreeRate
+	if req.RiskFreeRate != nil {
+		riskFree = *req.RiskFreeRate
+	}
+	res := metrics.GenerateBacktestResult(resp.PortfolioValues, resp.Trades, riskFree, start, end, req.InitialCapital)
+
+	resp.TotalReturn = res.TotalReturn
+	resp.AnnualReturn = res.AnnualReturn
+	resp.SharpeRatio = res.SharpeRatio
+	resp.SortinoRatio = res.SortinoRatio
+	resp.MaxDrawdown = res.MaxDrawdown
+	if res.MaxDrawdownDate != nil {
+		resp.MaxDrawdownDate = res.MaxDrawdownDate.Format(routeDateLayout)
+	}
+	resp.WinRate = res.WinRate
+	resp.TotalTrades = res.TotalTrades
+	resp.WinTrades = res.WinTrades
+	resp.LoseTrades = res.LoseTrades
+	resp.AvgHoldingDays = res.AvgHoldingDays
+	resp.CalmarRatio = res.CalmarRatio
+
+	// 成交时点口径：事件内核按当日 bar 收盘成交。声明口径与偏差都由
+	// contracts 的 FillTiming 给出，不在这里写字符串。
+	resp.FillTiming = string(cengine.FillTimingSameClose)
+	resp.KnownBias = append(resp.KnownBias, cengine.FillTimingSameClose.KnownBiases()...)
+	return resp, nil
+}
+
+// NewEventKernelRunner 用进程内的规范层 Router 构造事件内核执行器。
+//
+// router 为 nil 即拒绝：静默返回一个「取不到任何行情」的内核，会让每次
+// event run 都变成一条空曲线。
+func NewEventKernelRunner(router *marketdata.Router) (cengine.EngineRunner, error) {
+	if router == nil {
+		return nil, fmt.Errorf("event_kernel: marketdata.Router 未装配 —— 事件内核没有取数通道")
+	}
+	asm, err := newEventBarAssembler()
+	if err != nil {
+		return nil, fmt.Errorf("event_kernel: 行情源口径装配失败: %w", err)
+	}
+	kernel := event.NewKernel(&eventBarSource{router: router, asm: asm}, event.KernelConfig{})
+	return &eventMetricsRunner{kernel: kernel}, nil
+}
+
+// newEventBarAssembler 声明事件内核的行情源口径（日线前复权，CNY/share + share）。
+// 抽成函数只为让测试用同一份声明构造装配器 —— 测试和生产各写一份口径就是两份真相。
+func newEventBarAssembler() (*marketdata.BarAssembler, error) {
+	return marketdata.NewBarAssembler(marketdata.BarSourceSpec{
+		// 取数路径是 Router（规范层），源名不写物理表名：直读物理表另有护栏，
+		// 这里写 "ohlcv_daily_qfq" 会被 canonical_layer 探针误判为绕过规范层。
+		Name:          "canonical_daily_qfq",
+		Frequency:     market.Freq1d,
+		PriceUnit:     market.PriceUnitCNYPerShare,
+		VolumeUnit:    market.VolumeUnitShare,
+		AdjustFactor:  1.0,
+		TradingStatus: market.TradingStatusTrading,
+	})
+}
+
+// RegisterEventKernel 把事件内核登记进内核路由注册表（装配期一次）。
+//
+// 登记的是「可路由」，不是「权威」：K3 权威切换未完成前，事件内核的产物只
+// 能作 reference（ADR-044 D6）。日志把这两件事分开写，避免读者把注册读成切换。
+func RegisterEventKernel(reg *cengine.EngineRegistry, router *marketdata.Router, logger zerolog.Logger) error {
+	runner, err := NewEventKernelRunner(router)
+	if err != nil {
+		return err
+	}
+	reg.Register(event.KernelName, runner)
+	logger.Info().
+		Str("kernel", event.KernelName).
+		Str("strategy", event.WeightReplayStrategy).
+		Str("authority", "reference").
+		Msg("event_kernel registered (K1/K2 complete) — only strategy=weight_replay with signals; " +
+			"authority stays with the legacy daily-bar engine until the K3 authority switch (ADR-044 D6)")
+	return nil
+}

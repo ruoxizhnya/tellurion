@@ -8,9 +8,10 @@
 //  3. **跑完不切换**：双跑完成（即使结论 `consistent`）不产生任何权威切换 —— 切换
 //     是 orchestration + 人类裁决的独立记录（D-2），core 侧没有这条出口。
 //
-// 本包**不证明**「event_kernel 已验证」：core 只注册 go 内核，`pkg/event` 只有事件序
-// 骨架。`TestV3M3EventKernelAbsentIsDeclared` 与 v3m1 的同名判据等价，作用是让
-// 「双跑一致」被误读成「事件权威已验证」时立刻变红。
+// 本包**不证明**「event_kernel 已验证」：`event_kernel` 已注册（K3，2026-12-09），
+// 但 K3 权威切换未完成，它的产物只作 reference；双跑一致 ≠ 事件权威已验证。
+// `TestV3M3EventKernelRegisteredButNotAuthoritative` 与 v3m1 的同名判据等价，
+// 作用是让「双跑一致」被误读成「事件权威已验证」时立刻变红。
 package v3m3
 
 import (
@@ -27,6 +28,7 @@ import (
 	cdualrun "github.com/ruoxizhnya/tellurion-contracts/dualrun"
 	cengine "github.com/ruoxizhnya/tellurion-contracts/engine"
 
+	"tellurion/pkg/backtest"
 	"tellurion/pkg/backtest/dualrun"
 	"tellurion/pkg/event"
 )
@@ -501,27 +503,34 @@ func TestDualRunDeterministicAcrossRuns(t *testing.T) {
 	assert.Equal(t, firstSink.evidence[0].ReportHash, secondSink.evidence[0].ReportHash)
 }
 
-// ── 边界：event_kernel 缺席是声明的事实（与 v3m1 等价）───────────────
+// ── 边界：event_kernel 已注册，但未获权威（与 v3m1 等价）───────────────
 
-// TestV3M3EventKernelAbsentIsDeclared 把「core 没有 event_kernel」钉成事实。
+// TestV3M3EventKernelRegisteredButNotAuthoritative 把「注册 ≠ 权威」钉成事实。
 //
 // 判据来自**真实注册表**（`contracts.EngineRegistry`，生产装配用的是同一个类型），
 // 不是「在文件里搜字符串」。双跑结论 `consistent` 只说明两链在声明容差内一致，
-// 不说明事件权威已验证 —— 后者今天不存在。
-func TestV3M3EventKernelAbsentIsDeclared(t *testing.T) {
+// 不说明事件权威已验证 —— K3 权威切换今天未完成，事件内核产物一律 reference。
+func TestV3M3EventKernelRegisteredButNotAuthoritative(t *testing.T) {
 	registry := cengine.NewEngineRegistry()
 	registry.Register(cengine.DefaultKernel, goKernelStub{})
+	registry.Register(event.KernelName, goKernelStub{})
 
 	names := registry.Names()
-	require.Equal(t, []string{cengine.DefaultKernel}, names,
-		"注册集合变了：core 只注册 go 内核；新增内核必须同步这条用例与真栈证据")
-	assert.NotContains(t, names, "event_kernel", "core 不得注册 event_kernel")
+	require.Equal(t, []string{event.KernelName, cengine.DefaultKernel}, names,
+		"注册集合变了：生产装配必须同时有 go 与 event_kernel；增删内核必须同步这条用例")
 
-	_, err := registry.Resolve("event_kernel")
-	require.Error(t, err, "Resolve(event_kernel) 必须 fail-closed")
-	assert.True(t, errors.Is(err, cengine.ErrKernelNotRegistered), "错误必须是 ErrKernelNotRegistered")
+	_, err := registry.Resolve(event.KernelName)
+	require.NoError(t, err, "K3 注册后 Resolve(event_kernel) 必须成功")
 
-	// pkg/event 的产出只有「事件数 + 摘要」：没有撮合、没有组合状态机、没有指标。
+	// 注册 ≠ 权威：K3 前事件内核单跑拒绝，双跑也只出 reference。
+	_, err = backtest.NewMetricAuthority(backtest.EngineEventKernel, false).Class(backtest.PhaseBeforeK3)
+	assert.Error(t, err, "K3 前事件内核不得单跑出数")
+	class, err := backtest.NewMetricAuthority(backtest.EngineEventKernel, true).Class(backtest.PhaseBeforeK3)
+	require.NoError(t, err)
+	assert.Equal(t, backtest.ArtifactReference, class, "K3 前事件内核产物只能是 reference")
+
+	// pkg/event 的 `Run` 产出只有「事件数 + 摘要」；绩效指标由 RunDaily +
+	// pkg/backtest/metrics 产出，不在这个形状里重复实现。
 	result, err := event.Run(nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, result.Events)
@@ -529,7 +538,7 @@ func TestV3M3EventKernelAbsentIsDeclared(t *testing.T) {
 
 	typ := reflect.TypeOf(event.RunResult{})
 	require.Equal(t, 2, typ.NumField(),
-		"pkg/event 的产出形状变了：只允许 {事件数, 摘要}；出现第三个字段就要先证明它不是绩效指标")
+		"pkg/event 的 Run 产出形状变了：只允许 {事件数, 摘要}；出现第三个字段就要先证明它不是重复实现")
 	assert.Equal(t, "Events", typ.Field(0).Name)
 	assert.Equal(t, "Digest", typ.Field(1).Name)
 }

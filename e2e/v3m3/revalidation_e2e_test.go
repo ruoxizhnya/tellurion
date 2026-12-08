@@ -26,8 +26,9 @@
 //
 // ─── 不重复的边界 ─────────────────────────────────────────────────
 //
-// `event_kernel = absent` 已由同包 M3a 的 `TestV3M3EventKernelAbsentIsDeclared`
-// （与 `e2e/v3m1` 同名判据等价）钉住，本文件不再复制。
+// `event_kernel`「已注册但未获权威」已由同包 M3a 的
+// `TestV3M3EventKernelRegisteredButNotAuthoritative`（与 `e2e/v3m1` 同名判据等价）钉住，
+// 本文件不再复制。
 package v3m3
 
 import (

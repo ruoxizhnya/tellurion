@@ -3916,6 +3916,12 @@ When an execution port is attached, the engine can run in "paper trading" mode w
 - **注册表**：`contracts.EngineRegistry`（`Register` / `Resolve`）是内核路由的唯一实现。
   注册仅发生在**装配期**（无热插拔）；`Resolve` 可并发。同步 handler（`POST /api/backtest`
   旧格式）、异步 job（`pkg/backtest/job`）、batch 编排统一经 `Resolve` 取 runner。
+- **已注册内核（2026-12-09）**：① `go`——默认内核，K3 前的唯一权威；② `event_kernel`——K3 注册
+  （K2 六组制度对拍已过）：**只接受 `strategy=weight_replay` + 非空 `signals`**，行情按 signals
+  的标的集合经进程内规范层 Router 取日线，绩效指标由 `pkg/backtest/metrics` 补齐，成交口径
+  `same_close`；`k3_before` 阶段它的产物只能作 `reference`（K3 权威切换未完成，见
+  `CORE-V3-K3-AUTHORITY-SWITCH`）；③ `nautilus`——NT 侧车，受 `$NT_SIDECAR_ENABLED` 控制，
+  默认不注册。
 - **fail-closed（零静默回退）**：未注册/空名内核 → `Resolve` 返回
   `ErrKernelNotRegistered`，message 点名被拒内核与已注册集合。同步路径映射 400；异步 job
   终态 `failed` + `error_msg` 点名内核；两者都不得回退 go —— 防「以为在测 NT 其实在测 Go」。

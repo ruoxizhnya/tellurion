@@ -327,7 +327,7 @@ func v1Elements() []championEvidenceElement {
 			Label:       "事件引擎（K1 两次 run 逐位一致，I-V44.P3）",
 			Status:      evidence.StatusAbsent,
 			TestCommand: "go test ./e2e/v2 -run TestK3Authority -v（进程内，非真栈）",
-			Missing:     "真栈不可达（" + v1EvidenceRealStackFile + " §4）：kernel:\"event_kernel\" → 400 kernel not registered（registered kernels: [go]），真栈没有可执行事件内核；进程内 TestK3Authority 只证度量权威标签，不能当事件引擎的真栈证据。真栈可证的只是同一输入两次 run 逐位一致（确定性），不等于事件内核权威",
+			Missing:     "真栈不可达（" + v1EvidenceRealStackFile + " §4）：event_kernel 已于 K3 注册（2026-12-09，K2 六组制度对拍已过，`kernel:\"event_kernel\"` 不再 400），但本归档未重建镜像、未在真栈跑 event run，且 K3 权威切换未完成 —— 事件内核产物目前只作 reference；进程内 TestK3Authority 只证度量权威标签与可重放性，不能当事件内核的真栈/权威证据。缺的不是接线，是「真栈 event run + 权威切换」两件证据",
 		},
 		{
 			Element:     v1ElementRiskFirewall,
