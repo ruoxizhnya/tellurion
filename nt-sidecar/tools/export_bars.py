@@ -61,7 +61,7 @@ DEFAULT_VENUE = "SIM"
 # renamed the canonical field but the SELECT kept the physical name).
 QUERY = """
 SELECT symbol, trade_date AS date, open, high, low, close, volume
-FROM ohlcv_daily_qfq
+FROM market.ohlcv_daily_qfq
 WHERE symbol = ANY(%s)
   AND trade_date BETWEEN %s AND %s
 ORDER BY symbol, trade_date
