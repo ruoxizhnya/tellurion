@@ -3477,7 +3477,7 @@ GET  /api/pipeline/jobs/:id       - Get specific pipeline job result
 
 ### 7. Forward Paper Day Runner（`cmd/paperday`，port 8086）✅ *Implemented — V3 M2 T8（2026-12-08）*
 
-V3 M2 C-5（[`tellurion-docs:docs/design/v3-0-m2-implementation-design.md`](../tellurion-docs/docs/design/v3-0-m2-implementation-design.md)
+V3 M2 C-5（`tellurion-docs:docs/design/v3-0-m2-implementation-design.md`
 §2）的**最小日循环 runner**：单账户 / 单策略 / **无成交** / 日频 / 按日幂等。
 **不接真钱、不接 XTP**；`PaperSession`（历史回放）与 `LiveEngine`（无生产装配）
 都**不用**，本节是独立的最小实现。
@@ -3551,8 +3551,8 @@ cost_drift、期末持仓由 trades 净量近似（含停牌/分红期间的真�
 
 **端口与 env**：默认 `:8086`（`-addr` / `PAPER_ADDR` 覆盖）。⚠️ 8086 也是
 ai-service（ADR-036 G0，agent 仓）——本地并行起栈用 `-addr` 错开；正式接线由
-T9/运维单经 `CORE_PAPER_URL` 指到本服务，端口冲突在部署单裁决（本单不动
-`deploy/docker-compose.yml`）。
+T9/运维单经 `CORE_PAPER_URL` 指到本服务，端口冲突在部署单裁决（本单不动根目录
+`docker-compose.yml`）。
 
 | env / flag | 必配 | 说明 |
 |---|---|---|
@@ -3568,7 +3568,7 @@ T9/运维单经 `CORE_PAPER_URL` 指到本服务，端口冲突在部署单裁�
 
 ### 8. Paper Actual vs Expected（`cmd/paperday`，只读端点）✅ *Implemented — V3 M3b T8（2026-12-08）*
 
-五维「实际 vs 预期」的 core 侧计算与只读取数（[`tellurion-docs:docs/design/v3-0-m3-implementation-design.md`](../tellurion-docs/docs/design/v3-0-m3-implementation-design.md)
+五维「实际 vs 预期」的 core 侧计算与只读取数（`tellurion-docs:docs/design/v3-0-m3-implementation-design.md`
 §4.2 / §6 / §9.2 T8；裁决 D-4）。**计算在本仓，调度入账归 orchestration（T10），
 报告归 analytics（T9）**；本端点不重算 TCA / 归因。
 
@@ -3633,7 +3633,7 @@ POST /api/paper/actual-vs-expected
 
 ### 9. Paper Revalidation Sources（`cmd/paperday`，只读端点）✅ *Implemented — V3 M3c T13（2026-12-08）*
 
-再验证触发的**八类可观测源**（[`tellurion-docs:docs/design/v3-0-m3-implementation-design.md`](../tellurion-docs/docs/design/v3-0-m3-implementation-design.md)
+再验证触发的**八类可观测源**（`tellurion-docs:docs/design/v3-0-m3-implementation-design.md`
 §4.3 / §6 / §8.4；裁决 D-5）。**本端点只供数、不改状态**：评估与事件入账归 orchestration
 （`ORCH-V3-M3C-REVALIDATION`），状态迁移归 strategy，报告归 analytics。阈值与 baseline
 全部归 orchestration 配置 —— 本仓只做机械比较（字符串 / 版本不等、活动间隔超阈值）。
