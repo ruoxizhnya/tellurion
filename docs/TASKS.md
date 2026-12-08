@@ -1694,6 +1694,23 @@ verified-by: 2026-12-07 V3.0 M1 core 腿边界登记（§七 三条：`CORE-V3-M
 - **验收证据**：`go build ./...` / `go vet ./...` / `gofmt -l .` 全绿；`go test ./pkg/revalidation/... ./cmd/paperday/... -count=1` 通过（八类正反例表 + `TestRevalidationSourcesDoNotChangeState` + 同输入两次逐字相等 + 严格解码 400）；破坏验证 3 条均在独立 worktree 做（读不到改 `not_fired` ⇒ 红；`source_ref` 混入 map 序 ⇒ 幂等用例红；端点内写一次状态 ⇒ 只读用例红），还原后复跑绿。
 - **封闭边界**：`dormant_restart` 的活动水位是**全局**的（core 无 definition → paper 映射），`fired` 判据是 baseline 记录的定义活动时刻距 `observed_at` 超阈值，水位只作旁证；无 `definition→paper` 映射是已登记边界。
 
+### CORE-V3-M3-EXIT-E2E · M3b/M3c 负结论端到端腿（core 腿 T15a；docs 收口 T15b 另记）[P0] ✅ 2026-12-08（dea167d）
+
+- **① 目标**：在 core 落「**策略 / 定义侧失败，但平台仍可用**」的端到端判据：八类再验证源与五维监控在缺输入时如实 `unavailable`，**不折成** present / not_fired / 0 / ok，且不 panic、不报错、不产生任何状态写（设计 §4.2 / §4.3 / §6 / §8.4 / §9.2 T8 / §9.3 T13 / §9.3 T15；D-4 / D-5）。
+- **② 上下文**：纯计算腿已就位 —— `pkg/revalidation.Build`（八类源，零 I/O、不读时钟，`observed_at` 注入）、`pkg/backtest.BuildActualVsExpected`（五维成对，契约 `monitor.ActualVsExpected`）。M3a 的 `e2e/v3m3/dual_run_test.go` 已给出同包进程内 e2e 风格与 `event_kernel=absent` 的 `TestV3M3EventKernelAbsentIsDeclared`。契约形状：`tellurion-contracts/monitor`（`ActualVsExpected` / `Dimension` / `Coverage`）与 `dualrun.Dimension` 五值词表；wire 见 `docs/SPEC.md` §8 / §9。
+- **③ 要求**：① 八类源全缺 ⇒ `sources` 恰好 8 条、顺序与 `revalidation.Kinds` 逐位一致、每条 `state=unavailable` 且 `Reason` 非空、`SourceRef` 为空，**不得**出现 `not_fired`；② 部分源可观测 + 定义侧失败 ⇒ 可比源按机械比较得 fired / not_fired（带坐标），`definition_changed` / `drift_detected` / `execution_semantics_changed` / `cost_capacity_invalid` 如实 unavailable，整体仍是合法响应（wire 严格解码通过）；③ M3b 五维：实际侧缺成交 / 预期侧缺基线 ⇒ 该维 `unavailable` + reason 且不带数值、顶层 `coverage=unavailable`（不得 complete / ok），其余四维照常 present + within / exceeded；缺维指标进 `unresolved`；④ 只读：链路入参无 interface / func / chan / unsafe 写注入点，同输入两次输出逐字节相等（含派生指纹）。
+- **④ 约束与非目标（不做什么）**：**不改** `pkg/revalidation` 与 `pkg/backtest` 的实现语义（本单只加 e2e 与台账）；不新增依赖、不要求 PG / DSN / 网络；不复制 `cmd/paperday` 的 HTTP 面单测（那里已有 `TestRevalidationSourcesDoNotChangeState` / `TestPaperdayActualVsExpectedMissingActualIsNotZero`）；不重复 `event_kernel=absent` 判据；不把「某一维读不到」升格成「平台不可用」。
+- **⑤ 验收（可机械执行）**：`go build ./...` / `go vet ./...` / `gofmt -l .`（必须空）；`go test ./e2e/v3m3/... -count=1` 全绿；`go test ./pkg/revalidation/... ./pkg/backtest/... -count=1` 绿（`pkg/backtest` 无 DSN 时 5 条库侧用例 fail-loud 属 HEAD 既有，`SKIP_DB_TESTS=1` 下全绿）。破坏验证 2 条（独立 worktree：`unavailable → not_fired` ⇒ 红；`unavailable` 抹掉 reason（只留结构）⇒ 红），逐字节还原 + SHA256 一致后复绿。
+- **⑥ 边界**：本条只验计算链的负结论与只读性；HTTP 面 / 真栈 / 跨仓（orchestration 评估器、analytics 报告）不在本单。T15b（docs 收口：出口 4 条映射、看板、设计偏差回写）另记。
+
+**完成记录（2026-12-08，core 腿 T15a，`dea167d`）**
+
+- **落地位置**：`e2e/v3m3/revalidation_e2e_test.go`（进程内纯函数链路，零 DB / 零网络 / 零新依赖）。四条用例：`TestRevalidationAllSourcesMissingAreEightUnavailable`、`TestRevalidationPartialObservationsKeepPlatformUsable`、`TestActualVsExpectedNegativeConclusionDoesNotFoldToZero`（子例「实际侧缺成交」「预期侧缺基线」）、`TestV3M3ChainsWriteNoState`。
+- **偏差（HTTP 面 vs 纯函数链路）**：`cmd/paperday` 是 `package main`，测试无法 import，故 HTTP 面走不通；只读端点侧行为已由 `cmd/paperday` 既有单测覆盖，本单不重复。e2e 因此选择纯函数链路，`TestV3M3ChainsWriteNoState` 用「入参类型无 interface / func / chan / unsafe」+「同输入两次逐字节相等」两道机械判据替代 store 计数（纯函数无 store 可注入）。
+- **验收证据**：`go build ./...` / `go vet ./...` / `gofmt -l .` 全绿；`go test ./e2e/v3m3/... -count=1` → `ok tellurion/e2e/v3m3 0.059s`（含 M3a 六条 + 本单四条）；`go test ./pkg/revalidation/... -count=1` → ok；`pkg/backtest` 无 DSN 时 5 条库侧用例 fail-loud（`breaker_observer_db_test.go` ×3 / `provenance_db_test.go` / `turnover_recorder_db_test.go`，HEAD 既有），`SKIP_DB_TESTS=1` 下 `ok tellurion/pkg/backtest 11.596s`。
+- **破坏验证（独立 worktree `..\wt-core-m3e2e` @ `dea167d`，2/2 红后逐字节还原）**：M1 在 `Build` 里把 `StateUnavailable` 折成 `StateNotFired` ⇒ `TestRevalidationAllSourcesMissingAreEightUnavailable` + `TestRevalidationPartialObservationsKeepPlatformUsable` 双红；M2 只留 `state=unavailable`、抹掉 `Reason`（结构在、理由没了，证明用例不是存在性检查）⇒ 两条用例红在「必须写明为什么读不到」。两次还原后 `revalidation.go` SHA256 = `F665BBEDDB004D4604DD53D7EA465156EEABD8AA07C497923BBD347C039A2516`（与改坏前逐字节一致）、`git status` 干净、`go test ./e2e/v3m3/` 复绿。
+- **未做 / 未验证**：未上真栈（无 DSN）；未跑 `-race`；未跑 CI；未跨仓联调（orchestration 评估器 / analytics 报告）；未新增表 / 端点 / 契约字段。
+
 ## 维护本文件
 
 - 新增 task 必须按 [AGENTS.md §8.5](../AGENTS.md) 写全六字段；**六字段里必须显式引用冻结契约的路径与节号**（本代 wave-0 的冻结文本在 `docs/design/qt-decoupling/p0-round2-review.md` §8、`p0-remediation-design.md`、`adr-029-amendment-host-api-v2.md`）。
