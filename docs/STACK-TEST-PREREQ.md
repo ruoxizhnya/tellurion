@@ -181,6 +181,35 @@ risk 侧 `POST /api/risk/resolve` 返回同一个 `risk_rules_hash`，证明该�
 `BUILD_COMMIT`；不传这个 build-arg 的镜像仍会显示 `devel`，那是
 `CORE-V2-P1A-ENGINE-VERSION-STAMP` 的另一单，不要在本复现里绕过。
 
+### 4.6 data-service 在 `TUSHARE_TOKEN` 有值时拒起（2026-12-08 实测，外仓 bug）
+
+`tellurion-data` HEAD `3f1c445` 启动即退出：
+
+```text
+data-service wiring failed: ingest: required numeric field has no declared unit:
+tushare_macro.macro_series.value is required but declares no unit
+(undetermined; refusing to default to share/yuan …)
+```
+
+原因：`DATA-SCHEMA-UNIT-GATE`（data `759b7b3`）要求必填数值列声明单位，而
+`tushare_macro` 的 schema 里 `value` 是必填 float、没有 `Unit`。**这是 data 仓的缺陷，
+不是配置错**；单位口径要按宏观序列逐条决定，不能在本仓绕过。
+
+在本机 `.env` 带真 token 的情况下，起栈前用**临时覆盖层**显式清空该键（只影响
+隔离栈，宏传输不装、读面照常）：
+
+```yaml
+# %TEMP%\v3-data-notoken.override.yml
+services:
+  data-service:
+    environment:
+      TUSHARE_TOKEN: ""
+```
+
+再按 §2 ④ 起栈时多叠一份 `-f "$env:TEMP\v3-data-notoken.override.yml"`。
+注意 `$env:TUSHARE_TOKEN=""` **不生效**（compose 会回落 `.env` 的值），必须走覆盖层。
+
+
 ## 5. 综合测试端点矩阵（2026-11-12 实测，空库 + mock 通道）
 
 | 方法 | 路径 | 实测 | 说明 |
