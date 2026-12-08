@@ -706,3 +706,135 @@ func TestClient_ClaimReturnsNilWhenQueueEmpty(t *testing.T) {
 		t.Fatalf("Claim = %+v / %v", job, err)
 	}
 }
+
+// ---------- V-40.P3 执行期口径核对 ----------
+
+// caliberRunner 暴露引擎的实际口径读口（成本 + seed），并可断言是否真被调用。
+type caliberRunner struct {
+	resp       *contracts.BacktestResponse
+	slippage   float64
+	commission float64
+	seed       int64
+	called     bool
+}
+
+func (r *caliberRunner) RunBacktest(context.Context, contracts.BacktestRequest) (*contracts.BacktestResponse, error) {
+	r.called = true
+	return r.resp, nil
+}
+func (r *caliberRunner) EffectiveCostCaliber() (float64, float64) { return r.slippage, r.commission }
+func (r *caliberRunner) EffectiveSeed() int64                     { return r.seed }
+
+// verificationSink 记录成功执行路径写出的三态结论（读 ctx 里的 verified/unverifiable）。
+type verificationSink struct{ got []string }
+
+func (s *verificationSink) Save(ctx context.Context, _ *contracts.BacktestResponse) error {
+	s.got = append(s.got, resultVerificationFrom(ctx))
+	return nil
+}
+
+type faceRow struct{ runID, status, verification string }
+
+type fakeFace struct{ rows []faceRow }
+
+func (f *fakeFace) SaveBacktestResult(_ context.Context, runID, resultStatus string, _ []byte, verification string, _ persistence.GateOrderIdentity) error {
+	f.rows = append(f.rows, faceRow{runID, resultStatus, verification})
+	return nil
+}
+
+func newCaliberExecutor(runner contracts.EngineRunner, sink ResultSink, face ResultFaceStore) *Executor {
+	return &Executor{
+		RunnerFor: func(string) (contracts.EngineRunner, error) { return runner, nil },
+		Sink:      sink,
+		Face:      face,
+		Timeout:   2 * time.Second,
+	}
+}
+
+// 协议冻结佣金 0.0003，引擎实际 0.0005 ⇒ 必须在执行前拒跑，且不产出正常结果。
+func TestExecute_CostDriftRefusedPreRun(t *testing.T) {
+	runner := &caliberRunner{
+		resp:       &contracts.BacktestResponse{ID: "bt-drift", Status: contracts.StatusCompleted},
+		slippage:   0.001,
+		commission: 0.0005,
+	}
+	sink := &verificationSink{}
+	face := &fakeFace{}
+	ctx := WithLockedCaliber(context.Background(), LockedCaliber{
+		CommissionRate: 0.0003, SlippageRate: 0.001, HasCommission: true, HasSlippage: true,
+	})
+
+	out, err := newCaliberExecutor(runner, sink, face).Execute(ctx, contracts.BacktestRequest{RunID: "run-drift", Strategy: "m"})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out.ResultStatus != string(contracts.StatusFailed) {
+		t.Fatalf("status = %q, want failed", out.ResultStatus)
+	}
+	if !strings.Contains(out.Error, "commission_rate") {
+		t.Fatalf("error = %q, must name commission_rate drift", out.Error)
+	}
+	if runner.called {
+		t.Fatal("runner must not be invoked when the frozen cost drifts")
+	}
+	if len(sink.got) != 0 {
+		t.Fatalf("sink must not be called on refusal, got %v", sink.got)
+	}
+	if len(face.rows) != 1 || face.rows[0].status != string(contracts.StatusFailed) ||
+		face.rows[0].verification != persistence.LockedParamsUnverifiable {
+		t.Fatalf("failure row = %+v, want one failed/unverifiable row", face.rows)
+	}
+}
+
+// 声明成本与引擎实际相等 ⇒ 正常执行，结果面写 verified（不再是恒 unverifiable）。
+func TestExecute_CostMatchVerified(t *testing.T) {
+	runner := &caliberRunner{
+		resp:       &contracts.BacktestResponse{ID: "bt-match", Status: contracts.StatusCompleted},
+		slippage:   0.001,
+		commission: 0.0003,
+	}
+	sink := &verificationSink{}
+	ctx := WithLockedCaliber(context.Background(), LockedCaliber{
+		CommissionRate: 0.0003, SlippageRate: 0.001, HasCommission: true, HasSlippage: true,
+	})
+
+	out, err := newExecutor(runner, sink).Execute(ctx, contracts.BacktestRequest{RunID: "run-match", Strategy: "m"})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out.ResultStatus != string(contracts.StatusCompleted) {
+		t.Fatalf("status = %q, want completed", out.ResultStatus)
+	}
+	if !runner.called {
+		t.Fatal("runner must be invoked when the frozen cost matches")
+	}
+	if len(sink.got) != 1 || sink.got[0] != persistence.LockedParamsVerified {
+		t.Fatalf("verification = %v, want [verified]", sink.got)
+	}
+}
+
+// 成本相等但 seed 不同（引擎 0 / 协议 7）⇒ 不冒充 verified，如实 unverifiable。
+func TestExecute_SeedMismatchUnverifiable(t *testing.T) {
+	runner := &caliberRunner{
+		resp:       &contracts.BacktestResponse{ID: "bt-seed", Status: contracts.StatusCompleted},
+		slippage:   0.001,
+		commission: 0.0003,
+		seed:       0,
+	}
+	sink := &verificationSink{}
+	ctx := WithLockedCaliber(context.Background(), LockedCaliber{
+		CommissionRate: 0.0003, SlippageRate: 0.001, Seed: 7,
+		HasCommission: true, HasSlippage: true, HasSeed: true,
+	})
+
+	out, err := newExecutor(runner, sink).Execute(ctx, contracts.BacktestRequest{RunID: "run-seed", Strategy: "m"})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out.ResultStatus != string(contracts.StatusCompleted) {
+		t.Fatalf("status = %q, want completed (seed is provenance-only)", out.ResultStatus)
+	}
+	if len(sink.got) != 1 || sink.got[0] != persistence.LockedParamsUnverifiable {
+		t.Fatalf("verification = %v, want [unverifiable] (seed not applied)", sink.got)
+	}
+}

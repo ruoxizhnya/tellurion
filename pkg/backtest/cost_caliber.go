@@ -26,3 +26,15 @@ func (e *Engine) EffectiveCostCaliber() (slippageRate, commissionRate float64) {
 	rate, _ := e.effectiveExecutionCost()
 	return rate, e.config.CommissionRate
 }
+
+// EffectiveSeed 是本引擎实际使用的随机种子（V-40.P3 执行期口径核对的 seed 读口）。
+//
+// 与 EffectiveCostCaliber 同源：读 config.Seed。引擎当前没有任何生产路径消费
+// RNG（见 NewEngine 注释），所以 seed 只影响留痕与 run_spec_hash，不影响数值；
+// 执行期核对据此把 seed 分歧如实归为 unverifiable，不冒充 verified。
+func (e *Engine) EffectiveSeed() int64 {
+	if e == nil {
+		return 0
+	}
+	return e.config.Seed
+}

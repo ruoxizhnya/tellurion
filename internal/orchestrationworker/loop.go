@@ -144,6 +144,12 @@ func (l *Loop) execute(ctx context.Context, job *run.ClaimView) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	// V-40.P3：把 run_spec 冻结的成本/seed 口径带进执行 ctx，Execute 执行前核对
+	// （成本不等即拒跑；seed 分歧如实 unverifiable）。
+	if caliber := CaliberFromSpec(job.RunSpec); caliber.AnyCost() || caliber.HasSeed {
+		runCtx = WithLockedCaliber(runCtx, caliber)
+	}
+
 	var cancelled, leaseLost atomic.Bool
 	go l.monitor(runCtx, cancel, job.RunID, &cancelled, &leaseLost)
 

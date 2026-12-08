@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -63,6 +64,92 @@ type Executor struct {
 	// （fail-closed）；内置策略路径不解析、不联网。
 	StrategyGate func(ctx context.Context, rawRef string) (*backtest.StrategyAssetIdentity, error)
 	Log          zerolog.Logger
+}
+
+// —— V-40.P3 执行期口径核对（I-V40.P3）——
+//
+// 创建期（POST /api/backtest）已用 `enforceLockedParams` 比过一次；但异步车道的
+// 执行在 worker 进程，声明值随 run_spec 下发，执行前必须再核一次——否则
+// 「锁了，但 worker 用了别的口径」仍会产出一条看着正常的产物。
+//
+// 本核对只信引擎的实际读口（EffectiveCostCaliber / EffectiveSeed），不信请求原文：
+//   - 成本（佣金/滑点）声明了就必须与实际相等，否则**拒跑**（与创建期同语义）；
+//   - seed 声明了但引擎实际不同 ⇒ 如实记 unverifiable（引擎无随机路径，seed 只进
+//     provenance / run_spec_hash），**不**冒充 verified。
+
+type costCaliberReader interface {
+	EffectiveCostCaliber() (slippageRate, commissionRate float64)
+}
+
+type seedReader interface {
+	EffectiveSeed() int64
+}
+
+// rateTolerance 与创建期 lockedRateTolerance 同口径（吸收浮点末位差异）。
+const rateTolerance = 1e-12
+
+type caliberCtxKey struct{}
+
+// WithLockedCaliber 把 run_spec 声明的锁定口径放进 ctx，供 Execute 执行前核对。
+func WithLockedCaliber(ctx context.Context, c LockedCaliber) context.Context {
+	return context.WithValue(ctx, caliberCtxKey{}, c)
+}
+
+func lockedCaliberFrom(ctx context.Context) (LockedCaliber, bool) {
+	c, ok := ctx.Value(caliberCtxKey{}).(LockedCaliber)
+	return c, ok
+}
+
+type verificationCtxKey struct{}
+
+// withResultVerification 把本次执行得出的 locked_params_verification 交给结果面写口。
+func withResultVerification(ctx context.Context, v string) context.Context {
+	return context.WithValue(ctx, verificationCtxKey{}, v)
+}
+
+// resultVerificationFrom 取成功执行的三态结论，缺省 unverifiable（不冒充 verified）。
+func resultVerificationFrom(ctx context.Context) string {
+	if v, ok := ctx.Value(verificationCtxKey{}).(string); ok && v != "" {
+		return v
+	}
+	return persistence.LockedParamsUnverifiable
+}
+
+// verifyLockedCaliber 在 RunBacktest 之前核对锁定口径。
+//
+// 返回 (verification, refusalMsg)：refusalMsg 非空 ⇒ 必须拒跑（不进入引擎、不落产物）。
+func verifyLockedCaliber(runner contracts.EngineRunner, expected LockedCaliber) (string, string) {
+	if !expected.AnyCost() && !expected.HasSeed {
+		return persistence.LockedParamsUnverifiable, ""
+	}
+	verification := persistence.LockedParamsUnverifiable
+	if expected.AnyCost() {
+		reader, ok := runner.(costCaliberReader)
+		if !ok {
+			// 执行器不暴露实际口径：如实 unverifiable（不把「读不到」当「相等」）。
+			return persistence.LockedParamsUnverifiable, ""
+		}
+		actualSlippage, actualCommission := reader.EffectiveCostCaliber()
+		var drift []string
+		if expected.HasSlippage && math.Abs(expected.SlippageRate-actualSlippage) > rateTolerance {
+			drift = append(drift, fmt.Sprintf("slippage_rate locked=%g actual=%g", expected.SlippageRate, actualSlippage))
+		}
+		if expected.HasCommission && math.Abs(expected.CommissionRate-actualCommission) > rateTolerance {
+			drift = append(drift, fmt.Sprintf("commission_rate locked=%g actual=%g", expected.CommissionRate, actualCommission))
+		}
+		if len(drift) > 0 {
+			return "", "locked_params_drift: run spec froze " + strings.Join(drift, "; ") +
+				" — the worker refuses to run a caliber that differs from the frozen protocol"
+		}
+		verification = persistence.LockedParamsVerified
+	}
+	if expected.HasSeed {
+		if reader, ok := runner.(seedReader); ok && reader.EffectiveSeed() != expected.Seed {
+			// 引擎无随机路径，seed 只进 provenance / hash ⇒ 不冒充 verified。
+			verification = persistence.LockedParamsUnverifiable
+		}
+	}
+	return verification, ""
 }
 
 // Execute 执行一条请求。引擎错误、结果落库失败、未知状态一律折成 failed——
@@ -123,6 +210,16 @@ func (e *Executor) Execute(ctx context.Context, req contracts.BacktestRequest) (
 		locked := s
 		lockedShadow = &locked
 	})
+
+	// V-40.P3：执行前核对锁定口径（成本不等 ⇒ 拒跑；seed 分歧如实 unverifiable）。
+	if expected, ok := lockedCaliberFrom(ctx); ok {
+		verification, refusal := verifyLockedCaliber(runner, expected)
+		if refusal != "" {
+			e.recordFailure(ctx, req.RunID, refusal)
+			return Outcome{ResultStatus: string(contracts.StatusFailed), Error: refusal}, nil
+		}
+		ctx = withResultVerification(ctx, verification)
+	}
 
 	resp, err := runner.RunBacktest(ctx, req)
 	if err != nil {
@@ -241,7 +338,7 @@ func (s *ResultStoreSink) Save(ctx context.Context, resp *contracts.BacktestResp
 		return fmt.Errorf("marshal result: %w", err)
 	}
 	if err := s.Store.SaveBacktestResult(ctx, resp.ID, resp.Status, raw,
-		persistence.LockedParamsUnverifiable, persistence.CurrentGateOrderIdentity()); err != nil {
+		resultVerificationFrom(ctx), persistence.CurrentGateOrderIdentity()); err != nil {
 		return fmt.Errorf("write result face: %w", err)
 	}
 	return nil

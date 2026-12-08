@@ -54,6 +54,56 @@ type specEnvelope struct {
 	StrategyParams map[string]any           `json:"strategy_params"`
 	StrategyRef    string                   `json:"strategy_ref"`
 	Signals        []contracts.SignalWeight `json:"signals"`
+	// 研究协议冻结的测量口径（V-40.P3 / I-V40.P3）。
+	//
+	// 研究协议的 `base_run_spec` 顶层就带这三个键（见 `contracts/research/protocol.go`），
+	// 过去本信封没有它们，`json.Unmarshal` 把它们静默丢弃 —— 协议冻结的成本/种子
+	// 从未被 core 核对，靠部署配置与冻结值「恰好相等」（V3A 审计实测的巧合）。
+	// 补上后由执行器在执行前比对（成本不等即拒跑；seed 见 executor 的诚实边界）。
+	CommissionRate *float64 `json:"commission_rate"`
+	SlippageRate   *float64 `json:"slippage_rate"`
+	Seed           *int64   `json:"seed"`
+}
+
+// LockedCaliber 是一次 run 声明的锁定口径（成本两项 + seed），取自 run_spec 顶层。
+//
+// 逐项带 `Has*`：缺键 = 未声明（不参与核对），显式 0 = 声明了 0（参与核对）。
+// 这与 contracts 的三态纪律一致——「没给」与「给了零值」不得压成同一个值。
+type LockedCaliber struct {
+	CommissionRate float64
+	SlippageRate   float64
+	Seed           int64
+	HasCommission  bool
+	HasSlippage    bool
+	HasSeed        bool
+}
+
+// AnyCost 报告是否声明了任一成本口径（决定是否需要执行前核对）。
+func (c LockedCaliber) AnyCost() bool { return c.HasCommission || c.HasSlippage }
+
+// CaliberFromSpec 从 run_spec 顶层解析锁定口径（与 Resolve 解耦，锚点/完整两种形状都吃）。
+//
+// 缺键即不声明；解析失败按「未声明」处理（不因口径解析失败把可执行的 run 拒掉——
+// 口径核对是额外的保真闸，不是执行前置）。
+func CaliberFromSpec(spec json.RawMessage) LockedCaliber {
+	var c LockedCaliber
+	if len(spec) == 0 {
+		return c
+	}
+	var env specEnvelope
+	if err := json.Unmarshal(spec, &env); err != nil {
+		return c
+	}
+	if env.CommissionRate != nil {
+		c.CommissionRate, c.HasCommission = *env.CommissionRate, true
+	}
+	if env.SlippageRate != nil {
+		c.SlippageRate, c.HasSlippage = *env.SlippageRate, true
+	}
+	if env.Seed != nil {
+		c.Seed, c.HasSeed = *env.Seed, true
+	}
+	return c
 }
 
 // Resolve 见 SpecResolver。
