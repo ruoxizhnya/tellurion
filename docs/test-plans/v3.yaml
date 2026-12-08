@@ -16,7 +16,7 @@ meta:
   repo: tellurion
   version: 0.1.0
   last_verified: 2026-12-09
-  last_verified_sha: f586d9f
+  last_verified_sha: c07a4f0
   owner: core
   baseline_docs:
     - tellurion-docs:docs/design/v3-0-target-design-whitepaper.md
@@ -44,14 +44,22 @@ cases:
   - id: TP-G0-02
     goal: 全量测试与覆盖率地板同时成立
     layer: nonfunctional
-    env: hermetic
-    preconditions: [干净 worktree, 覆盖率阈值与 CI 同源]
+    # TP-G0-02 口径（2026-12-09 以 CI 口径为准）：不再是 hermetic —— 全量测试含
+    # DB 腿，需要一台可建库的 PG。由 make test / go run ./tools/ci/testrun 自动
+    # 建一次性库 tellurion_test_<ts>、注入 TEST_DATABASE_DSN、跑完 DROP。
+    env: temp-db
+    preconditions:
+      - 干净 worktree
+      - 覆盖率阈值与 CI 同源（67 / pkg/backtest 77）
+      - 主机 PG 可达（TEST_DB_ADMIN_DSN 或默认 postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable）
+      # 由 make test 自动建 tellurion_test_<ts> 并在结束时 DROP；缺 make 用下面 step 的直跑形式
     steps:
       - make test
+      # Windows 无 make 时等价：go run ./tools/ci/testrun
       # 超预算时先跑受影响包并记 inconclusive，不许把「跑了一部分」写成通过
     oracle: 退出码 0；覆盖率输出 total ≥ 67%、pkg/backtest ≥ 77%
     oracle_strength: exact
-    negative_control: 删除 pkg/backtest 大块测试 → 覆盖率门红
+    negative_control: 删除 pkg/backtest 大块测试 → 覆盖率门红；-total-min=99 → 覆盖率门红
     evidence: [exit_code, coverage 摘要]
     forbidden_changes: [Makefile, .github/workflows/ci.yml, internal/repoguard/coverage_floor_test.go]
     ci: gate

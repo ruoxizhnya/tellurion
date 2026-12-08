@@ -24,6 +24,15 @@ verified-by: 2026-12-08 V3.0 M4 全面收口轮（三条既有红收口：E-V44-
 
 > 本节 = 本轮（2026-11-11）台账重整时登记的遗留边界。此前 74 张已收口单的正文与施工记录全部在归档文件里，本文件不再镜像。
 
+### CORE-G0-02-TESTRUN-HARNESS · TP-G0-02 修复：make test 一条命令复现 CI 口径 [P0] ✅ 2026-12-09（`c07a4f0`）
+
+> 档 G0（V3 系统级验收）· 来源：2026-12-09 V3 G0 只读实测 TP-G0-02 fail（证据 `%TEMP%/v3runs/20261208T230206Z-v3-e22543c/`）· 方案 `.trae/documents/g0-02-fix-plan.md`
+
+- **根因（A–G）**：A `make test` 不建库 / 不注入 DSN，而套件 7 条库用例无 DSN 即 fail（CI 有 service PG + applymigrations）；B e2e `TestBacktestAPI_EndToEnd` 500 = 栈库 qfq 锚点与当前序列 digest 不符（fail-closed 守卫，属正确行为，处置是清锚点非关守卫）；C `TestExecutionService_RiskRejectedOrder` 缺 `decision_id`（V3 M1 §5.3 2026-12-07 起必填）；D `TestManualOrderChain_RealStack` 命中旧镜像旧文案（环境所致）；E `pkg/sandbox/runner` Windows Job Object 用例以 `QueryInformationJobObject` 回读为 oracle，偶发返回全零且无 error；F 覆盖率门在测试红时拿不到 profile（Go 仅全绿后写）；G `cmd/paperday` 的 Migration-082 指纹用例假设 082 是序列尾巴，而 083/084 已追加在其后 —— 提供 DSN 后必然假红（无 DSN 时被跳过掩盖）。
+- **施工顺序**：① 新增 `tools/ci/testrun`（一次性库 `tellurion_test_<ts>` + 迁移〔抽 `tools/ci/testdb.Apply` 供 applymigrations 复用〕+ 注入 `TEST_DATABASE_DSN` + 全量 `go test -race -coverprofile` + 覆盖率门 67/77 + `DROP ... WITH (FORCE)`；库名硬前缀 fail-closed、日志不打印口令、测试红时明确「覆盖率门未执行」）；`Makefile test` 改直跑它，`tools/check.sh` 降为无库烟测（`SKIP_DB_TESTS=1` + 横幅）；② e2e 活栈用例改显式 opt-in（`E2E_REQUIRE_STACK=1`），`RiskRejectedOrder` 补 `decision_id`；③ 新增 `tools/ci/reset_e2e_anchors.sql` + `make e2e`（清 e2e 窗口 qfq 锚点，不动守卫、不改行情）；④ sandbox 抽 `jobObjectInfo` 纯函数，判据落到 struct（保留 `MapsEverySupportedLimit` 的 OS 回读）；⑤ 计划 `TP-G0-02` env 由 `hermetic` 改 `temp-db`，manifest sha256 同步；⑥ `cmd/paperday` 的 Migration-082 指纹断言改为「按指纹是否在账本里判」（082 后已有 083/084），并在用例内先删后建专用测试库以对齐当前 DDL；⑦ 两处 repoguard（覆盖率地板读 `testrun` 常量、迁移构造器白名单 applymigrations→testdb）随重构同步。
+- **验收**：`go build ./...` / `go vet ./...` / `gofmt -l .` 绿；`go run ./tools/ci/testrun` exit 0（total ≥ 67%、pkg/backtest ≥ 77%，结束无 `tellurion_test_%` 残留）；`go test ./e2e/...` 默认打印「未验证」并 skip；破坏验证 5 条（删 `KILL_ON_JOB_CLOSE` / 去 `decision_id` / `-total-min=99` / 放行任意库名 / 把 `SKIP_DB_TESTS=1` 塞进 make test）各有红后逐字节还原。
+- **未做 / 边界**：不改 CI workflow（service 一次性库保持原样，与 testrun 等价不强行统一）；不改覆盖率阈值；`make e2e` 需 psql + 一台隔离栈（Windows 无 make 时按 AGENTS §5 手跑 psql + `E2E_REQUIRE_STACK=1 go test`）。
+
 ### CORE-V2-V17-ARRIVAL-CAPTURE · I-V17.P7 决策时点价捕获：到达价带来源与时戳，下单 wire 带 `arrival_price` [P1] ✅ 2026-12-01（`22c5a03` + docs `dd79efe`）
 
 > 来源：2026-12-01 上级裁决「捕获点要做，不挂起」—— 到达价不是可选元数据：没有捕获点，滑点分解在真实路径上永远是 unresolved/undetermined。· 依赖：contracts `v0.12.0`（broker 回带 `arrival_price`，core 已 pin）、`I-V17.P1` 读侧三态解码（`41af48a`）

@@ -191,13 +191,20 @@ tellurion/                        # core —— 热路径全在这里，不出�
 ```bash
 go build ./...                                   # 构建全部包
 go vet ./...                                     # 静态分析
-go test ./... -count=1                           # 全量测试（CI 另跑 -race）
+make test                                        # 全量测试（含 DB 腿 + 覆盖率门，CI 同口径）
+go run ./tools/ci/testrun                        # 同上；Windows 无 make 时的直跑形式
+#   ↑ testrun 建一次性库 tellurion_test_<ts> → 迁移 → 注入 TEST_DATABASE_DSN → 跑
+#     go test ./... -count=1 -race -coverprofile → 覆盖率门（67 / pkg/backtest 77）→ DROP。
+#     管理连接默认 postgres://postgres:postgres@127.0.0.1:5432/postgres；可用
+#     TEST_DB_ADMIN_DSN / TEST_DB_ADMIN_PASSWORD 覆盖；库名硬前缀 tellurion_test_（fail-closed）。
 go test ./pkg/backtest/... -v                    # 引擎测试
 go test -tags=integration ./pkg/storage/... ./pkg/backtest/... -count=1   # 真库腿（本地改这两包时同口径）
-go test ./e2e/...                                # Go 守卫 + 集成测试
+go test ./e2e/...                                # Go 守卫 + 集成测试（活栈 e2e 默认 skip，见下）
+E2E_REQUIRE_STACK=1 go test ./e2e/... -count=1   # 活栈 e2e：要求栈由当前提交构建，缺栈即失败
+make e2e                                         # 重置 e2e 锚点（E2E_DATABASE_DSN 指向隔离栈）+ E2E_REQUIRE_STACK=1 跑 e2e
 cd e2e && go test ./guard/... -v                  # 只跑守卫
-sh tools/check.sh                                # 工作区自查（只报不修）
-sh tools/check.sh --clean                        # 干净 checkout 自查（推前用；= make check）
+sh tools/check.sh                                # 工作区自查（无库烟测：gofmt + vet + SKIP_DB_TESTS=1 go test）
+sh tools/check.sh --clean                        # 干净 checkout 自查（推前用；= make check；库腿不验）
 ```
 
 ```bash
