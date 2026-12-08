@@ -94,8 +94,8 @@ var migratingCtorAllowlist = map[string]string{
 	"pkg/storage/integration_test.go": "integration tag：dockertest 一次性容器，构造 migrate() 就是被测对象",
 	"pkg/storage/migrate_coldstart_integration_test.go": "integration tag：并发冷启动用例在**临时空库**上并发构造，" +
 		"竞态就是被测对象（UI-XREPO-MIGRATION-023-COLDSTART）",
-	"tools/ci/applymigrations/main.go": "CI Test job 的显式迁移步：跑 go test 前把一次性测试库迁到最新，" +
-		"让库侧用例不再长期 skip（CORE-CI-DB-LEGS-SKIPPED）",
+	"tools/ci/testdb/testdb.go": "CI / 本地 testrun 的显式迁移步：跑 go test 前把一次性测试库迁到最新，" +
+		"让库侧用例不再长期 skip（CORE-CI-DB-LEGS-SKIPPED）；applymigrations 与 testrun 共用此函数（单一真相）",
 }
 
 // noMigrateCtorTestFiles is kept empty on purpose — every test file may call

@@ -8,8 +8,9 @@ package repoguard
 // 成片删测试后总量掉到 59.4% 仍然 PASS（已实测）。
 //
 // 判据：
-//  1. ci.yml 的 Test 步与 Makefile 的 test 目标都带 `-total-min` / `-pkg-min`，
-//     且**数值逐字相同**（历史上就是这么分叉的：Makefile 无门禁）；
+//  1. ci.yml 的 Test 步与 **tools/ci/testrun 的常量**都带 `-total-min` / `-pkg-min`，
+//     且**数值逐字相同**（2026-12-09 起 `make test` 把阈值收进 testrun，Makefile
+//     只剩一行直跑；历史分叉点是「Makefile 无门禁」）；
 //  2. 现值不得低于冻结地板（67 / 77）—— 只许抬、不许偷偷降；
 //  3. AGENTS.md §8 必须写出同一组数字（避免「只活在命令行里」）；
 //  4. 阈值必须来自「实测 - 5」的零头而不是整十：这里用 67 而非 60/65 的
@@ -40,6 +41,12 @@ const (
 var (
 	totalMinRe    = regexp.MustCompile(`-total-min=([0-9]+(?:\.[0-9]+)?)`)
 	backtestMinRe = regexp.MustCompile(`-pkg-min=` + regexp.QuoteMeta(backtestPkgName) + `=([0-9]+(?:\.[0-9]+)?)`)
+
+	// tools/ci/testrun 的常量：coverageTotalMin = "67" /
+	// coveragePkgBacktestMin = "tellurion/pkg/backtest=77"。这里读常量的字面值，
+	// 因为 gofmt 会在名字与 `=` 之间补对齐空格，故用 \s* 兜住。
+	testrunTotalRe    = regexp.MustCompile(`coverageTotalMin\s*=\s*"([0-9]+(?:\.[0-9]+)?)"`)
+	testrunBacktestRe = regexp.MustCompile(`coveragePkgBacktestMin\s*=\s*"` + regexp.QuoteMeta(backtestPkgName) + `=([0-9]+(?:\.[0-9]+)?)"`)
 )
 
 func mustFloat(t *testing.T, raw, where string) float64 {
@@ -65,6 +72,26 @@ func extractThresholds(t *testing.T, text, where string) (total, backtest float6
 	return mustFloat(t, tm[1], where), mustFloat(t, bm[1], where)
 }
 
+// extractTestrunThresholds 从 tools/ci/testrun/main.go 的常量里取阈值
+// （2026-12-09 起 make test 的阈值住在这里，Makefile 只剩一行直跑）。
+func extractTestrunThresholds(t *testing.T, root string) (total, backtest float64) {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join(root, "tools", "ci", "testrun", "main.go"))
+	if err != nil {
+		t.Fatalf("读 tools/ci/testrun/main.go 失败: %v", err)
+	}
+	text := string(src)
+	tm := testrunTotalRe.FindStringSubmatch(text)
+	if tm == nil {
+		t.Fatalf("tools/ci/testrun/main.go 缺 coverageTotalMin 常量 —— 覆盖率门禁没有总量下限（CORE-COVERAGE-FLOOR）")
+	}
+	bm := testrunBacktestRe.FindStringSubmatch(text)
+	if bm == nil {
+		t.Fatalf("tools/ci/testrun/main.go 缺 coveragePkgBacktestMin=%s 常量 —— 回测包的下限没了", backtestPkgName)
+	}
+	return mustFloat(t, tm[1], "tools/ci/testrun/main.go"), mustFloat(t, bm[1], "tools/ci/testrun/main.go")
+}
+
 // coverageGateStep 返回 ci.yml 里调用 coveragegate 的 Test 步（含 env）。
 func coverageGateStep(t *testing.T, root string) ciStep {
 	t.Helper()
@@ -86,18 +113,14 @@ func TestCoverageFloorIsEnforced(t *testing.T) {
 	ciStep := coverageGateStep(t, root)
 	ciTotal, ciBacktest := extractThresholds(t, ciStep.Run, "ci.yml 的 coveragegate 步")
 
-	mk, err := os.ReadFile(filepath.Join(root, "Makefile"))
-	if err != nil {
-		t.Fatalf("读 Makefile 失败: %v", err)
-	}
-	mkTotal, mkBacktest := extractThresholds(t, string(mk), "Makefile 的 test 目标")
+	runnerTotal, runnerBacktest := extractTestrunThresholds(t, root)
 
 	// 判据 1：同一份阈值（改就两边一起改）。
-	if ciTotal != mkTotal {
-		t.Errorf("总量阈值分叉：ci.yml=%v、Makefile=%v —— 「改就两边一起改」是 REV-21 的明文约定", ciTotal, mkTotal)
+	if ciTotal != runnerTotal {
+		t.Errorf("总量阈值分叉：ci.yml=%v、tools/ci/testrun=%v —— 「改就两边一起改」是 REV-21 的明文约定", ciTotal, runnerTotal)
 	}
-	if ciBacktest != mkBacktest {
-		t.Errorf("%s 阈值分叉：ci.yml=%v、Makefile=%v", backtestPkgName, ciBacktest, mkBacktest)
+	if ciBacktest != runnerBacktest {
+		t.Errorf("%s 阈值分叉：ci.yml=%v、tools/ci/testrun=%v", backtestPkgName, ciBacktest, runnerBacktest)
 	}
 
 	// 判据 2：只许抬、不许降。

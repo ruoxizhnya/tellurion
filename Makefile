@@ -3,7 +3,7 @@
 # Usage: make [target] VERSION=v1.0.0
 # ============================================================
 
-.PHONY: all build push clean test lint agent-compat contracts-pin-check contracts-conformance help
+.PHONY: all build push clean test lint e2e agent-compat contracts-pin-check contracts-conformance help
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 # CORE-V2-P1A-ENGINE-VERSION-STAMP：COMMIT 用**完整** SHA。
@@ -106,11 +106,12 @@ test:
 	# CORE-V2-P1A-REPLAY-BITWISE：测试二进制不带 vcs.revision ⇒ engineVersion()
 	# 退回 devel，重放用例的 engine_version 维度平凡成立。用 -X 注入真实 commit
 	# 让这一维是活值（与 ci.yml 的 Test 步骤同一份口径）。
-	go test ./... -count=1 -race -coverprofile=coverage.out \
-		-ldflags "-X tellurion/pkg/backtest.versionOverride=$$(git rev-parse HEAD 2>/dev/null || echo devel)"
-	go run ./tools/coveragegate -profile=coverage.out \
-		-total-min=67 \
-		-pkg-min=tellurion/pkg/backtest=77
+	#
+	# TP-G0-02（以 CI 口径为准）：上面这些细节现在收进 tools/ci/testrun —— 它
+	# 建一次性库 tellurion_test_<ts>、注入 TEST_DATABASE_DSN、跑全量 go test（含
+	# DB 腿）与覆盖率门，结束 DROP 临时库。与 CI 的 applymigrations + go test 同
+	# 一份口径；Windows 无 make 时直跑 `go run ./tools/ci/testrun`。
+	go run ./tools/ci/testrun
 	@echo "✅ Tests completed"
 
 lint:
@@ -124,6 +125,23 @@ lint:
 #     sh tools/check.sh --clean    # HEAD 的干净 checkout（推前用，见 AGENTS §8.4）
 check:
 	@sh tools/check.sh
+
+# TP-G0-02：活栈 e2e（显式 opt-in）。两步：
+#   1) 对**隔离栈**的库（E2E_DATABASE_DSN 指向它）清掉 e2e 窗口用到的 qfq 复权
+#      基准锚点，让被修订的行情在下一次 run 重新冻结基准（详情见脚本头注释）；
+#      绝不指向部署库 / 开发库 —— E2E_DATABASE_DSN 为空时本目标拒绝运行；
+#   2) 以 E2E_REQUIRE_STACK=1 跑 e2e（栈必须由当前提交构建）。
+# 需要 psql 与一台隔离栈。无 make 时等价手跑：
+#     psql "$E2E_DATABASE_DSN" -v ON_ERROR_STOP=1 -f tools/ci/reset_e2e_anchors.sql
+#     E2E_REQUIRE_STACK=1 go test ./e2e/... -count=1
+e2e:
+	@if [ -z "$$E2E_DATABASE_DSN" ]; then \
+		echo "e2e: E2E_DATABASE_DSN 未设置（应指向隔离栈的库）；拒绝重置锚点。"; \
+		exit 1; \
+	fi
+	psql "$$E2E_DATABASE_DSN" -v ON_ERROR_STOP=1 -f tools/ci/reset_e2e_anchors.sql
+	E2E_REQUIRE_STACK=1 go test ./e2e/... -count=1
+	@echo "✅ e2e completed"
 
 # QT-18：过渡期（S0~S3）agent 编译期依赖 core 源码，而 W0/W1 的改动全是 breaking
 # （abi v2 换 host 函数、错误分级改 getSignals 返回…）。要让「core 绿、agent 静默烂」
