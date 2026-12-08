@@ -132,14 +132,19 @@ type runDayResponse struct {
 	Metrics      runDayMetrics      `json:"metrics"`
 }
 
-// registerPaperRoutes 挂载 /api/paper/run-day（service 角色闸门，与
-// orchestration 的服务间凭证姿态一致）。
+// registerPaperRoutes 挂载 /api/paper 下的两个端点（service 角色闸门，与
+// orchestration 的服务间凭证姿态一致）：
+//   - `POST /run-day` —— 日循环（写面，唯一写 `quant.paper_equity` 的入口）；
+//   - `POST /actual-vs-expected` —— 五维实际 vs 预期（**只读**面，见 monitor.go）。
 func registerPaperRoutes(router *gin.Engine, authSvc *auth.Service, deps *RunnerDeps) {
 	api := router.Group("/api/paper")
 	api.Use(authSvc.Middleware())
 	api.Use(authSvc.RequireRole(auth.RoleService, auth.RoleAdmin, auth.RoleTrader))
 	api.POST("/run-day", func(c *gin.Context) {
 		handleRunDay(c, deps)
+	})
+	api.POST("/actual-vs-expected", func(c *gin.Context) {
+		handleActualVsExpected(c, deps)
 	})
 }
 
@@ -174,29 +179,38 @@ type dayFailure struct {
 	Message string
 }
 
-// runDay 推进一条 Paper 链的一天 —— **HTTP 处理与双跑执行器共用这同一条代码路径**
-// （V3 M3a T3：双跑不得复制执行算法，只许换调用方）。
-//
-// 语义与 T8 逐字一致（见文件头）：spec_hash 复算先行 → 契约校验 → baseline 结论面
-// → 权益状态幂等 / 乱序 / 推进 → 当日 mark-to-market → 落状态。
-func runDay(ctx context.Context, deps *RunnerDeps, spec forwardpaper.Spec, tradingDayRaw string) (runDayResponse, *dayFailure) {
+// checkSpec 是 spec 的入口闸门：`run-day` 与 `actual-vs-expected` 共用同一份校验
+// （两份各写一遍，篡改指纹的专属错误码就会在两条路径上分叉）。
+func checkSpec(spec forwardpaper.Spec) *dayFailure {
 	// spec_hash 复算先行：篡改指纹必须得到专属错误码（破坏验证③的对端），
 	// 不能淹没在 invalid_params 里。
 	computed, err := spec.ComputeSpecHash()
 	if err != nil {
-		return runDayResponse{}, &dayFailure{http.StatusBadRequest, codeInvalidParams,
+		return &dayFailure{http.StatusBadRequest, codeInvalidParams,
 			"spec_hash 无法复算（spec 内容不可编码）：" + err.Error()}
 	}
 	if spec.SpecHash != computed {
-		return runDayResponse{}, &dayFailure{http.StatusBadRequest, codeSpecHashMismatch,
+		return &dayFailure{http.StatusBadRequest, codeSpecHashMismatch,
 			"spec_hash 与复算值不符（调用方传值 = " + spec.SpecHash + "，复算 = " + computed +
 				"）—— 预注册指纹必须由内容派生，篡改即拒"}
 	}
 	// 契约校验（形状 / 停止条件闭集 / 指纹一致性 —— Validate 内部也会复算一遍，
 	// 这里显式先比是为了给篡改发专属码）。
 	if err := spec.Validate(); err != nil {
-		return runDayResponse{}, &dayFailure{http.StatusBadRequest, codeInvalidParams,
+		return &dayFailure{http.StatusBadRequest, codeInvalidParams,
 			"spec 未通过契约校验：" + err.Error()}
+	}
+	return nil
+}
+
+// runDay 推进一条 Paper 链的一天 —— **HTTP 处理与双跑执行器共用这同一条代码路径**
+// （V3 M3a T3：双跑不得复制执行算法，只许换调用方）。
+//
+// 语义与 T8 逐字一致（见文件头）：spec_hash 复算先行 → 契约校验 → baseline 结论面
+// → 权益状态幂等 / 乱序 / 推进 → 当日 mark-to-market → 落状态。
+func runDay(ctx context.Context, deps *RunnerDeps, spec forwardpaper.Spec, tradingDayRaw string) (runDayResponse, *dayFailure) {
+	if failure := checkSpec(spec); failure != nil {
+		return runDayResponse{}, failure
 	}
 
 	tradingDay, err := time.Parse(dateLayout, tradingDayRaw)
@@ -389,31 +403,38 @@ func deriveBaselineHoldings(result json.RawMessage) (map[string]float64, float64
 			finalEquity = pv.TotalValue
 		}
 	}
-	positions := make(map[string]float64)
-	hasPositions := false
-	for _, tr := range resp.Trades {
-		qty := tr.FilledQty
-		if tr.Direction == domain.DirectionShort {
-			qty = -qty
-		}
-		positions[tr.Symbol] += qty
-	}
-	for sym, qty := range positions {
-		if qty > 1e-9 {
-			positions[sym] = qty
-			hasPositions = true
-			continue
-		}
-		delete(positions, sym) // 零净量 / 净空头：v1 不保留
-	}
+	positions := netLongPositions(resp.Trades)
 	if len(resp.PortfolioValues) == 0 {
 		// completed 却没有逐日权益序列：种子权益（baseline 期末权益）推不出来，
 		// 不拿 0 冒充（fail-closed）。
 		return nil, 0, errors.New("载荷里没有 portfolio_values，期末权益推不出（种子权益必须有 baseline 口径）")
 	}
-	if !hasPositions {
+	if len(positions) == 0 {
 		// baseline 期末已无净多头：合法（全部清仓），v1 组合为空、权益恒定。
 		return map[string]float64{}, finalEquity, nil
 	}
 	return positions, finalEquity, nil
+}
+
+// netLongPositions 把成交明细收敛成「逐 symbol 净多头持仓量」。
+//
+// 规则：净量 = long filled − short filled，只保留净多头（> 1e-9；v1 无做空）。
+// 同一份规则被 run-day 的组合推导（`deriveBaselineHoldings`）与五维预期侧的暴露计数
+// （`expectedSide`）共用 —— 两处各写一遍，暴露数与实际持仓就会悄悄分叉。
+func netLongPositions(trades []domain.Trade) map[string]float64 {
+	net := make(map[string]float64)
+	for _, tr := range trades {
+		qty := tr.FilledQty
+		if tr.Direction == domain.DirectionShort {
+			qty = -qty
+		}
+		net[tr.Symbol] += qty
+	}
+	for sym, qty := range net {
+		if qty > 1e-9 {
+			continue
+		}
+		delete(net, sym) // 零净量 / 净空头：v1 不保留
+	}
+	return net
 }

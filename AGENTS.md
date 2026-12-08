@@ -34,11 +34,13 @@
 
 **依赖的契约版本**（跨仓依赖只认 tag，ADR-D31；**禁 `replace`**；`go.work*` 入库即红）：
 
-- `tellurion-contracts` —— `v0.29.0`（2026-12-08 `CORE-V3-M3A-DUAL-RUN-EXEC` 升 pin 时一并收口：本次用到 `dualrun/`
-  纯形状包（`CT-V3-M3-DUALRUN-SHAPES`：`Spec` / `Tolerance` / `DailyRecord` / `DiffConclusion` / `AuthoritySwitch`）
-  与 `canonical/`（v0.26.0）；`v0.21.0…v0.28.0` 的发版明细见 contracts 仓 `CHANGELOG.md`，本节此前未逐版跟账、
-  本次只把实际 pin 与消费点写准，不复述沿革。历史条目：`v0.20.0` 的 `DATA-OHLCV-NULLABLE-FIELDS` 纪律
-  （`market.OHLCV.Turnover *float64`、`TradeDays *int`，nil = 未披露、0 = 确为 0；**不许把 nil 当 0**）仍有效）
+- `tellurion-contracts` —— `v0.30.0`（2026-12-08 `CORE-V3-M3B-ACTUAL-EXPECTED` 升 pin：本次用到 `monitor/`
+  五维纯形状包（`CT-V3-M3-MONITOR-SHAPES`：`ActualVsExpected` / `Dimension` / `MetricPair` + 严格解码），
+  与 `dualrun/` 的 `Tolerance` 共用同一张维度词表；`v0.30.0` 相对 `v0.29.0` 只加这一个包，既有符号零改动。
+  此前：`v0.29.0`（`CORE-V3-M3A-DUAL-RUN-EXEC`：`dualrun/` 纯形状）与 `canonical/`（v0.26.0）；`v0.21.0…v0.28.0`
+  的发版明细见 contracts 仓 `CHANGELOG.md`，本节此前未逐版跟账、本次只把实际 pin 与消费点写准，不复述沿革。
+  历史条目：`v0.20.0` 的 `DATA-OHLCV-NULLABLE-FIELDS` 纪律（`market.OHLCV.Turnover *float64`、
+  `TradeDays *int`，nil = 未披露、0 = 确为 0；**不许把 nil 当 0**）仍有效）
 - `tellurion-kit` —— `v0.5.0`（2026-11-12 安全升级；其 `go.mod` 要求 `go >= 1.26.11`，本仓 `go` 指令随之对齐）
 
 ### 本仓的三条硬规则

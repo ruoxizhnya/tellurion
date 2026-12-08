@@ -3557,6 +3557,72 @@ T9/运维单经 `CORE_PAPER_URL` 指到本服务，端口冲突在部署单裁�
 
 ---
 
+### 8. Paper Actual vs Expected（`cmd/paperday`，只读端点）✅ *Implemented — V3 M3b T8（2026-12-08）*
+
+五维「实际 vs 预期」的 core 侧计算与只读取数（[`tellurion-docs:docs/design/v3-0-m3-implementation-design.md`](../tellurion-docs/docs/design/v3-0-m3-implementation-design.md)
+§4.2 / §6 / §9.2 T8；裁决 D-4）。**计算在本仓，调度入账归 orchestration（T10），
+报告归 analytics（T9）**；本端点不重算 TCA / 归因。
+
+```
+POST /api/paper/actual-vs-expected
+     {"spec": {…contracts forwardpaper.Spec 原文…},
+      "tolerance": {…contracts dualrun.Tolerance…},
+      "period_start": "YYYY-MM-DD", "period_end": "YYYY-MM-DD"}
+200  = contracts monitor.ActualVsExpected（恰好五维 + coverage + unresolved + snapshot_id / content_hash）
+```
+
+**只读语义**：不落任何表、不调 `SavePaperEquity`、不推进日循环、不跑 `run-day`。
+实际侧只读 `quant.paper_equity`（一张 paper 的最新态），预期侧只读
+`run.backtest_results`（`spec.baseline_ref` = `core://runs/{run_id}`）。
+
+**五维映射（v1）**：
+
+| 维度 | 指标名 | actual（paper 执行账） | expected（基线 run 结论载荷） |
+|---|---|---|---|
+| returns | `equity_ratio` | 当前权益 / `initial_equity`（种子权益） | 期末 / 期初总权益（`portfolio_values` 两端，< 2 行 ⇒ 缺） |
+| exposure | `position_count` | 持仓票数 | `trades` 逐 symbol 净多头计数（与 run-day 同一条净量规则） |
+| fills | `fill_count` | **0**（buy-and-hold v1 不调仓，成交确为 0 —— 事实，不是「缺测折 0」） | `trades` 条数 |
+| risk | `max_drawdown` | `(peak_equity − equity) / peak_equity`（峰值 ≤ 0 ⇒ 缺） | `portfolio_values` 峰谷最大回撤（< 2 行 ⇒ 缺） |
+| stability | `data_gap_days` | `last_gap_days` | 结果 `invalid_reasons` 无 `data_gap_skipped` ⇒ 0（登记事实）；带该 Code ⇒ 缺 |
+
+两侧周期口径不同（实际 = paper 从种子权益到最新权益；预期 = 基线 run 自己的窗口）：
+这是 forward paper 的固有形状，不是把窗口对齐的近似。容差判定复用
+`pkg/backtest/dualrun.WithinTolerance`（与 M3a 逐日对比同一份实现；绝对 / 相对取宽）。
+数值按 canonical 口径量化到 ≤6 位小数（`backtest.QuantizeCanonical`），量化后的值同时
+进入指标对、`delta` 与容差判定。
+
+**三态与 fail-closed**（契约 `monitor` 同口径）：
+
+- 任一侧读不到（paper 尚未推进 / `last_day` 不在监控周期内 / 基线缺失 / 未完成 /
+  明细已按保留期清理 / 该侧某个指标推不出来）⇒ **该维 `unavailable`** + 具体 `reason`，
+  不带任何数值，相关 `维度名.指标名` 进顶层 `unresolved`；任一维 `unavailable` ⇒
+  `coverage=unavailable`。**不得**用 0 / 上一日 / 基线值顶替。
+- v1 **不产 `absent`**：`absent`（「该维确为 0 / 不该有」）需要上游显式声明，core
+  目前没有这个判据；`fill_count=0` 这类事实走 `present` + 数值 0。
+- 容差表没声明某个两侧都有值的指标 ⇒ 该维 `unavailable`（没有声明就没有「在容差内」，
+  不得默认判一致）。
+- 两侧坐标：`actual_ref = core://paper/<paper_id>/equity@<last_day>`、
+  `expected_ref = core://runs/<run_id>/result@<as_of>`；指纹用 contracts `canonical`
+  原语派生，域标签 `tellurion.monitor.paper_equity_state/v1`（实际侧状态信封）与
+  `tellurion.monitor.baseline_result/v1` + `…baseline_result_payload/v1`（预期侧行身份
+  + 载荷摘要）。快照自身的 `snapshot_id` / `content_hash` 由 contracts `monitor` 复算。
+
+**错误码**：400 `invalid_params`（body / spec 形状 / 容差表 / 周期）/ 400
+`spec_hash_mismatch`（spec 篡改，与 run-day 同一个入口闸门）/ 409
+`baseline_result_unusable`（completed 但载荷解析不了）/ 503
+`paper_store_unavailable`（`quant.paper_equity` 或 `run.backtest_results` 读失败 ——
+「读不到」不得静默成「缺数据」）/ 500 `internal_error`（库里的坏行：非 canonical 数值）。
+
+**v1 边界**：不产 `absent`；不做归因 / TCA（T9）；不写 `run_evidence`（T10 落账）；
+`exposure` 的实际侧是持仓票数、预期侧是净多头票数（两者都不是行业 / 风格暴露）；
+稳定性维在预期侧只能表达「结果有没有登记 `data_gap_skipped`」，没有逐日缺口条数。
+
+**路由角色**：与 `/api/paper/run-day` 同一个 group（`auth.Middleware()` +
+`RequireRole(service, admin, trader)`；三态鉴权口径见上表）。
+
+---
+
+
 ### ~~AI Research Service (port 8086)~~ — 已删除（2026-09-18，TASKS P2-5）
 
 **这一节描述的 `:8086` 服务已删除**（零调用方，且建在废弃的交互层上；见

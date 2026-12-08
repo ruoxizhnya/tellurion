@@ -69,7 +69,7 @@ func (e *Executor) compareDay(ctx context.Context, in Input, day string, candida
 			continue
 		}
 		delta := candidateSample.Value - authoritySample.Value
-		if withinTolerance(item, delta, authoritySample.Value) {
+		if WithinTolerance(item, delta, authoritySample.Value) {
 			continue
 		}
 		exceed = append(exceed, cdualrun.ExceedItem{
@@ -134,12 +134,16 @@ func (e *Executor) compareDay(ctx context.Context, in Input, day string, candida
 	}
 }
 
-// withinTolerance 报告一个指标差异是否在声明容差内。
+// WithinTolerance 报告一个指标差异是否在声明容差内。
 //
 // 绝对与相对容差取**宽**（任一成立即算在容差内）：absolute 管小量级指标（相对值会
 // 爆炸），relative 管大量级指标（绝对值会失真）。两侧都为 0 的条目过不了契约校验，
 // 所以这里不会出现「必然超差」的静默语义。
-func withinTolerance(item cdualrun.ToleranceItem, delta, expected float64) bool {
+//
+// 导出的原因是**容差判定只有这一份**：M3a 的逐日双跑对比与本包外
+// 的五维「实际 vs 预期」（`pkg/backtest/actual_vs_expected.go`）必须判出同一个
+// within / exceeded；各写一份就会在「绝对或相对取宽」这条边界上分叉。
+func WithinTolerance(item cdualrun.ToleranceItem, delta, expected float64) bool {
 	if math.Abs(delta) <= item.AbsTolerance {
 		return true
 	}
