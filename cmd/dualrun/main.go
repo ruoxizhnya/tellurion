@@ -187,7 +187,7 @@ func main() {
 func loadOHLCV(ctx context.Context, store *storage.PostgresStore, symbol string, startDate, endDate time.Time) ([]domain.OHLCV, error) {
 	rows, err := store.DB().Query(ctx, `
 		SELECT symbol, trade_date, open, high, low, close, volume, turnover, trade_days
-		FROM ohlcv_daily_qfq
+		FROM market.ohlcv_daily_qfq
 		WHERE symbol = $1 AND trade_date >= $2 AND trade_date <= $3
 		ORDER BY trade_date ASC`, symbol, startDate, endDate)
 	if err != nil {

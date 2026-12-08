@@ -254,6 +254,17 @@ verified-by: 2026-12-08 V3.0 M4 全面收口轮（三条既有红收口：E-V44-
   - **数字**：改前 峰值 99/100、14 条用例红、7.8s、尾连接 0；改后 峰值 2、0 红、4.975s（另两条同口径复跑 5.303s / 5.677s）、尾连接 0。
   - **环境前置（如实登记）**：测试库需先 `TEST_DATABASE_DSN=… go run ./tools/ci/applymigrations` 迁到最新；否则会看到 `quant.risk_cooldown_state` 不存在、`factor_registrations.run_spec_hash` 缺失这类 **schema 漂移**红（与本单无关，CI 的 Test job 本就执行该步）。
 
+### CORE-MARKET-SCHEMA-QUALIFY · 只读行情表必须带 `market.` 限定：裸名静默读空表 [P0] ✅ 2026-12-08
+
+> 档 1（正确性）· 来源：2026-12-08 真栈验收（`tellurion-docs:docs/reviews/2026-12-08/v3-0-closure.md` §9）实测到「`public.ohlcv_daily_qfq` 0 行 / `market.ohlcv_daily_qfq` 9,781 行」而 core 读的是裸名
+
+- **① 目标**：`pkg/marketdata.Router` 与 `cmd/dualrun` 的只读行情 SQL 显式限定 `market.`，让「读不到 bar」只可能因为真的没数据，不再因为读错 schema。
+- **② 上下文（施工前实测）**：本仓不设 `search_path`（`pkg/storage/fundamentals.go` 的注释早就点明裸名会落到 `public`），但 `pkg/marketdata/router.go` 的 `tableDaily`/`tableMinute` 仍是裸名、`cmd/dualrun/main.go` 的 `FROM ohlcv_daily_qfq` 同样裸名；部署库与隔离栈里 `public.ohlcv_daily_qfq` 都是 **0 行**（D4 物理搬迁留下的空壳），`market.*` 才有真数据。裸名**不报错**，只返回空集：`cmd/paperday` 会把每个持仓都记成 `data_gap_days`，看起来像「行情没到」。
+- **③ 要求（已按此施工）**：`tableDaily = "market.ohlcv_daily_qfq"`、`tableMinute = "market.ohlcv_minute"`；`dualrun` 的 `FROM market.ohlcv_daily_qfq`；测试夹具（`pkg/testenv/testdata/market_fixtures.sql`）把四张镜像表建在 `market` schema（与生产同一条 SQL，杜绝「应用读 market、夹具写 public」的假绿）；四处真库用例的裸名 SQL 同步改限定名。
+- **④ 约束与非目标**：不改 `search_path`（**不**给 DSN 加 `options`，那会让「表在哪」重新变成隐式）；不动 `pkg/expression` 的可用性探测（它只判存在性，缺表时保守判不可用，不产出错数据）；不动任何写入路径；新增第五张直读表仍需新裁决（QT-82）。
+- **⑤ 验收（可机械执行）**：`TEST_DATABASE_DSN=… go test -tags=integration ./pkg/marketdata/ ./cmd/paperday/ -count=1` 全绿；`go test -tags=integration ./pkg/backtest/ -run 'TestEngine_IntradayAwareStrategy_Backtest' -count=1` PASS（非 SKIP）；`go test ./internal/repoguard/... ./pkg/testenv/... -count=1` 绿（D1 棘轮与 DDL 唯一落点未破）。破坏验证（**独立 worktree**，改坏→贴红→逐字节还原）：把两个表名常量退回裸名，`pkg/marketdata` 真库腿三条红（`TestRouterSameRouteThreeFrequencies` / `TestRouterRegressionDailyUnchanged` / `TestRouterDailyPathNotSpanCapped`），还原后复绿。
+- **⑥ 边界与残留（如实）**：真栈 A/B 只做了「修复后」一侧——`run-day 2026-10-15`（该日 `bare(public)=0`、`market.=2`）返回 `data_gap_days=0`；「修复前」一侧是同一 DSN 上 `select count(*) from ohlcv_daily_qfq …` 的 0 行与 worktree 破坏腿，不是再跑一次旧二进制。`pkg/expression` 的两张探测表若在部署库里也只存在于 `market`，可用性会保守判「不可用」——属三态里的正确退化，不另修。
+
 ### CORE-V2-V08-P4-PACK-PROVENANCE · regime→参数包路由的**来源面**（ADR-046 §12.1） [P0] ✅ 2026-12-01
 
 > 档 5（v2 门禁）· 设计 `I-V08.P4` / 验收 `E-V08-3` · 来源：2026-12-01 上级「I-V08.P4 的 regime→参数包路由必须做到 `pack_version`/`pack_source`/`fallback_reason` 进响应与 provenance；只换权重数字而不写来源，判据必须红」

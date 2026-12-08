@@ -175,7 +175,7 @@ func TestPaperDayDBStateLeg(t *testing.T) {
 		defer ccancel()
 		_, _ = pool.Exec(cctx, `DELETE FROM quant.paper_equity WHERE paper_id IN ('paper-db-1','paper-db-2')`)
 		_, _ = pool.Exec(cctx, `DELETE FROM run.backtest_results WHERE run_id LIKE $1`, paperdayBaselineID+"%")
-		_, _ = pool.Exec(cctx, `DELETE FROM ohlcv_daily_qfq WHERE symbol IN ($1,$2)`, paperdaySymA, paperdaySymB)
+		_, _ = pool.Exec(cctx, `DELETE FROM market.ohlcv_daily_qfq WHERE symbol IN ($1,$2)`, paperdaySymA, paperdaySymB)
 	}
 	preClean() // 先清一次（上次运行可能留了残行）
 	t.Cleanup(preClean)
@@ -212,7 +212,7 @@ func TestPaperDayDBStateLeg(t *testing.T) {
 	insertBar := func(sym, day string, close float64) {
 		t.Helper()
 		_, err := pool.Exec(ctx, `
-			INSERT INTO ohlcv_daily_qfq (symbol, trade_date, open, high, low, close, volume)
+			INSERT INTO market.ohlcv_daily_qfq (symbol, trade_date, open, high, low, close, volume)
 			VALUES ($1, $2::date, $3, $3, $3, $3, 1000)
 			ON CONFLICT (symbol, trade_date) DO UPDATE SET close = EXCLUDED.close`,
 			sym, day, close)

@@ -1,4 +1,17 @@
-CREATE TABLE IF NOT EXISTS ohlcv_minute (
+-- 测试库的「外仓表」形状镜像：**一律建在 `market` schema**。
+--
+-- 为什么带 schema（2026-12-08 真栈实测后改）：本仓不设 `search_path`，裸表名
+-- 会落到 `public`；部署库里 `public.ohlcv_daily_qfq` 是 D4 搬迁留下的空壳
+-- （实测 0 行），真数据在 `market.*`。夹具若继续建在 `public`，测试就会在
+-- 「应用读 market、夹具写 public」的错位里假绿——`pkg/marketdata` 与
+-- `cmd/paperday` 的真栈行为恰好相反（读空表 ⇒ 每天记 data_gap）。
+-- 建在 `market` 后，测试与生产走同一条 SQL。
+--
+-- owner 仍是 `tellurion-data`（`internal/schema/market.go` 单方定义形状），
+-- 本文件只是镜像；改那边要同步改这里（两处都写了来源，便于 diff）。
+CREATE SCHEMA IF NOT EXISTS market;
+
+CREATE TABLE IF NOT EXISTS market.ohlcv_minute (
     symbol      VARCHAR(20) NOT NULL,
     ts          TIMESTAMPTZ NOT NULL,
     open        DOUBLE PRECISION NOT NULL,
@@ -12,9 +25,9 @@ CREATE TABLE IF NOT EXISTS ohlcv_minute (
     PRIMARY KEY (symbol, ts)
 );
 
-CREATE INDEX IF NOT EXISTS idx_ohlcv_minute_symbol_ts ON ohlcv_minute (symbol, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_ohlcv_minute_symbol_ts ON market.ohlcv_minute (symbol, ts DESC);
 
-CREATE TABLE IF NOT EXISTS stock_sector_map (
+CREATE TABLE IF NOT EXISTS market.stock_sector_map (
     symbol      VARCHAR(20) NOT NULL,
     sector_code VARCHAR(32) NOT NULL,
     sector_name VARCHAR(64) NOT NULL,
@@ -23,9 +36,9 @@ CREATE TABLE IF NOT EXISTS stock_sector_map (
     PRIMARY KEY (symbol, sector_code)
 );
 
-CREATE INDEX IF NOT EXISTS idx_ssm_sector ON stock_sector_map (sector_code);
+CREATE INDEX IF NOT EXISTS idx_ssm_sector ON market.stock_sector_map (sector_code);
 
-CREATE TABLE IF NOT EXISTS market_activity (
+CREATE TABLE IF NOT EXISTS market.market_activity (
     id              BIGSERIAL PRIMARY KEY,
     symbol          VARCHAR(20) NOT NULL,
     trade_date      DATE NOT NULL,
@@ -40,13 +53,12 @@ CREATE TABLE IF NOT EXISTS market_activity (
     UNIQUE (symbol, trade_date, source)
 );
 
-CREATE INDEX IF NOT EXISTS idx_market_activity_trade_date ON market_activity (trade_date);
+CREATE INDEX IF NOT EXISTS idx_market_activity_trade_date ON market.market_activity (trade_date);
 
--- 日线（CORE-CI-DB-LEGS-SKIPPED）：`pkg/marketdata` 的 1d 路由与
--- `pkg/expression` 的 `open/high/low/close/volume/turnover` 可用性探测都读
--- 裸表名 `ohlcv_daily_qfq`（生产部署由 search_path 指向 market）。
+-- 日线：`pkg/marketdata` 的 1d 路由与 `pkg/expression` 的
+-- `open/high/low/close/volume/turnover` 可用性探测都读这张表。
 -- 形状镜像 tellurion-data:internal/schema/market.go 的 `market.ohlcv_daily_qfq`。
-CREATE TABLE IF NOT EXISTS ohlcv_daily_qfq (
+CREATE TABLE IF NOT EXISTS market.ohlcv_daily_qfq (
     symbol      VARCHAR(20) NOT NULL,
     trade_date  DATE NOT NULL,
     open        DOUBLE PRECISION NOT NULL,
@@ -60,11 +72,8 @@ CREATE TABLE IF NOT EXISTS ohlcv_daily_qfq (
     PRIMARY KEY (symbol, trade_date)
 );
 
--- `pkg/storage.ScreenFundamentals` 显式 JOIN `market.stocks`（schema 限定，
--- search_path 帮不上忙），所以这里连 schema 一起补。
--- 形状镜像 tellurion-data:internal/schema/market.go 的 `market.stocks`。
-CREATE SCHEMA IF NOT EXISTS market;
-
+-- 形状镜像 tellurion-data:internal/schema/market.go 的 `market.stocks`
+-- （`pkg/storage.ScreenFundamentals` 显式 JOIN 它）。
 CREATE TABLE IF NOT EXISTS market.stocks (
     symbol      VARCHAR(20) PRIMARY KEY,
     name        VARCHAR(200) NOT NULL,

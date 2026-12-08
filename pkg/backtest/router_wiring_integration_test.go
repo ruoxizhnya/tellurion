@@ -81,18 +81,18 @@ func TestQT64_RouterWiring_Integration(t *testing.T) {
 	pool := testenv.OpenPoolForTest(t)
 	ctx := context.Background()
 
-	if _, err := pool.Exec(ctx, "DELETE FROM ohlcv_minute WHERE symbol = $1", sym); err != nil {
-		t.Fatalf("清理 ohlcv_minute 失败（表是否由迁移创建？）: %v", err)
+	if _, err := pool.Exec(ctx, "DELETE FROM market.ohlcv_minute WHERE symbol = $1", sym); err != nil {
+		t.Fatalf("清理 market.ohlcv_minute 失败（表是否由迁移创建？）: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), "DELETE FROM ohlcv_minute WHERE symbol = $1", sym)
+		_, _ = pool.Exec(context.Background(), "DELETE FROM market.ohlcv_minute WHERE symbol = $1", sym)
 	})
 
 	// 01-02 开盘半小时：首开 10.00 → 末收 10.50，街动量 +0.05（> 阈值 0.02）。
 	minuteBars := d6OpenHalfHourBars(sym)
 	for _, b := range minuteBars {
 		_, err := pool.Exec(ctx, `
-			INSERT INTO ohlcv_minute (symbol, ts, open, high, low, close, volume, amount)
+			INSERT INTO market.ohlcv_minute (symbol, ts, open, high, low, close, volume, amount)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 			sym, b.Date, b.Open, b.High, b.Low, b.Close, int64(b.Volume), b.Open*float64(b.Volume))
 		require.NoError(t, err)

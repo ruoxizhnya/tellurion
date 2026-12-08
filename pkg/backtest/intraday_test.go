@@ -666,10 +666,10 @@ func TestEngine_WarmIntraday_WithRouter_SelfSeed(t *testing.T) {
 	// QT-82 裁决 ①a：`ohlcv_minute` 的 DDL owner 是 tellurion-data，core 测试库
 	// 按列形状镜像补空表（夹具见 pkg/testenv/market_tables.go）。
 	testenv.EnsureMarketTableFixtures(t, pool)
-	_, _ = pool.Exec(ctx, "DELETE FROM ohlcv_minute WHERE symbol = $1", testSymbol)
+	_, _ = pool.Exec(ctx, "DELETE FROM market.ohlcv_minute WHERE symbol = $1", testSymbol)
 	t.Cleanup(func() {
 		cctx := context.Background()
-		_, _ = pool.Exec(cctx, "DELETE FROM ohlcv_minute WHERE symbol = $1", testSymbol)
+		_, _ = pool.Exec(cctx, "DELETE FROM market.ohlcv_minute WHERE symbol = $1", testSymbol)
 		// pool.Close 由 testenv.OpenPoolForTest 的 t.Cleanup 负责（LIFO 顺序
 		// 保证先删后关），这里不再重复关。
 	})
@@ -680,7 +680,7 @@ func TestEngine_WarmIntraday_WithRouter_SelfSeed(t *testing.T) {
 	seed = append(seed, d6MinuteBar(testSymbol, 10, 0, 10.50, 10.52, 10.48, 10.51, 1000))
 	for _, b := range seed {
 		_, err := pool.Exec(ctx, `
-			INSERT INTO ohlcv_minute (symbol, ts, open, high, low, close, volume, amount)
+			INSERT INTO market.ohlcv_minute (symbol, ts, open, high, low, close, volume, amount)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 			b.Symbol, b.Date, b.Open, b.High, b.Low, b.Close, int64(b.Volume), b.Turnover)
 		require.NoError(t, err)

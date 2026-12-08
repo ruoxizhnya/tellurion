@@ -58,10 +58,13 @@
    「独立可安装 / 测试自证」幂等兜底入口。新增 DDL 一律加到 `migrationStatements()`。
    `migrations/` 与 `docs/migrations/` 的 `.sql` **不执行**，只作历史证据。
    **跨仓表依赖清单（QT-82）**：`market.*` 的 DDL owner 是 `tellurion-data`；本仓
-   只读的裸表名仅 `ohlcv_daily_qfq` / `ohlcv_minute`（`pkg/marketdata`）与
-   `stock_sector_map` / `market_activity`（`pkg/expression` 可用性探测），清单与
-   理由见 [`docs/SPEC.md`](docs/SPEC.md) §数据归属。测试库用 `pkg/testenv/market_tables.go` 的
-   形状镜像夹具补空表；**新增第五张直读表要新裁决**，不要顺手加。
+   只读的四张表是 `market.ohlcv_daily_qfq` / `market.ohlcv_minute`（`pkg/marketdata`）与
+   `market.stock_sector_map` / `market.market_activity`（`pkg/expression` 可用性探测），清单与
+   理由见 [`docs/SPEC.md`](docs/SPEC.md) §数据归属。**查询必须显式带 `market.` 限定**——
+   本仓不设 `search_path`，裸名会落到 `public`（部署库里那是 D4 搬迁留下的空壳，0 行），
+   症状是「不报错、静默返回空 bar」（2026-12-08 真栈实测，`pkg/marketdata` 与 `dualrun` 已改）。
+   测试库用 `pkg/testenv/market_tables.go` 的镜像夹具在 `market` schema 补空表；
+   **新增第五张直读表要新裁决**，不要顺手加。
 
 ### 契约 pin 怎么 bump（QT-07 ⑤ / QT-09 ①）
 

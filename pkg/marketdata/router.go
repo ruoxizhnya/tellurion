@@ -11,9 +11,16 @@ import (
 
 // 物理表名 —— 规范层之外唯一允许直白写出这两个名字的地方（遗留基线
 // 登记见 internal/repoguard/canonical_layer_test.go）。
+//
+// **必须带 `market.` 限定**（2026-12-08 真栈实测后改）：本仓不设 `search_path`，
+// 裸表名会落到 `public`——部署库里 `public.ohlcv_daily_qfq` 是 D4 搬迁留下的
+// 空壳（实测 0 行），真正的数据在 `market.ohlcv_daily_qfq`（实测 9,781 行）。
+// 裸名查询的后果不是报错，而是**静默返回空 bar**：`cmd/paperday` 会把每个持仓
+// 都记成 `data_gap_days`，看起来像"行情没到"，其实是读错了表。
+// 与 `pkg/storage/fundamentals.go`、`pkg/storage/daily_basic.go` 同口径。
 const (
-	tableDaily  = "ohlcv_daily_qfq"
-	tableMinute = "ohlcv_minute"
+	tableDaily  = "market.ohlcv_daily_qfq"
+	tableMinute = "market.ohlcv_minute"
 )
 
 // Router 透明路由：调用方声明频率，不感知存在哪张表。

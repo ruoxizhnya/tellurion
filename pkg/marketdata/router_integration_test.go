@@ -66,12 +66,12 @@ func setupRouterDB(t *testing.T) (*pgxpool.Pool, context.Context) {
 	// tellurion-data；core 测试库按列形状镜像补空表（pkg/testenv/market_tables.go）。
 	testenv.EnsureMarketTableFixtures(t, pool)
 	// 防御性清理：上次崩溃运行可能留了种子数据。
-	_, _ = pool.Exec(ctx, "DELETE FROM ohlcv_minute WHERE symbol = $1", testSymbol)
-	_, _ = pool.Exec(ctx, "DELETE FROM ohlcv_daily_qfq WHERE symbol = $1", testSymbol)
+	_, _ = pool.Exec(ctx, "DELETE FROM market.ohlcv_minute WHERE symbol = $1", testSymbol)
+	_, _ = pool.Exec(ctx, "DELETE FROM market.ohlcv_daily_qfq WHERE symbol = $1", testSymbol)
 	t.Cleanup(func() {
 		cctx := context.Background()
-		_, _ = pool.Exec(cctx, "DELETE FROM ohlcv_minute WHERE symbol = $1", testSymbol)
-		_, _ = pool.Exec(cctx, "DELETE FROM ohlcv_daily_qfq WHERE symbol = $1", testSymbol)
+		_, _ = pool.Exec(cctx, "DELETE FROM market.ohlcv_minute WHERE symbol = $1", testSymbol)
+		_, _ = pool.Exec(cctx, "DELETE FROM market.ohlcv_daily_qfq WHERE symbol = $1", testSymbol)
 		pool.Close()
 	})
 	return pool, ctx
@@ -81,14 +81,14 @@ func seedAll(t *testing.T, pool *pgxpool.Pool, ctx context.Context) {
 	t.Helper()
 	for _, b := range d1SeedMinuteBars() {
 		_, err := pool.Exec(ctx, `
-			INSERT INTO ohlcv_minute (symbol, ts, open, high, low, close, volume, amount)
+			INSERT INTO market.ohlcv_minute (symbol, ts, open, high, low, close, volume, amount)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 			testSymbol, b.ts, b.open, b.high, b.low, b.close, b.volume, b.amount)
 		require.NoError(t, err)
 	}
 	for _, b := range d1SeedDailyBars() {
 		_, err := pool.Exec(ctx, `
-			INSERT INTO ohlcv_daily_qfq (symbol, trade_date, open, high, low, close, volume, turnover)
+			INSERT INTO market.ohlcv_daily_qfq (symbol, trade_date, open, high, low, close, volume, turnover)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 			testSymbol, b.ts, b.open, b.high, b.low, b.close, int64(b.volume), b.amount)
 		require.NoError(t, err)
@@ -189,7 +189,7 @@ func TestRouterRegressionDailyUnchanged(t *testing.T) {
 
 	rows, err := pool.Query(ctx, `
 		SELECT symbol, trade_date, open, high, low, close, volume, turnover, trade_days
-		FROM ohlcv_daily_qfq
+		FROM market.ohlcv_daily_qfq
 		WHERE symbol = $1 AND trade_date >= $2 AND trade_date <= $3
 		ORDER BY trade_date ASC`, testSymbol, start, end)
 	require.NoError(t, err)

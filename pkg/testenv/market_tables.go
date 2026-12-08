@@ -16,8 +16,11 @@ package testenv
 //   - 形状漂移由 data 仓的 `internal/schema/market.go` 单方定义，本文件只是镜像，
 //     改那边要同步改 testdata/market_fixtures.sql（两处都写了来源，便于 diff）。
 //
-// 只用裸表名：与 `pkg/marketdata/router.go` 的查询口径一致（生产部署由 DSN 的
-// search_path 指向 `market` schema）。
+// **一律带 `market.` 限定**（2026-12-08 真栈实测后改）：本仓不设 `search_path`，
+// 裸表名会落到 `public`——部署库里 `public.ohlcv_daily_qfq` 是 D4 搬迁留下的空壳
+// （实测 0 行），真数据在 `market.*`。夹具建在 `public` 会让测试假绿：应用读
+// `market`、夹具写 `public`，两边错位却都"没报错"。与 `pkg/marketdata/router.go`
+// 的查询口径一致后，测试与生产走同一条 SQL。
 //
 // DDL 放在 testdata/*.sql 而非 Go 字符串字面量，是为了不触发两条「DDL 唯一落点」
 // 静态护栏（`pkg/storage:TestModuleDDLConsolidatedIntoMigrate`、

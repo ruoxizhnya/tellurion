@@ -227,7 +227,10 @@ L1  数据层       行情 | 财务 | 产业链图谱 | 研究洞察 | 实验日
 >
 > `SVC-CORE-DATA-RETIRE` 之后，`market.*` 的 **DDL owner = `tellurion-data`**
 > （`tellurion-data:internal/schema/market.go`），本仓生产迁移里不再建这些表。
-> core 仍有**只读**依赖的裸表名只有四张，且都只出现在下列位置：
+> core 仍有**只读**依赖的裸表名只有四张，且都只出现在下列位置（**2026-12-08 起
+> 全部改成 `market.` 显式限定**：本仓不设 `search_path`，裸名会落到 `public`，
+> 而部署库里 `public.ohlcv_daily_qfq` 是 D4 搬迁留下的空壳（实测 0 行）、真数据在
+> `market.*`——裸名查询不报错，只静默返回空 bar）：
 >
 > | 表 | core 读它的位置 | 为什么仍直读 PG（而不是走 data-service HTTP） |
 > |---|---|---|
@@ -237,9 +240,10 @@ L1  数据层       行情 | 财务 | 产业链图谱 | 研究洞察 | 实验日
 > | `market_activity` | `pkg/expression` 的字段可用性探测（`turnover_rate*`） | 同上 |
 >
 > 测试库（`TEST_DATABASE_DSN`）用 core 迁移搭建时不含这四张的 data 侧 DDL ⇒
-> `pkg/testenv/market_tables.go` 按 data 仓**列形状镜像**补空表夹具（仅测试，
-> 不写生产 DDL、不恢复数据面写路径）。这四张之外，core 读数据面一律走
-> `data_service.url`；新增第五张直读表 = 越界，需要新裁决。
+> `pkg/testenv/market_tables.go` 按 data 仓**列形状镜像**在 `market` schema 里补空表
+> 夹具（仅测试，不写生产 DDL、不恢复数据面写路径；建在 `market` 是为了与生产
+> 走同一条限定 SQL，避免「应用读 market、夹具写 public」的假绿）。这四张之外，
+> core 读数据面一律走 `data_service.url`；新增第五张直读表 = 越界，需要新裁决。
 
 ### 证据服务（已实现 — 原「L0-3」，见 [ODR-050](archive/odr/odr-050-p1-base-contract-landing.md)）
 
