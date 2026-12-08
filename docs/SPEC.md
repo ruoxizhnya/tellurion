@@ -3622,6 +3622,73 @@ POST /api/paper/actual-vs-expected
 
 ---
 
+### 9. Paper Revalidation Sources（`cmd/paperday`，只读端点）✅ *Implemented — V3 M3c T13（2026-12-08）*
+
+再验证触发的**八类可观测源**（[`tellurion-docs:docs/design/v3-0-m3-implementation-design.md`](../tellurion-docs/docs/design/v3-0-m3-implementation-design.md)
+§4.3 / §6 / §8.4；裁决 D-5）。**本端点只供数、不改状态**：评估与事件入账归 orchestration
+（`ORCH-V3-M3C-REVALIDATION`），状态迁移归 strategy，报告归 analytics。阈值与 baseline
+全部归 orchestration 配置 —— 本仓只做机械比较（字符串 / 版本不等、活动间隔超阈值）。
+
+```
+POST /api/paper/revalidation-sources
+     {"definition_hash": "<64 位小写 hex>",
+      "observed_at": "<RFC3339 UTC 秒级 Z>",        // 可缺省：缺省用服务端 now（UTC 秒级）
+      "baseline": {                                  // 全部可缺省；某类缺 baseline 即该类 unavailable
+        "dataset_snapshot_hash": "<string>",
+        "label_version": "<string>",
+        "execution_semantics_hash": "<string>",
+        "cost_model_ref": "<string>",
+        "engine_version": "<string>",
+        "contracts_version": "<string>",
+        "last_activity_at": "<RFC3339 UTC 秒级 Z>",
+        "dormant_after_days": <整数，缺省 0 = 不判休眠>}}
+200  = {"definition_hash": "<同入参>", "observed_at": "<实际使用的时刻>",
+        "sources": [恰好 8 条，顺序固定]}
+```
+
+`sources` 的 `kind` 顺序（冻结）：`snapshot_changed` → `label_changed` →
+`definition_changed` → `execution_semantics_changed` → `drift_detected` →
+`cost_capacity_invalid` → `dependency_upgraded` → `dormant_restart`。每条 = `{kind, state,
+source_ref, reason}`；`state` 三值闭集 `fired | not_fired | unavailable`。
+
+**八类的实际落地（哪几类是本仓真观测、哪几类如实 `unavailable`）**：
+
+| kind | 本仓观测源 | baseline 字段 | 判据 |
+|---|---|---|---|
+| `snapshot_changed` | `quant.run_provenance` 最新一行的 `dataset_snapshot_hash`（`marketdata://dataset_snapshot/<hash>`） | `dataset_snapshot_hash` | 字符串不等 ⇒ fired |
+| `label_changed` | 编译进来的因子定义目录指纹：`pkg/domain.BuiltinFactorDefinitions` 的（名称 + `VersionHash()`）按名升序折成 sha256（`label://factor_definitions/<hash>`，域标签 `tellurion.revalidation.label_catalog/v1`） | `label_version` | 字符串不等 ⇒ fired |
+| `definition_changed` | **无**（定义身份归 `tellurion-strategy`，core 不持有定义资产 registry） | — | **恒 `unavailable`** + reason |
+| `execution_semantics_changed` | **无**（core 只算不留 run 的 `shadow_spec_hash`：口径锁经 `ShadowSpecSink` 交 orchestration；入参也不含 run 口径） | `execution_semantics_hash` | **恒 `unavailable`** + reason |
+| `drift_detected` | **无**（`pkg/strategy/monitor` 的漂移检测器需要按定义的样本序列；v1 wire 也没有 drift 的 baseline 字段） | — | **恒 `unavailable`** + reason |
+| `cost_capacity_invalid` | **无**（成本 / 容量口径随 `forwardpaper.Spec.cost_model_ref` 下发，core 无全局 registry） | `cost_model_ref` | **恒 `unavailable`** + reason |
+| `dependency_upgraded` | 构建期引擎版本标签（`backtest.EngineVersionStamp()`，含来源）+ 构建信息里的 `tellurion-contracts` 版本（`engine://version/<v>?source=<src>&contracts=<ver>`） | `engine_version` + `contracts_version` | 任一不等 ⇒ fired；两个 baseline 分量缺一个 ⇒ unavailable |
+| `dormant_restart` | `quant.paper_equity` 最新活动水位（`core://paper/<paper_id>/activity@<updated_at>`） | `last_activity_at` + `dormant_after_days` | `observed_at − last_activity_at > dormant_after_days` 天 ⇒ fired；`dormant_after_days` 未声明（0）⇒ unavailable |
+
+**三态纪律（fail-closed）**：
+
+- 观测源读不到（DB 错误 / 未接线 / 无行）或 baseline 缺该类字段 ⇒ `unavailable` +
+  具体 `reason`，`source_ref` 留空。**`unavailable` 绝不当 `not_fired`**；`not_fired`
+  只有一个来源 —— 真的比过且相同。
+- 读失败不升级成 5xx：它在本端点语义里就是「不可判」。4xx 只用于**请求形状**不成立。
+- 只读：不写任何表、不调 `SavePaperEquity` / 不推进日循环 / 不跑迁移；只做两条读
+  （`quant.run_provenance` 最新行、`quant.paper_equity` 活动水位），其余观测来自本构建常量。
+- `source_ref` 必须 `scheme://` 可寻址，且同一输入两次调用逐字相等（`observed_at` 可注入）。
+
+**错误码**：400 `invalid_params` —— body 严格解码（`DisallowUnknownFields` + 尾部检查）、
+未知 `kind`、`definition_hash` 非 64 位小写 hex、`observed_at` / `last_activity_at` 不是
+RFC3339 UTC 秒级 `Z`、`dormant_after_days` 为负。**不默认放行**。
+
+**v1 边界**：`definition_changed` / `execution_semantics_changed` / `drift_detected` /
+`cost_capacity_invalid` 四类在本仓**没有可复核源**，如实 `unavailable`（伪造源比缺口更糟）；
+orchestration 侧评估器对前两类用自己的源（定义资产 / 口径锁）覆盖。`dormant_restart` 的
+「本仓活动水位」是**全局**的（core 没有 definition → paper 映射），`fired` 的判据是
+baseline 记录的定义活动时刻距 `observed_at` 超阈值，活动水位只作可复核旁证。
+
+**路由角色**：与 `/api/paper/run-day` 同一个 group（`auth.Middleware()` +
+`RequireRole(service, admin, trader)`）。
+
+---
+
 
 ### ~~AI Research Service (port 8086)~~ — 已删除（2026-09-18，TASKS P2-5）
 

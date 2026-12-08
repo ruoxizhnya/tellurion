@@ -1677,7 +1677,7 @@ verified-by: 2026-12-07 V3.0 M1 core 腿边界登记（§七 三条：`CORE-V3-M
   `TestPaperdayActualVsExpectedStoreFailuresAre503` 两腿红。
 
 
-### CORE-V3-M3C-REVALIDATION-SOURCES · 再验证八类可观测源 [P1] ⬜
+### CORE-V3-M3C-REVALIDATION-SOURCES · 再验证八类可观测源 [P1] ✅ 2026-12-08
 
 - **① 目标**：为八类再验证触发提供可复核可观测源（数据快照 / 标签 / 定义 / 执行语义 / 漂移 / 成本容量 / 依赖升级 / 休眠重启），只供数不改状态（设计 §4.3、§8.4；D-5）。
 - **② 上下文**：评估器与入账归 orchestration（`ORCH-V3-M3C-REVALIDATION`）；触发形状来自 `CT-V3-M3-LIFECYCLE-SHAPES`；漂移 / 成本容量源复用既有监控与 `pkg/marketimpact`。
@@ -1685,6 +1685,14 @@ verified-by: 2026-12-07 V3.0 M1 core 腿边界登记（§七 三条：`CORE-V3-M
 - **④ 约束与非目标**：不自动降权 / 暂停 / 退役；不定义业务阈值策略（阈值归 orchestration 评估器配置，本仓只供原始观测）；不写 `strategy.*` / `risk.*`。
 - **⑤ 验收**：八类各有正例 + 反例；`TestRevalidationSourcesDoNotChangeState`；破坏验证 3 条（读不到当未触发 / 观测值不稳定 / 源直接触发迁移）。
 - **⑥ 边界**：供数在本仓；评估与事件归 orchestration；状态迁移归 strategy；报告归 analytics。
+
+**施工记录（2026-12-08）**
+
+- **端点**：`POST /api/paper/revalidation-sources`（`cmd/paperday/revalidation.go`，与 `run-day` 同 group 同鉴权）；纯计算在 `pkg/revalidation`（无 I/O、不读时钟，`observed_at` 注入）。契约正文见 `docs/SPEC.md` §9 / `docs/openapi.yaml`。
+- **真观测（4 类）**：`snapshot_changed` = `quant.run_provenance` 最新行 `dataset_snapshot_hash`（新增只读 `GetLatestRunProvenance`）；`label_changed` = `pkg/domain.BuiltinFactorDefinitions` 目录指纹（名 + `VersionHash`，升序，域标签 `tellurion.revalidation.label_catalog/v1`）；`dependency_upgraded` = `backtest.EngineVersionStamp()` + 构建信息里的 `tellurion-contracts` 版本；`dormant_restart` = `baseline.last_activity_at` 与 `observed_at` 的间隔 > `dormant_after_days`，活动水位取 `quant.paper_equity` 最新 `updated_at`（新增只读 `LatestPaperActivity`）。
+- **如实 `unavailable`（4 类，伪造源比缺口更糟）**：`definition_changed`（定义身份归 strategy）、`execution_semantics_changed`（core 只算不留 `shadow_spec_hash`，锁档经 `ShadowSpecSink` 交 orchestration，入参也不含 run 口径）、`drift_detected`（无按定义的滚动指标序列；v1 baseline 无 drift 字段）、`cost_capacity_invalid`（成本/容量口径随 `forwardpaper.Spec.cost_model_ref` 下发，core 无 registry）。前两类由 orchestration 用自己的源覆盖。
+- **验收证据**：`go build ./...` / `go vet ./...` / `gofmt -l .` 全绿；`go test ./pkg/revalidation/... ./cmd/paperday/... -count=1` 通过（八类正反例表 + `TestRevalidationSourcesDoNotChangeState` + 同输入两次逐字相等 + 严格解码 400）；破坏验证 3 条均在独立 worktree 做（读不到改 `not_fired` ⇒ 红；`source_ref` 混入 map 序 ⇒ 幂等用例红；端点内写一次状态 ⇒ 只读用例红），还原后复跑绿。
+- **封闭边界**：`dormant_restart` 的活动水位是**全局**的（core 无 definition → paper 映射），`fired` 判据是 baseline 记录的定义活动时刻距 `observed_at` 超阈值，水位只作旁证；无 `definition→paper` 映射是已登记边界。
 
 ## 维护本文件
 
