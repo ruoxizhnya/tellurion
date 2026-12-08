@@ -1665,6 +1665,33 @@ verified-by: 2026-12-08 V3.0 M4 全面收口轮（三条既有红收口：E-V44-
 - **⑥ 边界**：权威切换在 core；control plane / 晋级账在 orchestration；报告在 analytics；契约形状在
   contracts。真栈重建与前向窗口行情属测试阶段，不在本条代码范围。
 
+**口径裁定 + 实现（2026-12-09）**：
+- ② 的「batch 侧口径」已裁定为 **A**：在 Go 内核（`pkg/backtest`）新增 `strategy=weight_replay`
+  的**组合级**权重回放执行路径，与事件内核吃同一份 `RunSpec.signals`（`fill_timing=same_close`）。
+- 落地：`pkg/backtest/weight_replay.go`（目标 = `weight × 组合权益`、按 `pkg/execution` 同一成本核
+  计算滑点 + tick、监管默认费率、`pkg/tradingrule` 唯一制度规则；**不 import `pkg/backtest/metrics`**）；
+  `pkg/backtest/engine.go` 在 `RunBacktestWithIdentity` 分流，`runWeightReplay` 用唯一指标实现补齐。
+- 判据：`pkg/backtest/weight_replay_test.go` 的 `TestWeightReplayMatchesEventKernel`——同一 bar+signals
+  分别喂 batch 与 `event.RunDaily`，终值权益差 < 0.01；**破坏验证已实测**：把 batch 滑点改回 0
+  ⇒ 与事件内核（默认 fixed 滑点 0.1%）差 ~843 → 红，对齐成本核后转绿。三条输入边界（空 signals /
+  非 `same_close` / 空 symbol）fail-closed（`TestWeightReplayStockPoolGuards`）。
+- **真栈证据（2026-12-08 实跑）**：`docker build -f Dockerfile.service -t tellurion-core:head .` 后
+  重建 analysis-service（启动日志确认 `event_kernel registered … authority reference`）。
+  - **batch 腿**：`POST /api/backtest`（`kernel:"go", strategy:"weight_replay", fill_timing:"same_close"`,
+    `locked_params{same_close, slippage 0.001, commission 0.0003}`, 3 标的 600000.SH/000001.SZ/000002.SZ，
+    2026-09-01..11-13，本金 1e6）→ HTTP 200 `completed`，run_id `9a5e666e-9990-4a7b-b458-701bf61be878`
+    （已落 `run.backtest_results`）；ret `0.052496` / sharpe `1.630613` / mdd `-0.056825` / trades `68`。
+  - **event 腿**：`kernel:"event_kernel"` 同 signals/same_close → HTTP 200 `completed`，指标与 batch
+    **逐位相同**；因事件内核是 reference-only（K3 未切权威）**不铸持久 run_id**（响应 `id:""`）。
+  - **差异报告**：`POST /api/analysis/batch-event-diff` → `conclusion:"consistent"`、`deltas:[]`；
+    `report_ref=analysis://batch-event-diff-reports/0c394179c2c860f37f5a8b03c9303c9b00e09cd9b87fef7aba85512e0fa7d342`、
+    `report_hash=f0a52389b9531846269b6bed9b5dd30d4c6816abc31245676300050bdd740d9d`。
+    `definition_hash=5bd0ffef…`（signals+窗口+本金+口径的规范 sha256）；`event_run_id=eventref-78529443…`
+    是该 reference run 的**内容坐标**（事件内核无持久 run_id，非伪造的库内 run）。
+  - **仍卡**：K3 权威切换未做（两腿产物均 reference）；且事件内核不持久 run ⇒ 要让
+    `batch_event_diff` 引用**已落库**的 event run 坐标，需先给 reference 事件产物补一层 run 记账（另立 task）。
+
+
 
 ### CORE-V3-GENERATIVE-FEATURE-KNOWLEDGE-CUTOFF · 生成式特征的知识截止隔离未触发 [P2] ⏸ 2026-12-09 登记
 

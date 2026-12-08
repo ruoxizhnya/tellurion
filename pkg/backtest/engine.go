@@ -810,7 +810,14 @@ func (e *Engine) RunBacktestWithIdentity(
 		riskFreeRate = *req.RiskFreeRate
 	}
 
-	stockPool, err := e.resolveStockPool(ctx, req, startDate)
+	// weight_replay 的票池来自信号标的集合（不是 resolveStockPool 的索引/显式池）：
+	// 它是目标权重回放，能成交的标的只可能是被给了权重的那些。
+	var stockPool []string
+	if req.Strategy == WeightReplayStrategy {
+		stockPool, err = weightReplayStockPool(req)
+	} else {
+		stockPool, err = e.resolveStockPool(ctx, req, startDate)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -849,7 +856,13 @@ func (e *Engine) RunBacktestWithIdentity(
 	state.Params.Params = effParams
 	e.stateStore.Put(backtestID, state)
 
-	result, err := e.runBacktestInternal(ctx, state)
+	// weight_replay 走独立的组合级回放路径（见 weight_replay.go）；其余策略走既有日循环。
+	var result *cdom.BacktestResult
+	if req.Strategy == WeightReplayStrategy {
+		result, err = e.runWeightReplay(ctx, state, req)
+	} else {
+		result, err = e.runBacktestInternal(ctx, state)
+	}
 	if err != nil {
 		state.SetStatus(StatusFailed)
 		state.SetError(err)
@@ -879,6 +892,32 @@ func (e *Engine) RunBacktestWithIdentity(
 	state.Freeze()
 
 	return e.buildBacktestResponse(backtestID, req, state, result, initialCapital), nil
+}
+
+// runWeightReplay 执行 weight_replay 分支：按信号标的取日线 → 组合级权重回放 →
+// 用唯一指标实现补齐绩效。
+//
+// 指标调用放在本文件（而非 weight_replay.go）：`internal/repoguard` 冻结了允许
+// import `pkg/backtest/metrics` 的文件面，engine.go 已在快照内，weight_replay.go
+// 不在。绩效公式只能有一份实现（ADR-039），这里不另写一套 Sharpe。
+func (e *Engine) runWeightReplay(ctx context.Context, state *BacktestState, req BacktestRequest) (*cdom.BacktestResult, error) {
+	params := state.Params
+	bars, err := e.loadWeightReplayBars(ctx, params.StockPool, params.StartDate, params.EndDate)
+	if err != nil {
+		return nil, apperrors.Wrap(err, apperrors.ErrCodeDataQuality, "weight_replay 取数失败", "RunBacktest")
+	}
+	values, trades, err := weightReplay(params.InitialCapital, req.Signals, bars, e.logger)
+	if err != nil {
+		return nil, apperrors.Wrap(err, apperrors.ErrCodeInvalidInput, "weight_replay 回放失败", "RunBacktest")
+	}
+
+	res := metrics.GenerateBacktestResult(values, trades, params.RiskFreeRate, params.StartDate, params.EndDate, params.InitialCapital)
+	// OBS-01：票池规模 = 信号标的数（weight_replay 的 eligibleUniverse 就是信号
+	// 覆盖的标的）；无效裁定与其余路径同一实现（CheckValidity）。
+	n := len(params.StockPool)
+	res.UniverseMaxSize = &n
+	res.InvalidReasons = InvalidReasonCodes(CheckValidity(&res))
+	return &res, nil
 }
 
 // parseBacktestDateRange parses and validates the request date range and
