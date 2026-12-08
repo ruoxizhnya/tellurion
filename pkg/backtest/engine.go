@@ -326,6 +326,14 @@ type Engine struct {
 	// turnoverCfg 是换手记账的装配期不可变配置（日比例 / 开账留痕）。
 	// 与 turnoverLedger 同时为 nil 或同时非 nil（SetTurnoverRecorder 一起写）。
 	turnoverCfg *TurnoverRecorderConfig
+
+	// modelDecider 是可选模型推理端口（V3 M4 T4）。装配期一次性注入
+	// （WithModelDecider），run 内只读、只在 run 起点判一次「模型路径可用不可用」。
+	//
+	// nil = 本部署未接模型（M4 T4 只落骨架，族内推理由闸门选族后另单落地），
+	// 行为与接线前逐字节一致。它不是 run 私有的可变态 —— 与 riskRulesProvider /
+	// monitorDetector 同型，故不进 engineSeedFields（见 internal/repoguard）。
+	modelDecider ModelDecider
 }
 
 // BacktestState is defined in state.go (P1-20) with internal locking
@@ -1251,6 +1259,12 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 		Logger()
 
 	logger.Info().Msg("Starting backtest")
+
+	// V3 M4 T4：模型路径在 run 起点定论（可用 → 跑模型；不可用 → 回确定性基线并留痕；
+	// 拒绝 → 本次 run 失败，不产出结果）。未接线时本调用是 no-op。
+	if err := rc.decideModelAtRunStart(ctx, state.ID, params); err != nil {
+		return nil, err
+	}
 
 	warmCtx, warmCancel := context.WithTimeout(ctx, 2*time.Minute)
 	if err := rc.warmCache(warmCtx, params.StockPool); err != nil {

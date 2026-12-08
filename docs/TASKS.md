@@ -10,7 +10,7 @@ verified-by: 2026-12-07 V3.0 M1 core 腿边界登记（§七 三条：`CORE-V3-M
 >
 > 状态：`⬜ 待做` / `🔶 进行中` / `⛔ 阻塞（有未解除前置）` / `⏸ 挂起（外部依赖或已裁决暂不实施；**不计入开放项**，重开须另立单并满足该条「重开条件」）` / `❌ 作废（主任裁决不做或前提证伪；**不计完成、不计入开放项**，留裁决记录）` / `✅ 完成（附日期，随即移入归档）`
 
-> **挂起计数（判据维护，勿手改）**：§一 8 · §二 0 · §三 0 · §四 0 · §五 0 · §六 4 · §七 0 · 合计 12
+> **挂起计数（判据维护，勿手改）**：§一 8 · §二 0 · §三 0 · §四 0 · §五 0 · §六 4 · §七 0 · §九 0 · 合计 12
 > 口径 = 各分区内 `### ` 条目标题含 `⏸` 的条数；判据 = `internal/repoguard/tasks_census_test.go`，手改数字一位即红并点名差在哪几条。下方 2026-11-12 的「18 条」是历史审计快照，不作现状读。
 
 > **台账口径订正（2026-11-12 复核查出）**：
@@ -1721,6 +1721,25 @@ verified-by: 2026-12-07 V3.0 M1 core 腿边界登记（§七 三条：`CORE-V3-M
 - **验收证据**：`go build ./...` / `go vet ./...` / `gofmt -l .` 全绿；`go test ./e2e/v3m3/... -count=1` → `ok tellurion/e2e/v3m3 0.059s`（含 M3a 六条 + 本单四条）；`go test ./pkg/revalidation/... -count=1` → ok；`pkg/backtest` 无 DSN 时 5 条库侧用例 fail-loud（`breaker_observer_db_test.go` ×3 / `provenance_db_test.go` / `turnover_recorder_db_test.go`，HEAD 既有），`SKIP_DB_TESTS=1` 下 `ok tellurion/pkg/backtest 11.596s`。
 - **破坏验证（独立 worktree `..\wt-core-m3e2e` @ `dea167d`，2/2 红后逐字节还原）**：M1 在 `Build` 里把 `StateUnavailable` 折成 `StateNotFired` ⇒ `TestRevalidationAllSourcesMissingAreEightUnavailable` + `TestRevalidationPartialObservationsKeepPlatformUsable` 双红；M2 只留 `state=unavailable`、抹掉 `Reason`（结构在、理由没了，证明用例不是存在性检查）⇒ 两条用例红在「必须写明为什么读不到」。两次还原后 `revalidation.go` SHA256 = `F665BBEDDB004D4604DD53D7EA465156EEABD8AA07C497923BBD347C039A2516`（与改坏前逐字节一致）、`git status` 干净、`go test ./e2e/v3m3/` 复绿。
 - **未做 / 未验证**：未上真栈（无 DSN）；未跑 `-race`；未跑 CI；未跨仓联调（orchestration 评估器 / analytics 报告）；未新增表 / 端点 / 契约字段。
+
+## 九、V3.0 M4 施工单（2026-12-08，已授权）
+
+### CORE-V3-M4-BASELINE-FALLBACK · 纯 Go 推理宿主骨架 + 确定性基线 + 回退 [P1] ✅ 2026-12-08
+
+- **① 目标**：core 拥有「推理宿主骨架 + 确定性基线 + 回退」的**族类无关主干**：模型族未接 / 不可用 / 推理失败 / 校准或超差判定不可用 ⇒ 回确定性基线并留痕，**不静默保持上次输出、不用 0/默认值顶替**，推理失败不得让日循环伪造成功（设计 §1.2 / §5 / §8.3 / §9 / §10 T4 行；裁决 D-5）。
+- **② 上下文**：五个形状已发版在 `tellurion-contracts@v0.32.0:model/`（`ModelArtifactRef` / `CalibrationRecord` / `ServingConfig` / `ModelEvaluation` / `FallbackPolicy` + `Validate` / 严格 `Parse*`）；本仓既有接入面 = `pkg/backtest`（`EngineOption` 装配式，`runBacktestInternal` 的 run 起点）与 `cmd/paperday`（`RunnerDeps` 窄接口依赖面 + `runDay`）。
+- **③ 要求**：① `pkg/model` 提供 `Predictor` / `Validator` 端口、`Host.Decide`、确定性 `Baseline`、三条出口（model / fallback+baseline|reject|last_known_good）；② 装配判据 = 制品 / 策略 / 服务配置契约校验 + `artifact_hash` / `fallback_policy_ref` / 推理器制品三者互相一致 + `format` 含 `plugin` 即拒；③ 同输入两次 `CanonicalBytes()` 与 `Digest()` 逐字相等；④ 端口注入进 `pkg/backtest`（`WithModelDecider`，run 起点判一次）与 `cmd/paperday`（`RunnerDeps.Model`，本日推进前判一次）；⑤ 拒绝 ⇒ run 失败 / 503 `paper_model_unavailable` 且零状态写；⑥ 未接线 = no-op，行为与接线前逐字节一致。
+- **④ 约束与非目标（不做什么）**：**不做 `plugin.Open`**（Windows 不支持 `-buildmode=plugin`）；**不实现任何具体模型族**（GBDT / DL / 生成式 / 路由 / 蒸馏 = 闸门选族后 Tier 2）；不改义 `asset.Definition` / `pkg/mining` / `PaperSession`；`event_kernel=absent` 不变；不写 `risk.risk_events`；不新增表 / DDL（本单零迁移）；模型分数**不进入**选股 / 下单热路径。
+- **⑤ 验收**：`go build ./...` / `go vet ./...` / `gofmt -l .`（空）；`go test ./pkg/model/... ./cmd/paperday/... -count=1` 全绿、`pkg/backtest` 在 `SKIP_DB_TESTS=1` 下全绿（无 DSN 时 5 条库侧用例 fail-loud 属既有）；`make contracts-pin-check` 绿；破坏验证 3 条（独立 worktree：失败时静默保持上次输出 / 推理失败伪造成功 / 引入 plugin 加载路径）各有红后逐字节还原复绿。
+- **⑥ 边界**：本单只落主干与回退语义；模型族的训练 / 校准 / 制品生产归 strategy，预注册对照与证据入账归 orchestration（`run_evidence(kind=model_evaluation)`），扣费后增量归 analytics。
+
+**完成记录（2026-12-08）**
+
+- **落地位置**：`pkg/model/{model,predictor,host}.go`（宿主 / 端口 / 基线 / 结论指纹）+ `pkg/model/host_test.go`；`pkg/backtest/model_decider.go`（`ModelDecider` 端口 + `WithModelDecider` + run 起点门）+ `pkg/backtest/model_decider_test.go`；`cmd/paperday/model.go`（`applyModelDecision`）+ `cmd/paperday/model_test.go`；结构护栏 `internal/repoguard/model_inference_boundary_test.go`（推理宿主无插件加载 + 端口必须接在 run 起点）。
+- **语义**：`Decision.path ∈ {model, fallback}`、`cause ∈ {model_unavailable, inference_error, drift_exceeded}`、`action = on_unavailable | on_drift` 的实际取值（`baseline` / `reject` / `last_known_good:<64hex>`）。回退原因与结论指纹（域标签 `tellurion.core.model.inference.decision/v1`）逐次入日志（`model_path` / `model_cause` / `model_action` / `model_decision_digest`），供编排侧 `run_evidence` 复核。
+- **D-5 的结构化保证**：`Host` 只有不可变装配，无「上一次输出」字段 ⇒ 「静默保持上次输出」不是纪律而是**不存在那条路径**；`last_known_good` 只在版本锚逐字匹配时交付，否则 `ErrFallbackUndeliverable`（不退化、不沿用）。
+- **契约 pin**：`tellurion-contracts` `v0.30.0` → `v0.32.0`（只加 `model/` 一个包，既有符号零改动）；`make contracts-pin-check` 绿。
+- **未做 / 未验证**：未上真栈 / 未跑 `-race` / 未跑 CI；`pkg/backtest` 库侧用例无 DSN，按仓内约定 `SKIP_DB_TESTS=1` 跑（未验证真库腿）；模型族实现与 `agent` / `strategy` / `orchestration` 侧接线不在本单。
 
 ## 维护本文件
 

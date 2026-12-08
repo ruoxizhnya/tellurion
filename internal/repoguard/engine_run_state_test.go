@@ -136,6 +136,11 @@ var engineFieldWhitelist = []string{
 	// 绝不写实盘账户，也不在 run 期间改引擎级配置 —— 与 breakerCfg /
 	// breakerTakeoverStore 同型。
 	"turnoverLedger", "turnoverCfg",
+	// V3 M4 T4（CORE-V3-M4-BASELINE-FALLBACK）：模型推理端口是**装配期一次性**注入的
+	// 只读依赖（WithModelDecider），run 内只在 run 起点判一次「模型路径可用不可用」，
+	// 不写任何 run 状态、也不持「上一次输出」（那正是 D-5 禁止的静默降级）。
+	// 与 riskRulesProvider / monitorDetector 同型，故不进 engineSeedFields。
+	"modelDecider",
 	// 种子（run 各拷一份）
 	"cache", "factor", "fundamentals", "dailyBasic", "listing", "intraday",
 	// 进程级

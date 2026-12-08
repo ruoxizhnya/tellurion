@@ -60,6 +60,7 @@ import (
 	"github.com/ruoxizhnya/tellurion-contracts/forwardpaper"
 
 	"tellurion/pkg/auth"
+	coremodel "tellurion/pkg/model"
 	"tellurion/pkg/storage"
 )
 
@@ -77,6 +78,10 @@ const (
 	codeBaselineResultUnusable = "baseline_result_unusable"   // 409：completed 但期末持仓/权益推不出来
 	codePaperDayOutOfOrder     = "paper_day_out_of_order"     // 409：trading_day 早于 last_day
 	codePaperStoreUnavailable  = "paper_store_unavailable"    // 503：存储 / 行情表不可用（DB 错误）
+	// codeModelUnavailable 是「模型路径不可交付」：回退策略要求拒绝 / 版本锚缺失 /
+	// 推理输入无法从持仓派生（V3 M4 T4，设计 D-5）。503 而不是 4xx：这一天的输入本身
+	// 成立，缺的是模型路径的可交付性 —— 与「行情表不可用」同一类环境状态。
+	codeModelUnavailable = "paper_model_unavailable"
 )
 
 // BaselineReader 是 baseline 结论面的最小读口（生产 = *storage.PostgresStore，
@@ -98,6 +103,14 @@ type BarSource interface {
 	Bars(ctx context.Context, freq market.Frequency, symbol string, start, end time.Time) ([]market.OHLCV, error)
 }
 
+// ModelDecider 是模型推理的最小面（生产 = `*model.Host`，V3 M4 T4）。
+//
+// 只收窄到 Decide：日循环不需要知道回退策略怎么配、基线怎么算、制品怎么校验。
+// nil = 本部署未接模型（M4 T4 只落宿主骨架，族内推理由闸门选族后另单落地）。
+type ModelDecider interface {
+	Decide(ctx context.Context, in coremodel.Input) (coremodel.Decision, error)
+}
+
 // RunnerDeps 是 handler 的依赖面（全部窄接口，测试用替身逐字实现）。
 type RunnerDeps struct {
 	Baseline BaselineReader
@@ -107,7 +120,9 @@ type RunnerDeps struct {
 	// nil = 未接线 ⇒ 对应用户看到的结论是 unavailable + reason，不是 not_fired。
 	Provenance ProvenanceSource
 	Activity   ActivitySource
-	Logger     zerolog.Logger
+	// Model 是可选模型推理端口（V3 M4 T4）：nil = 未接线，日循环行为与接线前逐字节一致。
+	Model  ModelDecider
+	Logger zerolog.Logger
 }
 
 // runDayRequest 是 wire 的 body 形状。
@@ -280,6 +295,13 @@ func runDay(ctx context.Context, deps *RunnerDeps, spec forwardpaper.Spec, tradi
 		return runDayResponse{}, &dayFailure{http.StatusConflict, codePaperDayOutOfOrder,
 			"trading_day=" + tradingDayRaw + " 早于已推进的 last_day=" + state.LastDay +
 				"（按日幂等只认同日，回退拒绝）"}
+	}
+
+	// V3 M4 T4：模型路径在本日推进前定论。未接线（deps.Model == nil）时是 no-op；
+	// 回退（模型不可用 / 推理失败 / 超差）⇒ 照常按确定性基线推进；拒绝 / 版本锚缺失
+	// ⇒ 503，且**这一天的状态一行都没写**（门在 markToMarket / SavePaperEquity 之前）。
+	if failure := applyModelDecision(ctx, deps, spec.PaperID, state, tradingDay); failure != nil {
+		return runDayResponse{}, failure
 	}
 
 	gapDays, err := markToMarket(ctx, deps.Bars, state, tradingDay)

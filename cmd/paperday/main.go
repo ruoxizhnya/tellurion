@@ -140,7 +140,10 @@ func buildServer(store *storage.PostgresStore, addr string, logger zerolog.Logge
 		Bars:       marketdata.NewRouter(store.DB()),
 		Provenance: store,
 		Activity:   store,
-		Logger:     logger,
+		// Model 留空：V3 M4 T4 落的是**推理宿主骨架 + 确定性基线 + 回退**，尚无模型族制品
+		// 可上线（族内推理由闸门选族后另单落地，设计 §10 Tier 2）。接线时这里传
+		// `*model.Host`（装配判据在 model.NewHost），回退语义随 runDay 生效。
+		Logger: logger,
 	})
 
 	return router, nil

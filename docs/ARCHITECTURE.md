@@ -210,6 +210,7 @@ tellurion/
 │   ├── kernel/       # 模块化内核**框架**（Module/BootOrder/生命周期/槽位，K1–K12 线）；
 │   │                 # 业务模块包装与取数接线在 cmd/analysis/wiring（QT-50 ①：框架零业务 import）
 │   ├── marketdata/   # 规范层读路径（Router 透明路由 + 1m→15m/1d 聚合，数据因子蓝图 D1）
+│   ├── model/        # 纯 Go 推理宿主骨架 + 确定性基线 + 回退（V3 M4 T4：不实现具体模型族、无 plugin.Open、失败回基线并留痕）
 │   ├── trading/      # 交易运行域 + paper/live 执行编排（LiveTrader 抽象券商；含回放 feed 与价格笼子）
 │   ├── risk/         # 风控（in-process 并入 analysis）
 │   ├── storage/      # PG 存储——DDL 主真相在 postgres.go（3 处模块内自建表除外，见 §3）；Redis 实现已删除（见 §4）

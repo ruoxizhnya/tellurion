@@ -3529,11 +3529,20 @@ POST /api/paper/run-day
 6. **spec 校验**：契约 `Spec.Validate` + `ComputeSpecHash` 复算；调用方传的
    `spec_hash` 与复算不符 ⇒ 400 `spec_hash_mismatch`（篡改指纹拿专属错误码，
    不淹没在 invalid_params 里）；`spec.account_id` / `paper_id` 必填沿用契约。
+7. **模型路径（V3 M4 T4）**：`RunnerDeps.Model`（生产 = `*model.Host`）非 nil 时，
+   在**本日推进之前**判一次模型路径（判据 = 当日 + 当前持仓票池，升序）：
+   回退（模型不可用 / 推理失败 / 超差）⇒ 记 Warn 后**按确定性基线推进**（v1 本来就是
+   buy-and-hold 基线）；回退策略要求拒绝 / 版本锚不可交付 ⇒ 503
+   `paper_model_unavailable`，且**一行状态都不写**（门在 `markToMarket` /
+   `SavePaperEquity` 之前）；无持仓 ⇒ 跳过推理（不伪造空推理）；同日幂等读回不触发推理。
+   装配呈 `nil` = 未接线，行为与本节其余条款逐字节一致。详见「Backtesting」的
+   《模型推理宿主与回退（V3 M4 T4）》。
 
 **错误码**：400 `invalid_params` / 400 `spec_hash_mismatch` / 409
 `baseline_run_not_completed` / 409 `baseline_result_unusable`（completed 但
 载荷推不出期末持仓/权益）/ 409 `paper_day_out_of_order` / 503
-`paper_store_unavailable`。
+`paper_store_unavailable` / 503 `paper_model_unavailable`（模型路径不可交付：
+回退策略要求拒绝 / `last_known_good` 版本锚缺失 / 结论无法取指纹）。
 
 **v1 边界（缺测就是缺测，不冒充）**：无成交、无调仓、无现金腿（权益只计持仓
 市值；与 baseline 期末权益的差额只进种子与峰值口径）、不评 tracking_error /
@@ -3967,6 +3976,54 @@ When an execution port is attached, the engine can run in "paper trading" mode w
 - **护栏**：`cmd/analysis/backtest_idempotency_test.go`（同键重放同 run / 改口径 409 /
   无键逐次执行 / 并发只跑一次 / TTL 过期 / 编排侧重放与冲突的映射）。破坏验证：
   绕过内存表 ⇒ 5 条红；把 `locked_params` 从指纹里去掉 ⇒ 口径用例红。
+
+### 模型推理宿主与回退（V3 M4 T4，2026-12-08）✅ *Implemented — CORE-V3-M4-BASELINE-FALLBACK*
+
+纯 Go 推理宿主的**族类无关主干**：`pkg/model`（设计真相 = `tellurion-docs:docs/design/v3-0-m4-implementation-design.md`
+§1.2 / §5 / §8.3 / §10 T4 行；裁决 D-5）。**不实现任何具体模型族**（GBDT / DL /
+生成式 / 路由 / 蒸馏由闸门评估后 Tier 2 展开），只落「宿主骨架 + 确定性基线 + 回退」。
+
+**形状**（五个契约形状在 `tellurion-contracts:model/`：`ModelArtifactRef` /
+`CalibrationRecord` / `ServingConfig` / `ModelEvaluation` / `FallbackPolicy`）：
+
+```
+Input    = {as_of: RFC3339 UTC 秒级 Z, symbols: 升序去重非空, features?: symbol→特征→有限数}
+Output   = {scores: symbol → 有限数（≤6 位小数）}          ← 打分而非权重（权重归 pkg/portfolio/policy）
+Decision = {path: model|fallback, cause, action, artifact_hash, output, reason}
+```
+
+**出口三值闭集**（`Host.Decide`）：
+
+| path | cause | action | 语义 |
+|---|---|---|---|
+| `model` | `""` | `""` | 模型成功且通过超差判定 |
+| `fallback` | `model_unavailable` | 策略 `on_unavailable` | 模型族未接（`Predictor == nil`）/ 推理报错 |
+| `fallback` | `drift_exceeded` | 策略 `on_drift` | 超差，或**超差判定本身不可用**（判不了即回基线，fail-closed） |
+| `fallback` | 同上 | `reject` | 不产出：返回 `ErrRejected`，调用方必须当失败处理 |
+| `fallback` | 同上 | `last_known_good:<64hex>` | 只在**显式登记且锚匹配**时交付；否则 `ErrFallbackUndeliverable` |
+
+**D-5 纪律（失败回基线，不静默降级）**：宿主**只持不可变装配**，不持「上一次输出」，
+所以「沿用上次 / 用 0 或默认值顶替」在结构上不存在那条路径；回退的唯一分数来源是
+`Baseline.Predict`（等权打分，永远可执行）或显式登记的 `LastKnownGood`。
+**确定性**：同一 `Input` 两次推理的 `Output.CanonicalBytes()` 与 `Digest()` 逐字相等
+（域标签 `tellurion.core.model.inference.output/v1` / `...decision/v1`；结论指纹区分
+`model` 与 `fallback`，供编排侧 `run_evidence` 复核）。
+**不做 `plugin.Open`**：制品 `format` 含 `plugin` 在 `ModelArtifactRef.Validate` 即被拒，
+`NewHost` 再校验制品 / 服务配置 / 回退策略三者互相一致（`artifact_hash`、
+`fallback_policy_ref` 与装载策略逐字相等、推理器的 `ArtifactHash()` 等于上线制品）。
+
+**接入点（最小侵入，端口注入）**：
+
+- `pkg/backtest`：`ModelDecider`（唯一方法 `Decide`）+ `WithModelDecider`。
+  `runBacktestInternal` 在 **run 起点**判一次：回退 ⇒ Warn 后照常跑确定性基线；拒绝 /
+  版本锚不可交付 ⇒ **本次 run 失败**（不产出结果，不伪造成功）。未注入 = no-op。
+- `cmd/paperday`：`RunnerDeps.Model`，在**本日推进之前**（`markToMarket` 之前）判一次：
+  回退 ⇒ Warn 后按基线推进；拒绝 ⇒ `503 paper_model_unavailable` 且**一行状态都不写**；
+  无持仓时跳过（不伪造一次空推理）。同日幂等读回不触发推理。
+
+**未接线即为真话**：生产装配（`cmd/paperday` / analysis 的引擎构造）今日都传 `nil` ——
+M4 无模型族制品可上线；接线时传 `*model.Host`，回退语义随两条路径自动生效。
+模型分数**尚未进入选股 / 下单热路径**（Tier 2 族内落地后接）。
 
 ### ResultSpec 冻结（K9，2026-10-12）：BacktestResponse canonical schema
 

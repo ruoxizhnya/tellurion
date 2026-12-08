@@ -180,6 +180,22 @@ func WithSignalProvider(p strategy.SignalProvider) EngineOption {
 	}
 }
 
+// WithModelDecider 注入可选模型推理端口（V3 M4 T4）。
+//
+// 传 nil（默认）= 建模未接：引擎行为与接线前逐字节一致，日循环不产生任何推理调用。
+// 传非 nil 时，run 起点判一次「模型路径可用不可用」：
+//   - 回退（模型不可用 / 推理失败 / 超差）⇒ 记 Warn 后照常跑确定性基线；
+//   - 拒绝 / 版本锚不可交付 ⇒ 本次 run 失败，不产出结果（不伪造成功）。
+//
+// 端口故意窄到一个 `Decide`：引擎不该知道宿主怎么装配、策略怎么校验、基线怎么算。
+func WithModelDecider(d ModelDecider) EngineOption {
+	return func(e *Engine) {
+		e.mu.Lock()
+		e.modelDecider = d
+		e.mu.Unlock()
+	}
+}
+
 // WithRouter 注入规范层透明路由（D1 产物）—— D6 日内分钟快照预加载的
 // 唯一取数通道（回测启动前经 Router.Bars 取 1m；运行时禁止策略直查
 // provider，红线）。传 nil = 不预热，IntradayAware 策略用到日内特征
