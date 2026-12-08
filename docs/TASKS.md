@@ -1634,7 +1634,7 @@ verified-by: 2026-12-07 V3.0 M1 core 腿边界登记（§七 三条：`CORE-V3-M
   ② v1 日循环没有回测 `run_id`，`ChainDay.run_id` 取内容派生的 `paperday:<paper_id>:<trading_day>`（不是 `run.backtest_results` 的 run_id，T9 接真栈后替换）。
   归因端口（`dualrun.Attributor`）在生产装配里留空 ⇒ 超差落 `inconclusive`（四类归因归 analytics T4，core 不猜）。
 
-### CORE-V3-M3B-ACTUAL-EXPECTED · 五维实际 vs 预期成对计算 [P1] ⬜
+### CORE-V3-M3B-ACTUAL-EXPECTED · 五维实际 vs 预期成对计算 [P1] ✅ 2026-12-08（3f86de9）
 
 - **① 目标**：扩展 `pkg/backtest/monitor_report.go` 收尾汇总：actual = paper 执行账、expected = ForwardPaper spec / 基线，产出恰好五维 `ActualVsExpected`（设计 §4.2、§9.2 T8；D-4）。
 - **② 上下文**：五维 = returns / exposure / fills / risk / stability；形状来自 `CT-V3-M3-MONITOR-SHAPES`；既有运行期监控在 `pkg/strategy/monitor/monitor.go`（告警三态，不复用作退役状态机）；TCA / 归因归 analytics。
@@ -1642,6 +1642,40 @@ verified-by: 2026-12-07 V3.0 M1 core 腿边界登记（§七 三条：`CORE-V3-M
 - **④ 约束与非目标**：不新建第二套指标；不把「没有实际成交」写成「实际=预期」；不物化第二写账；不改 analytics 冻结面。
 - **⑤ 验收**：`TestActualVsExpectedFiveDimensions`（恰好 5 维、升序）；缺成交 / 缺基线用例分别落 `unavailable`；`go test ./pkg/backtest/... -count=1` 绿。破坏验证 3 条（缺成交当 0 / 缺基线当一致 / 失败静默 ok）。
 - **⑥ 边界**：计算在本仓；调度入账归 orchestration；报告归 analytics。
+
+**收口（2026-12-08，3f86de9）**
+
+- **落地位置与实施选择**：契约 pin `v0.29.0 → v0.30.0`（`monitor/` 五维纯形状包，既有符号零改动；
+  `tools/check_contract_pin.py` 实跑 GREEN，`AGENTS.md` §0 同批记账）。计算器**新建**
+  `pkg/backtest/actual_vs_expected.go`（不是改写 `monitor_report.go`）：run 收尾汇总与「五维成对」
+  是两份对象 —— 后者必须带两侧坐标与指纹（契约 `present` 的硬形状），而 `monitor_report` 只描述
+  一次 run 自己的汇总；`Unavailable` 语义在那里延续、不另立词表。容差判定**不复制第二套**：
+  `pkg/backtest/dualrun` 的私有 `withinTolerance` 导出为 `WithinTolerance`（M3a 调用点同步，
+      既有 6 条 dualrun 用例保持全绿），计算器直接复用。数值按 canonical 量化到 ≤6 位小数
+  （`QuantizeCanonical`），量化值同时进指标对 / `delta` / 容差判定。v1 **不产 `absent`**
+  （core 没有「确认该维不该有」的判据；`fill_count=0` 这类事实走 `present` + 0）。
+- **端点**：`cmd/paperday/monitor.go` 的 `POST /api/paper/actual-vs-expected`（只读：不落表、
+  不调 `SavePaperEquity`、不推进日循环；路由与 `/run-day` 同一个鉴权 group）。actual 读
+  `quant.paper_equity` 最新态（权益比 / 持仓票数 / 成交 0 / 峰值回撤 / `last_gap_days`），
+  expected 读 `run.backtest_results` 的 `completed` 载荷（期末期初权益比 / `trades` 净多头数 /
+  成交条数 / 峰谷回撤 / 未登记 `data_gap_skipped` 记 0）。spec 入口闸门抽成 `checkSpec`
+  （run-day 与本端点共用，篡改指纹的 `spec_hash_mismatch` 不分叉），净多头规则抽成
+  `netLongPositions`（run-day 组合推导与预期侧暴露计数共用）。
+- **登记三处实施选择（供 T9 / T10 对齐）**：① 新增两条 core 自有域标签
+  `tellurion.monitor.paper_equity_state/v1` 与 `tellurion.monitor.baseline_result/v1`
+  （+`…baseline_result_payload/v1`）—— 设计 §5 表只列了快照两个标签，这两条是「侧信封」指纹，
+  已在 `docs/SPEC.md` §8 登记；② expected 侧用的是**基线 run 自己的窗口**（不对齐监控周期）：
+  forward paper 从基线期末往前跑，两侧周期本来就不同，对齐会变成伪造；③ `stability` 的预期侧
+  只能表达「结果有没有登记 `data_gap_skipped`」（逐日缺口条数结果里没有），携带该 Code 时该指标缺。
+- **未做 / 未验证**：无 DSN 时 `pkg/backtest` / `pkg/storage` 的既有库侧用例仍按基线红（不是本单引入）；
+  本轮未跑 `-race`、未上真栈；端点尚未被 orchestration（T10）接线；无表 / 列 / DDL 变更；
+  TCA / 归因未做（analytics T9）；`exposure` 是票数不是行业 / 风格暴露。
+- **破坏验证（独立 worktree，3/3 转红后还原复绿）**：M1 把「没有权益状态」补 0 / 删掉「某侧读不到
+  却带着取值」的拒绝 ⇒ `TestActualVsExpectedRejectsFabricatedValues` + `TestPaperdayActualVsExpectedMissingActualIsNotZero`
+  红；M2 把预期侧读不到改成「等于实际」⇒ `TestPaperdayActualVsExpectedMissingBaselineIsUnavailable`
+  三个子例红；M3 吞掉 `LoadPaperEquity` / `GetBacktestResult` 错误返回 200 ⇒
+  `TestPaperdayActualVsExpectedStoreFailuresAre503` 两腿红。
+
 
 ### CORE-V3-M3C-REVALIDATION-SOURCES · 再验证八类可观测源 [P1] ⬜
 
