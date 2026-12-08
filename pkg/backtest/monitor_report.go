@@ -2,14 +2,19 @@ package backtest
 
 import (
 	"math"
+	"strconv"
 	"time"
 
+	"github.com/ruoxizhnya/tellurion-contracts/canonical"
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 	"github.com/ruoxizhnya/tellurion-kit/statistics"
 
 	st "tellurion/pkg/backtest/state"
 	"tellurion/pkg/strategy/monitor"
 )
+
+// driftEvidenceDomain 是漂移证据内容指纹的域标签（逐字节冻结：换标签 = 换 hash 语义）。
+const driftEvidenceDomain = "tellurion.monitor.drift_evidence/v1"
 
 // CORE-V2-P2A-A-MONITOR-SKELETON（ODR-076 D3）：run 收尾的监控汇总。
 //
@@ -29,8 +34,10 @@ const monitorAnnualization = 252.0
 // buildRunMonitorReport 汇总一次 run 的 regime 分布、漂移结论与滚动指标。
 //
 // detector 为 nil 表示装配层没接漂移检测器 —— 如实记 `drift_detector_not_configured`，
-// 不跳过、不伪造。
+// 不跳过、不伪造。runID / now 只用于给漂移结论派生可寻址证据坐标（P0-C），
+// 不参与三态判定。
 func buildRunMonitorReport(
+	runID string,
 	regimeObs []st.RegimeObservation,
 	values []cdom.PortfolioValue,
 	detector monitor.DriftDetector,
@@ -71,6 +78,18 @@ func buildRunMonitorReport(
 			report.Drift.Statistic = r.Statistic
 			report.Drift.Message = r.Message
 			break // 一次收尾只报一条：多条会让读面难以判断「主因」
+		}
+	}
+
+	// P0-C（V3 M3 收口）：给漂移结论派生可寻址证据坐标（core 计算、analytics 只渲染）。
+	// Available=false（没测 / 报错）时不留坐标；指纹算不出来必须响亮，不伪造 hash。
+	if report.Drift.Available {
+		ref, hash, err := driftEvidenceCoordinates(runID, now, report.Drift)
+		if err != nil {
+			report.Unavailable = append(report.Unavailable, "drift_evidence_hash_error: "+err.Error())
+		} else {
+			report.Drift.Ref = ref
+			report.Drift.Hash = hash
 		}
 	}
 
@@ -290,4 +309,55 @@ func summarizePerformance(values []cdom.PortfolioValue, returns []float64) st.Pe
 		summary.WinRate = float64(wins) / float64(len(returns))
 	}
 	return summary
+}
+
+// driftEvidenceCoordinates 用漂移结论派生「内容指纹 + 可寻址坐标」。
+//
+// Hash 只覆盖结论本身（available / detected / type / severity / statistic / message），
+// 不覆盖 runID / 时间：同一段收益两次对拍必须得到同一个 hash。Ref 只是坐标，
+// 不进 hash —— 否则 runID 一换，同结论就有了第二个身份。
+func driftEvidenceCoordinates(runID string, asOf time.Time, drift st.DriftSummary) (ref, hash string, err error) {
+	body, err := driftEvidenceBody(drift)
+	if err != nil {
+		return "", "", err
+	}
+	hash = canonical.Hash(driftEvidenceDomain, []byte(body))
+	ref = "core://runs/" + runID + "/monitor/drift@" + asOf.UTC().Format(time.RFC3339)
+	return ref, hash, nil
+}
+
+// driftEvidenceBody 把漂移结论编码成 canonical 对象（字段序固定，bool 用 "true"/"false"）。
+func driftEvidenceBody(drift st.DriftSummary) (string, error) {
+	available, err := canonical.String(strconv.FormatBool(drift.Available))
+	if err != nil {
+		return "", err
+	}
+	detected, err := canonical.String(strconv.FormatBool(drift.Detected))
+	if err != nil {
+		return "", err
+	}
+	driftType, err := canonical.String(drift.DriftType)
+	if err != nil {
+		return "", err
+	}
+	severity, err := canonical.String(drift.Severity)
+	if err != nil {
+		return "", err
+	}
+	statistic, err := canonical.Number(drift.Statistic)
+	if err != nil {
+		return "", err
+	}
+	message, err := canonical.String(drift.Message)
+	if err != nil {
+		return "", err
+	}
+	return canonical.Object([]canonical.Field{
+		{Key: "available", Value: available},
+		{Key: "detected", Value: detected},
+		{Key: "drift_type", Value: driftType},
+		{Key: "severity", Value: severity},
+		{Key: "statistic", Value: statistic},
+		{Key: "message", Value: message},
+	}), nil
 }

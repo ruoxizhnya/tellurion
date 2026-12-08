@@ -60,12 +60,12 @@ func regimeDays(n int) []btstate.RegimeObservation {
 }
 
 func TestBuildRunMonitorReport_OK(t *testing.T) {
-	report := buildRunMonitorReport(regimeDays(40), flatEquity(41), nil, time.Now())
+	report := buildRunMonitorReport("run-monitor-test", regimeDays(40), flatEquity(41), nil, time.Now())
 	// detector=nil 是「没装配」，不是「没事」。
 	require.Equal(t, btstate.MonitorStatusUnavailable, report.Status)
 	require.Contains(t, report.Unavailable, "drift_detector_not_configured")
 
-	report = buildRunMonitorReport(regimeDays(40), flatEquity(41), newStubDetector(nil, nil), time.Now())
+	report = buildRunMonitorReport("run-monitor-test", regimeDays(40), flatEquity(41), newStubDetector(nil, nil), time.Now())
 	require.Equal(t, btstate.MonitorStatusOK, report.Status, "unavailable=%v", report.Unavailable)
 	require.True(t, report.Drift.Available)
 	require.False(t, report.Drift.Detected)
@@ -86,7 +86,7 @@ func TestBuildRunMonitorReport_DriftDegrades(t *testing.T) {
 		Message:       "mean shifted",
 	}}, nil)
 
-	report := buildRunMonitorReport(regimeDays(20), flatEquity(21), detector, time.Now())
+	report := buildRunMonitorReport("run-monitor-test", regimeDays(20), flatEquity(21), detector, time.Now())
 	require.Equal(t, btstate.MonitorStatusDegraded, report.Status)
 	require.True(t, report.Drift.Detected)
 	require.Equal(t, "degradation", report.Drift.DriftType)
@@ -101,13 +101,13 @@ func TestBuildRunMonitorReport_ImprovementIsNotDegradation(t *testing.T) {
 		Statistic:     4.2,
 	}}, nil)
 
-	report := buildRunMonitorReport(regimeDays(20), flatEquity(21), detector, time.Now())
+	report := buildRunMonitorReport("run-monitor-test", regimeDays(20), flatEquity(21), detector, time.Now())
 	require.False(t, report.Drift.Detected, "改善不算退化，不得让状态变 degraded")
 	require.Equal(t, btstate.MonitorStatusOK, report.Status)
 }
 
 func TestBuildRunMonitorReport_DetectorErrorIsVisible(t *testing.T) {
-	report := buildRunMonitorReport(regimeDays(20), flatEquity(21),
+	report := buildRunMonitorReport("run-monitor-test", regimeDays(20), flatEquity(21),
 		newStubDetector(nil, errors.New("boom")), time.Now())
 
 	require.Equal(t, btstate.MonitorStatusUnavailable, report.Status,
@@ -117,10 +117,35 @@ func TestBuildRunMonitorReport_DetectorErrorIsVisible(t *testing.T) {
 	require.Contains(t, report.Unavailable, "drift_detector_error: boom")
 }
 
+func TestBuildRunMonitorReport_DriftEvidenceCoordinates(t *testing.T) {
+	detected := newStubDetector([]*monitor.DriftResult{{
+		DriftDetected: true,
+		DriftType:     "degradation",
+		Severity:      "high",
+		Statistic:     -4.2,
+		Message:       "mean shifted",
+	}}, nil)
+
+	report := buildRunMonitorReport("run-drift-evidence", regimeDays(20), flatEquity(21), detected, time.Now())
+	require.True(t, report.Drift.Available)
+	require.Contains(t, report.Drift.Ref, "core://runs/run-drift-evidence/monitor/drift@")
+	require.Len(t, report.Drift.Hash, 64, "漂移证据指纹必须是 64 位 hex")
+
+	// 确定性：结论相同（时点不同）必须得到同一个 hash —— hash 只覆盖结论，不覆盖时间。
+	again := buildRunMonitorReport("run-drift-evidence", regimeDays(20), flatEquity(21), detected, time.Now().Add(time.Hour))
+	require.Equal(t, report.Drift.Hash, again.Drift.Hash)
+
+	// 没测（detector=nil）⇒ 没结论就没坐标，不得伪造引用。
+	unavailable := buildRunMonitorReport("run-drift-evidence", regimeDays(20), flatEquity(21), nil, time.Now())
+	require.False(t, unavailable.Drift.Available)
+	require.Empty(t, unavailable.Drift.Ref)
+	require.Empty(t, unavailable.Drift.Hash)
+}
+
 func TestBuildRunMonitorReport_PerformanceDegrades(t *testing.T) {
 	// 回撤 50%：没有任何漂移，但性能阈值就该让它 degraded。
 	values := equityPoints(1_000_000, 500_000, 520_000, 480_000, 510_000)
-	report := buildRunMonitorReport(regimeDays(len(values)), values, newStubDetector(nil, nil), time.Now())
+	report := buildRunMonitorReport("run-monitor-test", regimeDays(len(values)), values, newStubDetector(nil, nil), time.Now())
 	require.Equal(t, btstate.MonitorStatusDegraded, report.Status)
 	require.False(t, report.Drift.Detected)
 	require.Greater(t, report.Performance.MaxDrawdown, 0.15)
@@ -139,12 +164,12 @@ func TestDailyReturns_GuardsNonPositivePreviousValue(t *testing.T) {
 
 func TestBuildRunMonitorReport_MissingInputsAreUnavailable(t *testing.T) {
 	// 没有权益曲线：算不出指标，也不能冒充 ok。
-	report := buildRunMonitorReport(regimeDays(5), nil, newStubDetector(nil, nil), time.Now())
+	report := buildRunMonitorReport("run-monitor-test", regimeDays(5), nil, newStubDetector(nil, nil), time.Now())
 	require.Equal(t, btstate.MonitorStatusUnavailable, report.Status)
 	require.Contains(t, report.Unavailable, "portfolio_values_insufficient")
 
 	// 没有 regime 观测：regime 那一半没覆盖。
-	report = buildRunMonitorReport(nil, flatEquity(10), newStubDetector(nil, nil), time.Now())
+	report = buildRunMonitorReport("run-monitor-test", nil, flatEquity(10), newStubDetector(nil, nil), time.Now())
 	require.Equal(t, btstate.MonitorStatusUnavailable, report.Status)
 	require.Contains(t, report.Unavailable, "regime_observations_missing")
 }

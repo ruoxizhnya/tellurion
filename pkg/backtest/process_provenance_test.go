@@ -130,7 +130,7 @@ func TestProcessEstimateSummaryKeepsUnavailableVisible(t *testing.T) {
 		}},
 	}
 
-	report := buildRunMonitorReport(obs, nil, nil, day)
+	report := buildRunMonitorReport("run-provenance-test", obs, nil, nil, day)
 	assert.Equal(t, st.ProcessStatusUnavailable, report.Process.Status)
 	assert.Equal(t, 0, report.Process.DaysAvailable)
 	assert.Equal(t, 2, report.Process.DaysUnavailable)

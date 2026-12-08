@@ -1677,6 +1677,17 @@ verified-by: 2026-12-07 V3.0 M1 core 腿边界登记（§七 三条：`CORE-V3-M
   `TestPaperdayActualVsExpectedStoreFailuresAre503` 两腿红。
 
 
+### CORE-V3-M3-P0C-DRIFT-EVIDENCE · run 漂移证据坐标（core 计算）[P0] ✅ 2026-12-08
+
+- **① 目标**：把 run 收尾已算出的确定性漂移结论（`TwoWindowDriftDetector`）做成可寻址证据（`ref + hash`），供 analytics 内容寻址漂移报告只渲染（M4 design §0.2 #5 / §4.0 #5；ADR-048 指标权威 = core）。
+- **② 上下文**：`pkg/backtest/monitor_report.go` 的 `buildRunMonitorReport` 已用 `monitor.DriftDetector` 计算 `DriftSummary`；`GET /api/backtest/{id}/monitor` 会原样输出 `drift`。缺的是「结论 → 内容指纹 + 坐标」，导致 analytics `drift_evidence` 只能恒 `unavailable`。
+- **③ 要求**：`DriftSummary` 增 `ref` / `hash`（additive）；`hash = canonical(available,detected,type,severity,statistic,message)`（域标签 `tellurion.monitor.drift_evidence/v1`），不覆盖 runID / 时间（同结论同 hash）；`available=false` 时 `ref`/`hash` 必须为空。
+- **④ 约束与非目标**：不新建第二套漂移指标（复用既有检测器）；不改 `BacktestResponse` 冻结 DTO；不在 analytics 侧重算漂移。
+- **⑤ 验收**：`TestBuildRunMonitorReport_DriftEvidenceCoordinates`（有结论有坐标 + 同结论同 hash + 没测无坐标）；`SKIP_DB_TESTS=1 go test ./pkg/backtest/... -count=1` 绿；破坏验证（把 `available=false` 也派生坐标 / hash 掺入时间）真红真还原。
+- **⑥ 边界**：计算与坐标在本仓；漂移报告渲染归 analytics（M4 T5）；orchestration 不重算。
+- **收口（2026-12-08）**：`pkg/backtest/monitor_report.go` 增加 `driftEvidenceCoordinates` / `driftEvidenceBody`；`state.DriftSummary` 增 `Ref`/`Hash`；`engine.go` 调 `buildRunMonitorReport` 传入 `state.ID`；`docs/openapi.yaml` 的 `/api/backtest/{id}/monitor` drift schema 同步。破坏验证与真库腿结果见 P0-D。
+- **既有红登记（非本单引入）**：P0-D 全量测试发现 `cmd/analysis` 的 `TestV1ElementsReport` 红——`reports/v2/E-V44-3/` 已存在（`30cd26a` / `513c157` 提交），但 `v1Elements()` 仍把「OOS+身份」登记为 `absent`，判据要求该目录不存在。已在 HEAD 独立 worktree 复跑确认与本单无关；修法归属 v1 五要素登记面（需裁决 E-V44-3 究竟 present 还是 absent），不在 P0-C 范围。
+
 ### CORE-V3-M3C-REVALIDATION-SOURCES · 再验证八类可观测源 [P1] ✅ 2026-12-08
 
 - **① 目标**：为八类再验证触发提供可复核可观测源（数据快照 / 标签 / 定义 / 执行语义 / 漂移 / 成本容量 / 依赖升级 / 休眠重启），只供数不改状态（设计 §4.3、§8.4；D-5）。

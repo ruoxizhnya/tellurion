@@ -1753,7 +1753,7 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 	// CORE-V2-P2A-A：run 收尾的监控汇总。挂在 state 上（此时尚未冻结，
 	// 随后由 RunBacktest 统一 Freeze），并打一条结构化日志 —— 失败也照挂，
 	// 状态是 monitor_unavailable；不阻断 run，也不静默。
-	monitorReport := buildRunMonitorReport(regimeObservations, portfolioValues, e.monitorDriftDetector(), time.Now())
+	monitorReport := buildRunMonitorReport(state.ID, regimeObservations, portfolioValues, e.monitorDriftDetector(), time.Now())
 	// 仓位裁剪记账在这一行并入监控面：趋势乘数被单票上限截断不许静默消失
 	// （裁决 CORE-RISK-TREND-MULTIPLIER-CAP-ORDER）。放在 build 之后赋值
 	// 而不是当参数传：buildRunMonitorReport 只回答「观测算出了什么」，

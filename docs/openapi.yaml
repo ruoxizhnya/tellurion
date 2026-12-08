@@ -609,6 +609,19 @@ paths:
                         type: number
                       message:
                         type: string
+                      ref:
+                        type: string
+                        description: >-
+                          V3 M3 收口 P0-C. Addressable evidence coordinate for the drift verdict
+                          (`core://runs/{id}/monitor/drift@{as_of}`). Empty when `available=false`
+                          (no measurement, no coordinate).
+                      hash:
+                        type: string
+                        description: >-
+                          Content fingerprint of the drift verdict (64-char lowercase hex,
+                          `tellurion.monitor.drift_evidence/v1`). Covers the verdict only, not
+                          the run id or timestamp, so the same verdict always hashes the same.
+                          Empty when `available=false`.
                   performance:
                     type: object
                     properties:

@@ -122,6 +122,11 @@ type DriftSummary struct {
 	Severity  string  `json:"severity,omitempty"`
 	Statistic float64 `json:"statistic"`
 	Message   string  `json:"message,omitempty"`
+	// Ref / Hash 是本漂移结论的可寻址证据坐标（V3 M3 收口 P0-C；core 计算、
+	// analytics 只渲染）。Available=false（没测 / 报错）时两者必须为空：
+	// 没测就没有坐标，不得伪造 `unavailable` 的引用。Hash = 结论 canonical sha256。
+	Ref  string `json:"ref,omitempty"`
+	Hash string `json:"hash,omitempty"`
 }
 
 // PerformanceSummary 是 run 级滚动指标（与 monitor 包的阈值口径一致）。
