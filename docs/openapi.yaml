@@ -71,6 +71,8 @@ tags:
     description: Industry-chain static data layer (P2-2) — SW industry tree, supply-chain edges, industry vitality, ETF constituents
   - name: Macro
     description: Domestic macro indicator layer (P2-1) — CPI/PPI/PMI/M2/社融/LPR/汇率 observations from Tushare (0 new keys)
+  - name: Paper
+    description: Forward Paper runner endpoints (V3 M2/M3) — served by the separate `cmd/paperday` process (:8086), not the analysis gateway
 
 paths:
   # ============================================================
@@ -3597,6 +3599,112 @@ paths:
                 $ref: '#/components/schemas/Error'
         '502':
           description: data-service unreachable or returned a non-JSON body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/paper/revalidation-sources:
+    post:
+      tags: [Paper]
+      x-served-by: paperday
+      summary: Revalidation trigger sources (eight kinds, read-only, served by cmd/paperday)
+      description: |
+        V3 M3c T13：再验证触发的**八类可观测源**（设计 §4.3 / §6 / §8.4，裁决 D-5）。
+        **只供数、不改状态**：评估与事件入账归 orchestration，状态迁移归 strategy。
+
+        ⚠️ 本路径由 `cmd/paperday`（默认 `:8086`，见 SPEC §7/§9）提供，**不在** analysis
+        网关（`:8085`）上；同 group 的 `POST /api/paper/{run-day,actual-vs-expected}`
+        也一样。
+
+        形状纪律：
+        - 严格解码（未知字段 / 尾部多余内容 / `definition_hash` 非 64 位小写 hex ⇒ 400）；
+        - `sources` 恰好 8 条、顺序冻结：`snapshot_changed` → `label_changed` →
+          `definition_changed` → `execution_semantics_changed` → `drift_detected` →
+          `cost_capacity_invalid` → `dependency_upgraded` → `dormant_restart`；
+        - `state` 三值 `fired | not_fired | unavailable`：读不到源或 baseline 缺该类字段
+          ⇒ `unavailable` + `reason`，**绝不**折成 `not_fired`；
+        - 同一输入两次调用逐字相等（`observed_at` 可注入，便于复算）。
+      operationId: paperRevalidationSources
+      servers:
+        - url: http://localhost:8086
+          description: Local paper runner (cmd/paperday)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [definition_hash]
+              additionalProperties: false
+              properties:
+                definition_hash:
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
+                observed_at:
+                  type: string
+                  description: RFC3339 UTC second precision with `Z`; omitted = server now (UTC, seconds).
+                  example: '2026-12-08T09:30:00Z'
+                baseline:
+                  type: object
+                  additionalProperties: false
+                  description: All fields optional; a missing field makes its kind `unavailable`.
+                  properties:
+                    dataset_snapshot_hash: {type: string}
+                    label_version: {type: string}
+                    execution_semantics_hash: {type: string}
+                    cost_model_ref: {type: string}
+                    engine_version: {type: string}
+                    contracts_version: {type: string}
+                    last_activity_at: {type: string, example: '2026-12-01T00:00:00Z'}
+                    dormant_after_days: {type: integer, minimum: 0, description: 0 (default) = dormancy not judged.}
+      responses:
+        '200':
+          description: Exactly eight sources in frozen order (unavailable is a normal result, not an HTTP error).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [definition_hash, observed_at, sources]
+                properties:
+                  definition_hash: {type: string}
+                  observed_at: {type: string, example: '2026-12-08T09:30:00Z'}
+                  sources:
+                    type: array
+                    minItems: 8
+                    maxItems: 8
+                    items:
+                      type: object
+                      required: [kind, state, source_ref, reason]
+                      properties:
+                        kind:
+                          type: string
+                          enum:
+                            - snapshot_changed
+                            - label_changed
+                            - definition_changed
+                            - execution_semantics_changed
+                            - drift_detected
+                            - cost_capacity_invalid
+                            - dependency_upgraded
+                            - dormant_restart
+                        state:
+                          type: string
+                          enum: [fired, not_fired, unavailable]
+                        source_ref:
+                          type: string
+                          description: Scheme-addressable coordinate (`scheme://...`); empty when unavailable.
+                        reason:
+                          type: string
+                          description: Non-empty whenever state=unavailable.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Authenticated caller rejected by the paper route group (service/admin/trader only).
           content:
             application/json:
               schema:

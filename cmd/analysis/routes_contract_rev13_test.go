@@ -308,8 +308,14 @@ func TestRouteContract_SpecToCode(t *testing.T) {
 			"GET /api/pipeline/calibration":       true,
 			"GET /api/pipeline/experiments/count": true,
 		},
+		// paperday：V3 M2/M3 的 Forward Paper runner 是独立二进制（`cmd/paperday`，
+		// 默认 :8086，SPEC §7/§9），不挂在 analysis 网关上。只登记本仓新增的只读
+		// 观测端点；`run-day` / `actual-vs-expected` 尚未进 yaml，故不在此表。
+		"paperday": {
+			"POST /api/paper/revalidation-sources": true,
+		},
 	}
-	require.Len(t, otherHost, 14, "x-served-by 只应有 14 条（ingest 1 + agent 反代入口 10 + 测量面索引 3）")
+	require.Len(t, otherHost, 15, "x-served-by 只应有 15 条（ingest 1 + agent 反代入口 10 + 测量面索引 3 + paperday 1）")
 	for key, host := range otherHost {
 		allowed, knownHost := allowedOtherHost[host]
 		require.Truef(t, knownHost, "%s 声明了未登记的宿主 %q —— 新宿主必须先加进本表的白名单", key, host)

@@ -135,10 +135,12 @@ func buildServer(store *storage.PostgresStore, addr string, logger zerolog.Logge
 
 	authSvc := buildAuth(store, addr, logger)
 	registerPaperRoutes(router, authSvc, &RunnerDeps{
-		Baseline: store,
-		Equity:   store,
-		Bars:     marketdata.NewRouter(store.DB()),
-		Logger:   logger,
+		Baseline:   store,
+		Equity:     store,
+		Bars:       marketdata.NewRouter(store.DB()),
+		Provenance: store,
+		Activity:   store,
+		Logger:     logger,
 	})
 
 	return router, nil

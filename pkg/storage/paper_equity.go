@@ -205,3 +205,31 @@ func (s *PostgresStore) SavePaperEquity(ctx context.Context, st *PaperEquityStat
 	out.UpdatedAt = updatedAt
 	return &out, nil
 }
+
+// ErrPaperActivityNotFound 表示 quant.paper_equity 里一行都没有（本仓没有 paper 活动）。
+var ErrPaperActivityNotFound = errors.New("storage: no paper activity recorded")
+
+// LatestPaperActivity 读回本仓最近一次 paper 日循环推进的 (paper_id, updated_at)。
+//
+// 只读：再验证观测面（`POST /api/paper/revalidation-sources` 的 dormant_restart）
+// 用它给「本仓看到的活动水位」一个可复核坐标。并列时按 paper_id 降序，确定性。
+//
+// ⚠️ 边界：本仓没有 definition → paper 的映射，这个水位是**全局**的；调用方必须在
+// reason 里如实说明，不能把它当成「这个定义自己有没有活动」的直接证据。
+func (s *PostgresStore) LatestPaperActivity(ctx context.Context) (string, time.Time, error) {
+	const q = `
+		SELECT paper_id, updated_at FROM quant.paper_equity
+		ORDER BY updated_at DESC, paper_id DESC LIMIT 1
+	`
+	var (
+		paperID   string
+		updatedAt time.Time
+	)
+	if err := s.pool.QueryRow(ctx, q).Scan(&paperID, &updatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", time.Time{}, ErrPaperActivityNotFound
+		}
+		return "", time.Time{}, fmt.Errorf("get latest paper activity: %w", err)
+	}
+	return paperID, updatedAt.UTC(), nil
+}

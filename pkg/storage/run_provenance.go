@@ -132,3 +132,31 @@ func (s *PostgresStore) GetRunProvenance(ctx context.Context, runID string) (*Ru
 	}
 	return &rec, nil
 }
+
+// GetLatestRunProvenance 读回 `created_at` 最新的一行（并列时按 run_id 降序，确定性）；
+// 表里没有行时返回 (nil, nil)。
+//
+// 只读：本方法是再验证观测面（`POST /api/paper/revalidation-sources` 的
+// snapshot_changed）的取数口 —— 它回答「本仓最近登记的那次 run 看到的是哪份数据集快照」，
+// 不写任何行、不触发迁移。
+func (s *PostgresStore) GetLatestRunProvenance(ctx context.Context) (*RunProvenanceRecord, error) {
+	const q = `
+		SELECT run_id, run_spec_hash, dataset_snapshot_hash, artifact_hash, version_hash,
+		       strategy_ref_input, params_json, params_hash, seed, kernel, engine_version,
+		       fill_timing, COALESCE(risk_rules_hash, ''), created_at
+		FROM quant.run_provenance ORDER BY created_at DESC, run_id DESC LIMIT 1
+	`
+	var rec RunProvenanceRecord
+	err := s.pool.QueryRow(ctx, q).Scan(
+		&rec.RunID, &rec.RunSpecHash, &rec.DatasetSnapshotHash, &rec.ArtifactHash, &rec.VersionHash,
+		&rec.StrategyRefInput, &rec.ParamsJSON, &rec.ParamsHash, &rec.Seed, &rec.Kernel,
+		&rec.EngineVersion, &rec.FillTiming, &rec.RiskRulesHash, &rec.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get latest run provenance: %w", err)
+	}
+	return &rec, nil
+}

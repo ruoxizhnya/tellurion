@@ -103,7 +103,11 @@ type RunnerDeps struct {
 	Baseline BaselineReader
 	Equity   EquityStore
 	Bars     BarSource
-	Logger   zerolog.Logger
+	// Provenance / Activity 是再验证观测面的两个**只读**取数口（见 revalidation.go）；
+	// nil = 未接线 ⇒ 对应用户看到的结论是 unavailable + reason，不是 not_fired。
+	Provenance ProvenanceSource
+	Activity   ActivitySource
+	Logger     zerolog.Logger
 }
 
 // runDayRequest 是 wire 的 body 形状。
@@ -132,10 +136,11 @@ type runDayResponse struct {
 	Metrics      runDayMetrics      `json:"metrics"`
 }
 
-// registerPaperRoutes 挂载 /api/paper 下的两个端点（service 角色闸门，与
+// registerPaperRoutes 挂载 /api/paper 下的三个端点（service 角色闸门，与
 // orchestration 的服务间凭证姿态一致）：
 //   - `POST /run-day` —— 日循环（写面，唯一写 `quant.paper_equity` 的入口）；
-//   - `POST /actual-vs-expected` —— 五维实际 vs 预期（**只读**面，见 monitor.go）。
+//   - `POST /actual-vs-expected` —— 五维实际 vs 预期（**只读**面，见 monitor.go）；
+//   - `POST /revalidation-sources` —— 再验证八类可观测源（**只读**面，见 revalidation.go）。
 func registerPaperRoutes(router *gin.Engine, authSvc *auth.Service, deps *RunnerDeps) {
 	api := router.Group("/api/paper")
 	api.Use(authSvc.Middleware())
@@ -146,6 +151,7 @@ func registerPaperRoutes(router *gin.Engine, authSvc *auth.Service, deps *Runner
 	api.POST("/actual-vs-expected", func(c *gin.Context) {
 		handleActualVsExpected(c, deps)
 	})
+	registerRevalidationRoute(api, deps)
 }
 
 // respondError 是统一错误体（编排侧 4xx ⇒ rejected / 5xx ⇒ unavailable 的
