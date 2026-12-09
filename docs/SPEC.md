@@ -1467,7 +1467,8 @@ type IntradayAware interface {
 
 - 引擎每个交易日经 `strategy.LocalSignalProvider` 把「**绑定回放日**」的
   provider 注入 `IntradayAware` 策略；策略未实现该接口 ⇒ 注入被断言挡掉，
-  零成本。
+  零成本。事件内核的策略宿主（`cmd/analysis/wiring/strategy_host.go`，K3 切片 E4）
+  复用同一份 `LoadIntradaySnapshot` + `NewSnapshotIntradayProvider`，逐日绑定口径一致。
 - `asOf` 是**分钟粒度**的回放时刻（不是日）：特征只许由
   `VisibleAt <= asOf` 的 bar 算出（判定原语 `market.OHLCV.VisibleBy`）。
 - `ok=false` = 「此刻还没有这个特征」（窗口未闭合 / 当日无数据 / 停牌
@@ -3921,9 +3922,11 @@ When an execution port is attached, the engine can run in "paper trading" mode w
   （目标权重流）；（b）**策略宿主路径**（K3 切片 B/C，装配层 `cmd/analysis/wiring/strategy_host.go`）：
   任意已注册的策略名 + `stock_pool`（无 `signals`），宿主逐日构造 `strategy.Scope` 并把信号折成
   **持久**目标权重（未发声 ≠ 清仓）：优先 `target_weight` 元数据，其次策略自己的 `Weight()`
-  （方向 + Strength 类策略），`sell`/close 置 0；越界权重与需要日内供给的策略 **fail-closed 点名缺口**。
-  基本面 / 估值 / 因子数据面已接入（快照经同一 store 预热，因子用 `FactorDeriveWarmupDays`
-  暖机行情经 `backtest.DeriveFactorCrossSections` 现场派生，与批式引擎同一实现）；两条通道同时
+  （方向 + Strength 类策略），`sell`/close 置 0；越界权重与取不到所需数据面的策略 **fail-closed 点名缺口**。
+  基本面 / 估值 / 因子 / 日内数据面已接入（快照经同一 store 与同一 Router 预热：因子用
+  `FactorDeriveWarmupDays` 暖机行情经 `backtest.DeriveFactorCrossSections` 现场派生，日内经
+  `backtest.LoadIntradaySnapshot` 一次预热并在每个回放日绑定 `NewSnapshotIntradayProvider`，
+  均与批式引擎同一实现）；两条通道同时
   给出即拒绝。行情按 `signals` 标的或 `stock_pool` 经进程内规范层 Router 取日线（`index_code`
   的区间成分展开尚未接线，只给 `index_code` 会被拒绝）；绩效指标由 `pkg/backtest/metrics` 补齐，
   成交口径 `same_close`。reference 产物写 `quant.reference_runs`（K3 切片 D）：

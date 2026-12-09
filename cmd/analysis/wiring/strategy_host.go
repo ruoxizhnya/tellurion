@@ -18,22 +18,21 @@ package wiring
 //     「一直生效直到被覆盖」同语义，避免「策略今天没说话」被读成「清仓」。
 //
 // 覆盖范围（K3 切片 B/E）：纯行情策略（只读 OHLCV + Portfolio）与需要
-// 基本面 / 估值数据面的策略（快照从同一 store 预热，口径对齐批式引擎）。
-// 因子 / 日内 / WASM 供给未接入，装配期按接口能力探测并 fail-closed 点名缺口
-// —— 不把「缺数据」跑成一份看起来正常的结果。补齐见 TASKS 的
-// `CORE-V3-K3-AUTHORITY-SWITCH` 剩余项。
+// 基本面 / 估值 / 因子 / 日内数据面的策略（快照从同一 store 与同一 Router
+// 预热，口径对齐批式引擎）。WASM 供给未接入，装配期按接口能力探测并
+// fail-closed 点名缺口 —— 不把「缺数据」跑成一份看起来正常的结果。补齐见
+// TASKS 的 `CORE-V3-K3-AUTHORITY-SWITCH` 剩余项。
 //
 // 另两条如实登记的缺口（切片 E 处理）：
 //   - `IndexCode` 的区间成分展开未接线：策略 run 必须给 `stock_pool`；
 //   - `market.MarketBar` 不带 Turnover / TradeDays，宿主转出的 `domain.OHLCV`
-//     这两个字段为 nil（缺失 ≠ 0）；依赖它们的策略不在切片 B 覆盖范围内。
+//     这两个字段为 nil（缺失 ≠ 0）；依赖它们的策略不在覆盖范围内。
 
 import (
 	"context"
 	"fmt"
 	"math"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -45,6 +44,7 @@ import (
 	"tellurion/pkg/backtest"
 	"tellurion/pkg/domain"
 	"tellurion/pkg/event"
+	"tellurion/pkg/marketdata"
 	"tellurion/pkg/strategy"
 )
 
@@ -66,6 +66,7 @@ type StrategyHostStore interface {
 type hostStrategyNeeds struct {
 	fundamentals bool
 	valuations   bool
+	intraday     bool
 	// factors 是策略声明的必需因子（非空即需要在宿主内现场派生）。
 	factors []cdom.FactorType
 }
@@ -87,6 +88,11 @@ type strategySignalSource struct {
 	// targets 是持久的目标权重表（未出现的标的不变）。
 	targets map[string]float64
 
+	// intradaySnapshot 是本 run 的分钟 bar 快照（symbol → 按 ts 升序）。
+	// 仅在策略声明 IntradayAware 时预热；nil = 未接入（策略拿不到供给时
+	// 用到日内特征会明确失败）。
+	intradaySnapshot map[string][]domain.OHLCV
+
 	logger zerolog.Logger
 }
 
@@ -96,14 +102,14 @@ var _ event.SignalSource = (*strategySignalSource)(nil)
 //
 // 装配期只做「把函数接上」；真正的策略解析 / 能力探测在每次 run 的工厂调用里
 // 完成 —— 未注册策略或能力缺口在 run 入口就失败，而不是跑一半才发现。
-func newStrategySourceFactory(bars event.BarSource, store StrategyHostStore, logger zerolog.Logger) event.StrategySourceFactory {
+func newStrategySourceFactory(bars event.BarSource, intraday marketdata.BarReader, store StrategyHostStore, logger zerolog.Logger) event.StrategySourceFactory {
 	return func(ctx context.Context, req cengine.BacktestRequest, runBars []market.MarketBar) (event.SignalSource, func(), error) {
-		return newStrategySignalSource(ctx, bars, store, req, runBars, logger)
+		return newStrategySignalSource(ctx, bars, intraday, store, req, runBars, logger)
 	}
 }
 
 // newStrategySignalSource 构造一次 run 的策略信号源并打开会话。
-func newStrategySignalSource(ctx context.Context, bars event.BarSource, store StrategyHostStore, req cengine.BacktestRequest, runBars []market.MarketBar, logger zerolog.Logger) (event.SignalSource, func(), error) {
+func newStrategySignalSource(ctx context.Context, bars event.BarSource, intraday marketdata.BarReader, store StrategyHostStore, req cengine.BacktestRequest, runBars []market.MarketBar, logger zerolog.Logger) (event.SignalSource, func(), error) {
 	if len(req.StockPool) == 0 {
 		return nil, nil, fmt.Errorf(
 			"event_kernel: 策略 %q 的 run 缺少 stock_pool —— 事件内核不猜宇宙"+
@@ -144,7 +150,8 @@ func newStrategySignalSource(ctx context.Context, bars event.BarSource, store St
 	}
 
 	provider := strategy.NewLocalSignalProvider(nil)
-	if err := injectStrategyHostData(ctx, store, provider, bars, req, runBars, axis, start, end, needs, logger); err != nil {
+	intradaySnapshot, err := injectStrategyHostData(ctx, store, provider, bars, intraday, req, runBars, axis, start, end, needs, logger)
+	if err != nil {
 		return nil, nil, err
 	}
 	if err := provider.BeginRun(ctx, strategy.RunMeta{
@@ -161,15 +168,16 @@ func newStrategySignalSource(ctx context.Context, bars event.BarSource, store St
 	}
 
 	src := &strategySignalSource{
-		provider:     provider,
-		strategyName: req.Strategy,
-		axis:         axis,
-		runUniverse:  runUniverse,
-		bars:         grouped,
-		cursor:       make(map[string]int, len(grouped)),
-		history:      make(map[string][]domain.OHLCV, len(grouped)),
-		targets:      make(map[string]float64),
-		logger:       logger,
+		provider:         provider,
+		strategyName:     req.Strategy,
+		axis:             axis,
+		runUniverse:      runUniverse,
+		bars:             grouped,
+		cursor:           make(map[string]int, len(grouped)),
+		history:          make(map[string][]domain.OHLCV, len(grouped)),
+		targets:          make(map[string]float64),
+		intradaySnapshot: intradaySnapshot,
+		logger:           logger,
 	}
 	release := func() {
 		if err := provider.EndRun(context.Background(), runID); err != nil {
@@ -183,6 +191,13 @@ func newStrategySignalSource(ctx context.Context, bars event.BarSource, store St
 // SignalsFor 实现 `event.SignalSource`：当日累积行情 → 策略信号 → 持久目标权重。
 func (s *strategySignalSource) SignalsFor(ctx context.Context, snap event.PortfolioSnapshot) (map[string]float64, error) {
 	day := dayOf(snap.Date)
+
+	// 日内供给按回放日绑定：策略只能看到当日分钟 bar（与批式引擎
+	// setIntradayProvider 同节奏）。快照为空表示本 run 没接日内数据，
+	// 策略用到特征时会明确失败，不塞一个空 provider 假装有数据。
+	if s.intradaySnapshot != nil {
+		s.provider.SetIntradayProvider(backtest.NewSnapshotIntradayProvider(s.intradaySnapshot, day))
+	}
 
 	marketData, universe := s.accumulate(day)
 	signals, err := s.provider.Signals(ctx, strategy.Scope{
@@ -332,60 +347,54 @@ func portfolioFromSnapshot(snap event.PortfolioSnapshot) *domain.Portfolio {
 // 能力 fail-closed 点名缺口。
 //
 // 探测对象是注册表里的原型实例（`Registry.Get` 的元数据用途，不是执行路径）。
-// 切片 E 已接入基本面（FundamentalAware）、估值（ValuationAware）与因子
-// （FactorAware + FactorDependent 必需清单）；日内（IntradayAware）仍是缺口 ——
-// 让策略带着 nil 供给跑下去，等于把数据缺失伪装成策略结论。
+// 切片 E 已接入基本面（FundamentalAware）、估值（ValuationAware）、因子
+// （FactorAware + FactorDependent 必需清单）与日内（IntradayAware）。
 func probeStrategyHost(name string) (hostStrategyNeeds, error) {
 	var needs hostStrategyNeeds
 	proto, err := strategy.DefaultRegistry.Get(name)
 	if err != nil {
 		return needs, fmt.Errorf("event_kernel: 策略 %q 未注册（事件内核策略宿主查不到定义）: %w", name, err)
 	}
-	var gaps []string
 	if fd, ok := proto.(strategy.FactorDependent); ok {
 		needs.factors = fd.RequiredFactors()
 	}
 	if _, ok := proto.(strategy.FactorAware); ok && len(needs.factors) == 0 {
-		gaps = append(gaps, "因子（FactorAware 但未声明 RequiredFactors，无法确定派生清单）")
-	}
-	if _, ok := proto.(strategy.IntradayAware); ok {
-		gaps = append(gaps, "日内特征（IntradayAware）")
-	}
-	if len(gaps) > 0 {
 		return needs, fmt.Errorf(
-			"event_kernel: 策略 %q 需要 %s 供给，事件内核策略宿主尚未接入这些数据面"+
-				"（切片 E 已接基本面 / 估值 / 因子；日内见 CORE-V3-K3-AUTHORITY-SWITCH 剩余项）—— "+
-				"拒绝带着空供给跑出一份结果",
-			name, strings.Join(gaps, " / "))
+			"event_kernel: 策略 %q 声明 FactorAware 但未给出 RequiredFactors —— 无法确定派生清单，拒绝带着空因子供给跑出一份结果",
+			name)
 	}
 	_, needs.fundamentals = proto.(strategy.FundamentalAware)
 	_, needs.valuations = proto.(strategy.ValuationAware)
+	_, needs.intraday = proto.(strategy.IntradayAware)
 	return needs, nil
 }
 
-// injectStrategyHostData 按探测结果把基本面 / 估值 / 因子注入 provider。
+// injectStrategyHostData 按探测结果把基本面 / 估值 / 因子注入 provider，并
+// 加载本 run 的日内分钟快照（返回给信号源按日绑定）。
 //
 // 口径与批式引擎逐项对齐：基本面一次取到 EndDate 的 PIT 全量；估值取
 // start 之前最近一条 + [start, end] 逐日行，经同一份 MergeDailyBasicSnapshot
 // 拼接；因子用「run 起点前 FactorDeriveWarmupDays 的暖机行情 + run 行情」经
-// 同一份 DeriveFactorCrossSections 现场派生。需要数据面但 store 未装配 →
-// fail-closed（不静默空选）。
+// 同一份 DeriveFactorCrossSections 现场派生；日内经同一份 LoadIntradaySnapshot
+// 一次性预热（半开区间 [start, end+1d)，分片口径只有那一份）。
+// 需要数据面但 store / 取数面未装配、或取到的快照为空 → fail-closed（不静默空选）。
 func injectStrategyHostData(
 	ctx context.Context,
 	store StrategyHostStore,
 	provider *strategy.LocalSignalProvider,
 	barSource event.BarSource,
+	intraday marketdata.BarReader,
 	req cengine.BacktestRequest,
 	runBars []market.MarketBar,
 	axis []time.Time,
 	start, end time.Time,
 	needs hostStrategyNeeds,
 	logger zerolog.Logger,
-) error {
+) (map[string][]domain.OHLCV, error) {
 	needStore := needs.fundamentals || needs.valuations ||
 		len(backtest.FactorsNeedFundamentals(needs.factors)) > 0
 	if needStore && store == nil {
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"event_kernel: 策略 %q 需要基本面 / 估值 / 因子数据面，但策略宿主未装配 store —— 拒绝带着空供给跑出一份结果",
 			req.Strategy)
 	}
@@ -394,7 +403,7 @@ func injectStrategyHostData(
 	if needs.fundamentals || len(backtest.FactorsNeedFundamentals(needs.factors)) > 0 {
 		records, err := store.GetFundamentalsPITBulk(ctx, req.StockPool, end)
 		if err != nil {
-			return fmt.Errorf("event_kernel: 策略 %q 取基本面快照失败: %w", req.Strategy, err)
+			return nil, fmt.Errorf("event_kernel: 策略 %q 取基本面快照失败: %w", req.Strategy, err)
 		}
 		fundamentals = records
 		if needs.fundamentals {
@@ -405,34 +414,56 @@ func injectStrategyHostData(
 	if needs.valuations {
 		prior, err := store.GetDailyBasicValuations(ctx, req.StockPool, start.AddDate(0, 0, -1))
 		if err != nil {
-			return fmt.Errorf("event_kernel: 策略 %q 取估值先验快照失败: %w", req.Strategy, err)
+			return nil, fmt.Errorf("event_kernel: 策略 %q 取估值先验快照失败: %w", req.Strategy, err)
 		}
 		history, err := store.GetDailyBasicHistory(ctx, req.StockPool, start, end)
 		if err != nil {
-			return fmt.Errorf("event_kernel: 策略 %q 取估值区间快照失败: %w", req.Strategy, err)
+			return nil, fmt.Errorf("event_kernel: 策略 %q 取估值区间快照失败: %w", req.Strategy, err)
 		}
 		merged := backtest.MergeDailyBasicSnapshot(prior, history)
 		provider.SetValuationProvider(func() map[string][]domain.DailyBasicValuation { return merged })
 	}
 
+	var intradaySnapshot map[string][]domain.OHLCV
+	if needs.intraday {
+		if intraday == nil {
+			return nil, fmt.Errorf(
+				"event_kernel: 策略 %q 声明 IntradayAware，但宿主未装配日内取数面 —— 拒绝带着空供给跑出一份结果",
+				req.Strategy)
+		}
+		snap, total, err := backtest.LoadIntradaySnapshot(
+			ctx, intraday, req.StockPool, start, end.AddDate(0, 0, 1))
+		if err != nil {
+			return nil, fmt.Errorf("event_kernel: 策略 %q 取日内分钟快照失败: %w", req.Strategy, err)
+		}
+		if total == 0 {
+			return nil, fmt.Errorf(
+				"event_kernel: 策略 %q 声明 IntradayAware，但 %s..%s 内没有任何日内分钟 bar —— 拒绝带着空供给跑出一份结果",
+				req.Strategy, req.StartDate, req.EndDate)
+		}
+		intradaySnapshot = snap
+		logger.Info().Str("strategy", req.Strategy).Int("symbols", len(snap)).Int("minute_bars", total).
+			Msg("event_kernel: 日内分钟快照已预热（K3 切片 E）")
+	}
+
 	if len(needs.factors) == 0 {
-		return nil
+		return intradaySnapshot, nil
 	}
 	// 暖机窗口：ts_delay / ts_mean 要跨过 run 起点（同引擎口径）。
 	warmReq := req
 	warmReq.StartDate = start.AddDate(0, 0, -backtest.FactorDeriveWarmupDays).Format(routeDateLayout)
 	warmBars, err := barSource.DailyBars(ctx, warmReq)
 	if err != nil {
-		return fmt.Errorf("event_kernel: 策略 %q 取因子暖机行情失败: %w", req.Strategy, err)
+		return nil, fmt.Errorf("event_kernel: 策略 %q 取因子暖机行情失败: %w", req.Strategy, err)
 	}
 	warmOHLCV := ohlcvBySymbol(warmBars)
 	cross, names, err := backtest.DeriveFactorCrossSections(
 		req.Strategy, needs.factors, warmOHLCV, axis, fundamentals, logger)
 	if err != nil {
-		return fmt.Errorf("event_kernel: 策略 %q 派生因子失败: %w", req.Strategy, err)
+		return nil, fmt.Errorf("event_kernel: 策略 %q 派生因子失败: %w", req.Strategy, err)
 	}
 	if len(cross) == 0 {
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"event_kernel: 策略 %q 声明的必需因子 %v 全部派生失败（输入缺失或定义不可派生）"+
 				"—— 拒绝让策略在空因子供给上跑出一份结果", req.Strategy, needs.factors)
 	}
@@ -453,7 +484,7 @@ func injectStrategyHostData(
 		v, ok := values[symbol]
 		return v, ok
 	})
-	return nil
+	return intradaySnapshot, nil
 }
 
 // ohlcvBySymbol 把 bar 流转成按 symbol 分组、按日升序的 OHLCV 序列（因子派生输入）。

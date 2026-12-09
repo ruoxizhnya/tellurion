@@ -13,6 +13,7 @@ package wiring
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -49,12 +50,15 @@ func (s *hostTestStrategy) Weight(sig strategy.Signal, portfolioValue float64) f
 	return 0
 }
 
-// hostIntradayStrategy 额外声明 IntradayAware，用于钉住未接入数据面的能力缺口。
+// hostIntradayStrategy 声明 IntradayAware 并记录收到的供给（切片 E 日内判据）。
 type hostIntradayStrategy struct {
 	*hostTestStrategy
+	features strategy.IntradayFeatureProvider
 }
 
-func (s *hostIntradayStrategy) SetIntradayFeatures(strategy.IntradayFeatureProvider) {}
+func (s *hostIntradayStrategy) SetIntradayFeatures(p strategy.IntradayFeatureProvider) {
+	s.features = p
+}
 
 // registerHostStrategy 把测试策略注册进 DefaultRegistry（每用例唯一名字）。
 func registerHostStrategy(t *testing.T, name string, gen func(context.Context, map[string][]domain.OHLCV, *domain.Portfolio) ([]strategy.Signal, error)) {
@@ -77,11 +81,12 @@ func registerHostStrategyWithWeight(t *testing.T, name string, gen func(context.
 
 // runHostKernel 用生产同款装配（barSource + 策略宿主）跑一次事件内核 run。
 // store 传 nil = 纯行情策略用例（需要数据面的策略会在探测处 fail-closed）。
+// reader 同时作为日线与日内取数面（fakeReader 按频率过滤）。
 func runHostKernel(t *testing.T, reader fakeReader, store StrategyHostStore, req cengine.BacktestRequest) (*cengine.BacktestResponse, error) {
 	t.Helper()
 	barSource := &eventBarSource{router: reader, asm: testAssembler(t)}
 	kernel := event.NewKernel(barSource, event.KernelConfig{}).
-		WithStrategySource(newStrategySourceFactory(barSource, store, zerolog.Nop()))
+		WithStrategySource(newStrategySourceFactory(barSource, reader, store, zerolog.Nop()))
 	return kernel.RunBacktest(context.Background(), req)
 }
 
@@ -162,9 +167,66 @@ func TestStrategyHostPinsTargetWeightsAcrossSilentDays(t *testing.T) {
 	assert.Greater(t, last, first*1.05, "持仓延续后应随 10→12 的价格升值")
 }
 
-// TestStrategyHostFailClosedOnCapabilityGap 钉住未接入的数据面 fail-closed
-// （日内仍在切片 E 的剩余项里）。
-func TestStrategyHostFailClosedOnCapabilityGap(t *testing.T) {
+// TestStrategyHostInjectsIntraday 钉住切片 E 的日内覆盖：声明 IntradayAware
+// 的策略必须拿到按回放日绑定的分钟特征供给，且特征值与分钟 bar 一致
+// （open_momentum_30m = 09:59 收 / 09:30 开 - 1）。
+func TestStrategyHostInjectsIntraday(t *testing.T) {
+	const name = "host_test_intraday"
+	const symbol = "600000.SH"
+	err := strategy.DefaultRegistry.RegisterFactory(func() strategy.Strategy {
+		s := &hostIntradayStrategy{hostTestStrategy: &hostTestStrategy{
+			BaseStrategy: strategy.NewBaseStrategy(name, "intraday strategy"),
+		}}
+		s.gen = func(_ context.Context, bars map[string][]domain.OHLCV, _ *domain.Portfolio) ([]strategy.Signal, error) {
+			if s.features == nil {
+				return nil, errors.New("日内供给未注入")
+			}
+			series := bars[symbol]
+			if len(series) == 0 {
+				return nil, errors.New("当日行情缺失")
+			}
+			day := series[len(series)-1].Date
+			asOf := time.Date(day.Year(), day.Month(), day.Day(), 10, 30, 0, 0, market.AsiaShanghai)
+			v, ok := s.features.IntradayFeature(context.Background(), symbol, "open_momentum_30m", asOf)
+			if !ok {
+				return nil, errors.New("开盘半小时动量特征不可得")
+			}
+			if math.Abs(v-0.02) > 1e-9 {
+				return nil, fmt.Errorf("开盘半小时动量 = %v，期望 0.02", v)
+			}
+			return []strategy.Signal{{
+				Symbol:   symbol,
+				Action:   "buy",
+				Metadata: map[string]any{targetWeightKey: 0.5},
+			}}, nil
+		}
+		return s
+	})
+	require.NoError(t, err)
+
+	d1 := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	rows := []market.OHLCV{dailyRow(symbol, d1, 10)}
+	rows = append(rows,
+		intradayRow(symbol, d1, 9, 30, 10.0, 10.0),
+		intradayRow(symbol, d1, 9, 40, 10.1, 10.1),
+		intradayRow(symbol, d1, 9, 59, 10.2, 10.2),
+	)
+	reader := fakeReader{rows: map[string][]market.OHLCV{symbol: rows}}
+
+	resp, err := runHostKernel(t, reader, nil, cengine.BacktestRequest{
+		Strategy:       name,
+		StockPool:      []string{symbol},
+		InitialCapital: 100000,
+		StartDate:      "2026-09-01",
+		EndDate:        "2026-09-01",
+	})
+	require.NoError(t, err)
+	assert.Greater(t, resp.TotalTrades, 0, "策略读到日内特征后应产生成交")
+}
+
+// TestStrategyHostFailClosedWhenIntradayMissing 钉住日内 fail-closed：声明
+// IntradayAware 但区间内没有任何分钟 bar 时拒绝，不带着空供给跑出一份结果。
+func TestStrategyHostFailClosedWhenIntradayMissing(t *testing.T) {
 	const name = "host_test_needs_intraday"
 	err := strategy.DefaultRegistry.RegisterFactory(func() strategy.Strategy {
 		return &hostIntradayStrategy{hostTestStrategy: &hostTestStrategy{
@@ -188,7 +250,7 @@ func TestStrategyHostFailClosedOnCapabilityGap(t *testing.T) {
 		StartDate:      "2026-09-01",
 		EndDate:        "2026-09-01",
 	})
-	require.Error(t, runErr, "需要日内供给的策略必须 fail-closed")
+	require.Error(t, runErr, "需要日内供给却没有分钟数据的策略必须 fail-closed")
 	assert.Contains(t, runErr.Error(), "日内")
 	assert.Contains(t, runErr.Error(), name)
 }

@@ -1769,10 +1769,15 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     全部派生失败即 fail-closed，部分缺失与批式引擎同口径（策略按可用因子加权）。
     判据：`go test ./cmd/analysis/wiring -run TestStrategyHostDerivesFactors`（动量十字截面）
     与 `go test ./pkg/backtest -run Factor`（引擎侧回归）。
-- **仍未做（切片 E 剩余 + 切换）**：① 日内特征（`IntradayAware`）接入宿主（快照加载与逐日绑定
-  需导出复用）；② `index_code` 的区间成分展开；③ `MarketBar` 的 Turnover/TradeDays 透传
-  （需 contracts 形状升级）；④ WASM 策略宿主（依赖 artifact 资产面）；⑤ 覆盖全后把
-  `engine.authority_phase` 改成 `k3_after` 并回写本文 ✅。**在此之前不得宣布事件权威已验证**。
+  - **E4 日内**：`backtest.LoadIntradaySnapshot` 导出（参数抽成 `IntradayBarReader` 接口）+
+    新增 `NewSnapshotIntradayProvider`；宿主按 `IntradayAware` 探测预热分钟快照，`SignalsFor`
+    逐日 `SetIntradayProvider` 绑定回放日；区间内零分钟 bar 或取数面未装配即 fail-closed。
+    判据：`go test ./cmd/analysis/wiring -run 'TestStrategyHostInjectsIntraday|TestStrategyHostFailClosedWhenIntradayMissing'`
+    （特征 = 09:59 收 / 09:30 开 - 1；空快照点名「日内」）。
+- **仍未做（切片 E 剩余 + 切换）**：① `index_code` 的区间成分展开；② `MarketBar` 的
+  Turnover/TradeDays 透传（需 contracts 形状升级）；③ WASM 策略宿主（依赖 artifact 资产面）；
+  ④ 覆盖全后把 `engine.authority_phase` 改成 `k3_after` 并回写本文 ✅。**在此之前不得宣布
+  事件权威已验证**。
 
 
 

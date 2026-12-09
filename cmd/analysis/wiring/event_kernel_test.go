@@ -8,6 +8,7 @@ package wiring
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -25,14 +26,18 @@ import (
 
 // fakeReader 是 `marketdata.BarReader` 的内存实现（按 symbol 返回预置行）。
 // fakeReader 按 [start, end] 过滤（与生产 Router 的窗口语义一致；不过滤会让
-// 暖机 / run 窗口的边界测试失去意义）。
+// 暖机 / run 窗口的边界测试失去意义），并按频率过滤（同一 symbol 可以同时
+// 预置日线与分钟行：日线取数不会把分钟行当 bar，日内预热也不会取到日线）。
 type fakeReader struct {
 	rows map[string][]market.OHLCV
 }
 
-func (f fakeReader) Bars(_ context.Context, _ market.Frequency, symbol string, start, end time.Time) ([]market.OHLCV, error) {
+func (f fakeReader) Bars(_ context.Context, freq market.Frequency, symbol string, start, end time.Time) ([]market.OHLCV, error) {
 	out := make([]market.OHLCV, 0, len(f.rows[symbol]))
 	for _, row := range f.rows[symbol] {
+		if row.Frequency != freq {
+			continue
+		}
 		day := time.Date(row.Date.Year(), row.Date.Month(), row.Date.Day(), 0, 0, 0, 0, time.UTC)
 		if day.Before(time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)) {
 			continue
@@ -65,6 +70,23 @@ func dailyRow(symbol string, day time.Time, close float64) market.OHLCV {
 		Volume:    1_000_000,
 		Frequency: market.Freq1d,
 		VisibleAt: visible,
+	}
+}
+
+// intradayRow 造一条分钟 bar（CST 时点，一分钟后可见 —— 1m 线口径：
+// 09:59 的 bar 10:00 才可见）。
+func intradayRow(symbol string, day time.Time, hour, minute int, open, close float64) market.OHLCV {
+	ts := time.Date(day.Year(), day.Month(), day.Day(), hour, minute, 0, 0, market.AsiaShanghai)
+	return market.OHLCV{
+		Symbol:    symbol,
+		Date:      ts,
+		Open:      open,
+		High:      math.Max(open, close) * 1.001,
+		Low:       math.Min(open, close) * 0.999,
+		Close:     close,
+		Volume:    10_000,
+		Frequency: market.Freq1m,
+		VisibleAt: ts.Add(time.Minute),
 	}
 }
 

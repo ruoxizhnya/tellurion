@@ -573,7 +573,7 @@ func (rc *runContext) warmIntradayIfNeeded(ctx context.Context, strategyName str
 	// 每个交易日 09:30 CST 之后的全部分钟 bar。
 	endExclusive := end.AddDate(0, 0, 1)
 
-	snapshot, totalBars, err := loadIntradaySnapshot(ctx, router, symbols, start, endExclusive)
+	snapshot, totalBars, err := LoadIntradaySnapshot(ctx, router, symbols, start, endExclusive)
 	if err != nil {
 		return err
 	}
@@ -694,15 +694,7 @@ func (rc *runContext) eligibleUniverse(pool []string, date time.Time, held map[s
 // 空快照供给，策略侧「特征不可得」被读成「今天没有信号」，表现成静默
 // 全零信号；装配缺 Router 时尤其如此。
 func (rc *runContext) intradayFeatureProvider(day time.Time) strategy.IntradayFeatureProvider {
-	snapshot := rc.intradaySnapshot()
-	if len(snapshot) == 0 {
-		return nil
-	}
-	return &snapshotIntradayProvider{
-		snapshot: snapshot,
-		dayStart: shanghaiDayStart(day),
-		dayEnd:   shanghaiDayStart(day).AddDate(0, 0, 1),
-	}
+	return NewSnapshotIntradayProvider(rc.intradaySnapshot(), day)
 }
 
 // newSignalProvider 为本 run 建信号供给（QT-11 的 run 级实例缓存住在里面）。

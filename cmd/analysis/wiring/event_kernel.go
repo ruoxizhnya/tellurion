@@ -204,13 +204,14 @@ func NewEventKernelRunner(router *marketdata.Router, recorder ReferenceRunRecord
 	if err != nil {
 		return nil, fmt.Errorf("event_kernel: 行情源口径装配失败: %w", err)
 	}
-	// 策略宿主的数据面（基本面 / 估值）与 reference 账本共用同一个 store：
-	// 生产装配传 *storage.PostgresStore，测试替身可以不实现数据面（纯行情
-	// 策略不需要；需要的策略会在 probeStrategyHost 处 fail-closed）。
+	// 策略宿主的数据面（基本面 / 估值 / 因子 store + 日内分钟取数面）与
+	// reference 账本共用同一个 store / Router：生产装配传 *storage.PostgresStore
+	// 与进程内唯一的 Router，测试替身可以不实现数据面（纯行情策略不需要；
+	// 需要的策略会在 probeStrategyHost 处 fail-closed）。
 	hostStore, _ := recorder.(StrategyHostStore)
 	barSource := &eventBarSource{router: router, asm: asm}
 	kernel := event.NewKernel(barSource, event.KernelConfig{}).
-		WithStrategySource(newStrategySourceFactory(barSource, hostStore, logger))
+		WithStrategySource(newStrategySourceFactory(barSource, router, hostStore, logger))
 	return &eventMetricsRunner{kernel: kernel, recorder: recorder, phase: phase}, nil
 }
 

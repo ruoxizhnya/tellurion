@@ -157,7 +157,13 @@ func (e *Engine) SetRouter(r *marketdata.Router) {
 	}
 }
 
-// loadIntradaySnapshot 经 Router 分片取 [start, endExclusive) 的 1m bar
+// IntradayBarReader 是日内快照的取数面（*marketdata.Router 天然满足；测试可注入
+// 内存实现）。抽成接口的理由与 BarSource 同：内核只认「给定窗口拿到分钟 bar」。
+type IntradayBarReader interface {
+	Bars(ctx context.Context, freq market.Frequency, symbol string, start, end time.Time) ([]market.OHLCV, error)
+}
+
+// LoadIntradaySnapshot 经 Router 分片取 [start, endExclusive) 的 1m bar
 // （生产版自灌自证）。
 //
 // 分片理由见 intradayWarmChunkDays。逐 symbol 顺序取（不对 symbols
@@ -168,8 +174,10 @@ func (e *Engine) SetRouter(r *marketdata.Router) {
 // 半开区间映射：Router 的 BETWEEN 是闭区间，末片上界退 1ns。分钟 bar
 // 的 stamp 在实际数据里到秒（PG TIMESTAMPTZ 可到微秒），退 1ns 不漏
 // 任何真实 bar，却把「次日零点整」这个不存在的 stamp 排除在语义外。
-func loadIntradaySnapshot(
-	ctx context.Context, router *marketdata.Router, symbols []string, start, endExclusive time.Time,
+// 导出给事件内核的策略宿主复用（K3 切片 E）：日内快照的取数与分片口径
+// 只有这一份，两处各自实现就会出现两套「次日零点是否包含」的边界。
+func LoadIntradaySnapshot(
+	ctx context.Context, router IntradayBarReader, symbols []string, start, endExclusive time.Time,
 ) (map[string][]domain.OHLCV, int, error) {
 	snapshot := make(map[string][]domain.OHLCV, len(symbols))
 	total := 0
@@ -203,6 +211,20 @@ func loadIntradaySnapshot(
 func shanghaiDayStart(day time.Time) time.Time {
 	d := day.In(market.AsiaShanghai)
 	return time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, market.AsiaShanghai)
+}
+
+// NewSnapshotIntradayProvider 把已加载的分钟快照绑定到某个交易日，返回
+// 只暴露当日的特征供给（策略结构性看不到别的交易日）。快照为空返回 nil
+// —— 与引擎口径一致：nil 供给不注入，策略用到特征时明确失败。
+func NewSnapshotIntradayProvider(snapshot map[string][]domain.OHLCV, day time.Time) strategy.IntradayFeatureProvider {
+	if len(snapshot) == 0 {
+		return nil
+	}
+	return &snapshotIntradayProvider{
+		snapshot: snapshot,
+		dayStart: shanghaiDayStart(day),
+		dayEnd:   shanghaiDayStart(day).AddDate(0, 0, 1),
+	}
 }
 
 // snapshotIntradayProvider 是 strategy.IntradayFeatureProvider 的快照实现
