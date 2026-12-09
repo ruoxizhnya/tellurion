@@ -1735,6 +1735,30 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
   全绿；破坏验证（`%TEMP%` 副本把闸短路成 `return nil`）→ 三条「K3 后日频/侧车必须被拒」红，还原后绿。
 - **仍未做**：阶段切换本身 + 事件内核覆盖全部策略执行路径 + reference 事件产物 run 记账（重开条件不变）。
 
+**分片推进（2026-12-09，用户授权的覆盖路线 = 事件侧策略宿主，不改 ADR 分治权威）**：
+
+- **切片 A ✅ 事件内核按日信号源**：`pkg/event/adapter_daily.go` 新增 `PortfolioSnapshot` + `SignalSource`
+  端口与 `RunDailyWithSource`；`RunDaily` 经 `staticSource` 适配、复用同一段推进实现（同输入摘要与权益
+  逐位一致）。信号源每日恰调一次（交易日升序）；权重越界 / NaN / 空 symbol / nil 源一律 fail-closed。
+  判据：`go test ./pkg/event -run TestRunDailyWithSource`（含空权重=清仓、越界、确定性、错误上抛）。
+- **切片 B ✅ 策略宿主（OHLCV 先行）**：`cmd/analysis/wiring/strategy_host.go`——每 run 一份
+  `LocalSignalProvider` 会话（BeginRun/EndRun），逐日按 `Scope`（累积行情、停牌整天不出现、稳定
+  RunUniverse、组合快照）取信号，把 `target_weight` 折成**持久**目标权重（未发声 ≠ 清仓；sell/close
+  置 0；无权重买入 fail-closed）。因子 / 基本面 / 估值 / 日内按接口能力探测 fail-closed 点名缺口。
+  判据：`go test ./cmd/analysis/wiring -run TestStrategyHost`。
+- **切片 C ✅ Kernel 接策略**：`pkg/event/kernel.go` 新增 `StrategySourceFactory` + `WithStrategySource`；
+  未注入宿主仍 fail-closed，策略与非空 signals 同时给出即拒绝；取数在 signals 为空时按 `stock_pool`
+  （`index_code` 区间成分展开未接线，只给 index_code 会被拒绝）。
+- **切片 D ✅ reference run 记账**：Migration 085 `quant.reference_runs`（run_id 主键 / engine /
+  authority_phase / definition_hash / signals_hash / metrics_json）+ `pkg/storage/reference_runs.go`
+  （同 run_id 换输入身份即 `ErrReferenceRunConflict`）；事件内核每次 run 结束写账，调用方没给
+  run_id 时派生确定性坐标（sha256(engine|phase|definition|signals)）。真库判据：
+  `go test -tags=integration ./pkg/storage -run TestIntegration_ReferenceRuns -count=1`（已实跑 PASS）。
+  **重开条件 ② 由此满足**：`batch_event_diff` 的 `event_run_id` 现在指向真实落库坐标。
+- **仍未做（切片 E + 切换）**：① 因子 / 表达式 / WASM / 基本面 / 估值 / 日内逐项接入宿主并对拍
+  （`index_code` 成分展开、`MarketBar` 的 Turnover/TradeDays 透传同属此项）；② 覆盖全后可把
+  `engine.authority_phase` 改成 `k3_after` 并回写本文 ✅。**在此之前不得宣布事件权威已验证**。
+
 
 
 ### CORE-V3-GENERATIVE-FEATURE-KNOWLEDGE-CUTOFF · 生成式特征的知识截止隔离未触发 [P2] ⏸ 2026-12-09 登记
