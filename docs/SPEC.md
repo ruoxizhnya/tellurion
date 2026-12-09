@@ -3926,9 +3926,11 @@ When an execution port is attached, the engine can run in "paper trading" mode w
   基本面 / 估值 / 因子 / 日内数据面已接入（快照经同一 store 与同一 Router 预热：因子用
   `FactorDeriveWarmupDays` 暖机行情经 `backtest.DeriveFactorCrossSections` 现场派生，日内经
   `backtest.LoadIntradaySnapshot` 一次预热并在每个回放日绑定 `NewSnapshotIntradayProvider`，
-  均与批式引擎同一实现）；两条通道同时
+  均与批式引擎同一实现；`MarketBar` 不携带的 Turnover / TradeDays 由宿主从同一 Router 的
+  原始日线行按 (symbol, 日期) 补上，原始行未披露保持 nil）；两条通道同时
   给出即拒绝。行情按 `signals` 标的或 `stock_pool` 经进程内规范层 Router 取日线（`index_code`
-  的区间成分展开尚未接线，只给 `index_code` 会被拒绝）；绩效指标由 `pkg/backtest/metrics` 补齐，
+  的成分展开归数据服务仓，与批式引擎同口径 fail-loud：只给 `index_code` 会被拒绝）；绩效指标由
+  `pkg/backtest/metrics` 补齐，
   成交口径 `same_close`。reference 产物写 `quant.reference_runs`（K3 切片 D）：
   `event_run_id` 从此有真实落库坐标；`k3_before` 阶段它的产物只能作 `reference`（K3 权威切换
   未完成，见 `CORE-V3-K3-AUTHORITY-SWITCH`）；③ `nautilus`——NT 侧车，受 `$NT_SIDECAR_ENABLED` 控制，

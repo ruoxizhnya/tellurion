@@ -51,13 +51,9 @@ type eventBarSource struct {
 // 入口已被判定互斥，这里只按序取第一个非空来源。某个标的在窗口内**一条 bar
 // 都没有**即拒绝——静默跳过会让「取不到行情」与「权重就是 0」在结果里无法区分。
 func (s *eventBarSource) DailyBars(ctx context.Context, req cengine.BacktestRequest) ([]market.MarketBar, error) {
-	start, err := time.Parse(routeDateLayout, req.StartDate)
+	start, end, err := routeWindow(req)
 	if err != nil {
-		return nil, fmt.Errorf("event_kernel: start_date=%q 不是 %s: %w", req.StartDate, routeDateLayout, err)
-	}
-	end, err := time.Parse(routeDateLayout, req.EndDate)
-	if err != nil {
-		return nil, fmt.Errorf("event_kernel: end_date=%q 不是 %s: %w", req.EndDate, routeDateLayout, err)
+		return nil, err
 	}
 
 	symbols, err := barSymbols(req)
@@ -79,10 +75,50 @@ func (s *eventBarSource) DailyBars(ctx context.Context, req cengine.BacktestRequ
 	return out, nil
 }
 
+// DailyRows 返回与 DailyBars 同一窗口、同一标的集合的规范层原始日线行。
+//
+// 为什么需要它：`market.MarketBar` 是冻结形状，不携带 Turnover / TradeDays，
+// 而策略可见的 `domain.OHLCV` 需要这两列（表达式 DSL 的 turnover 等字段）。
+// 原始行从同一 Router、同一窗口取，不引入第二套取数口径；代价是策略 run
+// 的启动期多一轮按 symbol 的日线读（一次性，非逐日）。
+func (s *eventBarSource) DailyRows(ctx context.Context, req cengine.BacktestRequest) ([]market.OHLCV, error) {
+	start, end, err := routeWindow(req)
+	if err != nil {
+		return nil, err
+	}
+	symbols, err := barSymbols(req)
+	if err != nil {
+		return nil, err
+	}
+	var out []market.OHLCV
+	for _, sym := range symbols {
+		rows, err := s.router.Bars(ctx, market.Freq1d, sym, start, end)
+		if err != nil {
+			return nil, fmt.Errorf("event_kernel: 取 %s 的原始日线失败: %w", sym, err)
+		}
+		out = append(out, rows...)
+	}
+	return out, nil
+}
+
+// routeWindow 解析 RunSpec 的 [start, end]（UTC 零点交易日）。
+func routeWindow(req cengine.BacktestRequest) (time.Time, time.Time, error) {
+	start, err := time.Parse(routeDateLayout, req.StartDate)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("event_kernel: start_date=%q 不是 %s: %w", req.StartDate, routeDateLayout, err)
+	}
+	end, err := time.Parse(routeDateLayout, req.EndDate)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("event_kernel: end_date=%q 不是 %s: %w", req.EndDate, routeDateLayout, err)
+	}
+	return start, end, nil
+}
+
 // barSymbols 按「signals 优先、stock_pool 兜底」给出取数标的集合。
 //
-// 两者都为空即拒绝：事件内核不猜宇宙；`index_code` 的区间成分展开尚未接线
-// （见 CORE-V3-K3-AUTHORITY-SWITCH 切片 E），给个静默空宇宙只会跑出一条现金曲线。
+// 两者都为空即拒绝：事件内核不猜宇宙；`index_code` 的成分展开在
+// SVC-CORE-DATA-RETIRE（2026-11-08）后归数据服务仓，与批式引擎同口径 fail-loud
+// （`pkg/backtest.resolveStockPool`），不在 core 重建已退役的直读。
 func barSymbols(req cengine.BacktestRequest) ([]string, error) {
 	if len(req.Signals) > 0 {
 		return signalSymbols(req.Signals), nil
@@ -101,7 +137,7 @@ func barSymbols(req cengine.BacktestRequest) ([]string, error) {
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("event_kernel: signals 与 stock_pool 都为空，无法确定取数标的"+
-			"（index_code=%q 的区间成分展开尚未接线）", req.IndexCode)
+			"（index_code=%q 的成分展开归数据服务仓，请显式给 stock_pool）", req.IndexCode)
 	}
 	sort.Strings(out)
 	return out, nil

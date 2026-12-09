@@ -23,10 +23,11 @@ package wiring
 // fail-closed 点名缺口 —— 不把「缺数据」跑成一份看起来正常的结果。补齐见
 // TASKS 的 `CORE-V3-K3-AUTHORITY-SWITCH` 剩余项。
 //
-// 另两条如实登记的缺口（切片 E 处理）：
-//   - `IndexCode` 的区间成分展开未接线：策略 run 必须给 `stock_pool`；
-//   - `market.MarketBar` 不带 Turnover / TradeDays，宿主转出的 `domain.OHLCV`
-//     这两个字段为 nil（缺失 ≠ 0）；依赖它们的策略不在覆盖范围内。
+// 另两条如实登记的口径：
+//   - `IndexCode` 的区间成分展开与批式引擎同口径 fail-loud（成分读面归数据
+//     服务仓，core 不重建已退役的 `index_constituents` 直读）；
+//   - `market.MarketBar` 不带 Turnover / TradeDays：宿主从同一 Router 的原始
+//     日线行按 (symbol, 日期) 补上这两列（缺失保持 nil，不写 0）。
 
 import (
 	"context"
@@ -62,6 +63,15 @@ type StrategyHostStore interface {
 	GetDailyBasicHistory(ctx context.Context, symbols []string, start, end time.Time) (map[string][]domain.DailyBasicValuation, error)
 }
 
+// dailyRowSource 是策略宿主富化 MarketData 的可选取数面：在 DailyBars 之外
+// 给出规范层原始日线行（保留 MarketBar 不携带的 Turnover / TradeDays）。
+//
+// 生产实现是 *eventBarSource（同一 Router、同一窗口）。测试替身或未知实现
+// 不满足该接口时按「未披露」处理（保持 nil），不把缺失写成 0。
+type dailyRowSource interface {
+	DailyRows(ctx context.Context, req cengine.BacktestRequest) ([]market.OHLCV, error)
+}
+
 // hostStrategyNeeds 是策略对数据面的需求（装配期探测，fail-closed 依据）。
 type hostStrategyNeeds struct {
 	fundamentals bool
@@ -93,6 +103,10 @@ type strategySignalSource struct {
 	// 用到日内特征会明确失败）。
 	intradaySnapshot map[string][]domain.OHLCV
 
+	// extras 是原始日线行的按日索引（symbol → yyyy-mm-dd → 行），用于补上
+	// MarketBar 不携带的 Turnover / TradeDays。nil = 取数面未提供（保持缺失）。
+	extras map[string]map[string]market.OHLCV
+
 	logger zerolog.Logger
 }
 
@@ -113,7 +127,7 @@ func newStrategySignalSource(ctx context.Context, bars event.BarSource, intraday
 	if len(req.StockPool) == 0 {
 		return nil, nil, fmt.Errorf(
 			"event_kernel: 策略 %q 的 run 缺少 stock_pool —— 事件内核不猜宇宙"+
-				"（index_code=%q 的区间成分展开尚未接线，见 CORE-V3-K3-AUTHORITY-SWITCH 切片 E）",
+				"（index_code=%q 的成分展开归数据服务仓，与批式引擎同口径 fail-loud）",
 			req.Strategy, req.IndexCode)
 	}
 	if len(runBars) == 0 {
@@ -142,6 +156,10 @@ func newStrategySignalSource(ctx context.Context, bars event.BarSource, intraday
 	grouped, runUniverse, axis := groupBarsBySymbol(runBars)
 	if len(runUniverse) == 0 {
 		return nil, nil, fmt.Errorf("event_kernel: 策略 %q 的 bar 流为空，无法构造票池", req.Strategy)
+	}
+	extras, err := loadDailyExtras(ctx, bars, req)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	runID := req.RunID
@@ -177,6 +195,7 @@ func newStrategySignalSource(ctx context.Context, bars event.BarSource, intraday
 		history:          make(map[string][]domain.OHLCV, len(grouped)),
 		targets:          make(map[string]float64),
 		intradaySnapshot: intradaySnapshot,
+		extras:           extras,
 		logger:           logger,
 	}
 	release := func() {
@@ -234,12 +253,12 @@ func (s *strategySignalSource) accumulate(day time.Time) (map[string][]domain.OH
 		i := s.cursor[sym]
 		for i < len(series) && dayOf(time.UnixMilli(series[i].TimestampUTCms())).Before(day) {
 			if series[i].IsTradable() {
-				s.history[sym] = append(s.history[sym], barToOHLCV(series[i]))
+				s.history[sym] = append(s.history[sym], s.toOHLCV(series[i]))
 			}
 			i++
 		}
 		if i < len(series) && dayOf(time.UnixMilli(series[i].TimestampUTCms())).Equal(day) && series[i].IsTradable() {
-			s.history[sym] = append(s.history[sym], barToOHLCV(series[i]))
+			s.history[sym] = append(s.history[sym], s.toOHLCV(series[i]))
 			i++
 		}
 		s.cursor[sym] = i
@@ -457,6 +476,13 @@ func injectStrategyHostData(
 		return nil, fmt.Errorf("event_kernel: 策略 %q 取因子暖机行情失败: %w", req.Strategy, err)
 	}
 	warmOHLCV := ohlcvBySymbol(warmBars)
+	if rs, ok := barSource.(dailyRowSource); ok {
+		warmRows, err := rs.DailyRows(ctx, warmReq)
+		if err != nil {
+			return nil, fmt.Errorf("event_kernel: 策略 %q 取因子暖机原始日线失败: %w", req.Strategy, err)
+		}
+		applyDailyExtras(warmOHLCV, indexDailyRows(warmRows))
+	}
 	cross, names, err := backtest.DeriveFactorCrossSections(
 		req.Strategy, needs.factors, warmOHLCV, axis, fundamentals, logger)
 	if err != nil {
@@ -544,9 +570,67 @@ func groupBarsBySymbol(bars []market.MarketBar) (map[string][]market.MarketBar, 
 	return grouped, symbols, axis
 }
 
+// toOHLCV 把 MarketBar 转成策略可见 OHLCV，并用原始日线行补上 MarketBar
+// 不携带的 Turnover / TradeDays（缺失 ≠ 0：查不到就保持 nil，不写 0）。
+func (s *strategySignalSource) toOHLCV(bar market.MarketBar) domain.OHLCV {
+	out := barToOHLCV(bar)
+	if days := s.extras[out.Symbol]; days != nil {
+		if raw, ok := days[out.Date.Format(routeDateLayout)]; ok {
+			out.Turnover = raw.Turnover
+			out.TradeDays = raw.TradeDays
+		}
+	}
+	return out
+}
+
+// loadDailyExtras 取本 run 的原始日线行并按 (symbol, 日期) 建索引。
+// 取数面不提供原始行时返回 nil（下游按「未披露」处理，不失败）。
+func loadDailyExtras(ctx context.Context, bars event.BarSource, req cengine.BacktestRequest) (map[string]map[string]market.OHLCV, error) {
+	rs, ok := bars.(dailyRowSource)
+	if !ok {
+		return nil, nil
+	}
+	rows, err := rs.DailyRows(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("event_kernel: 策略 %q 取原始日线（Turnover/TradeDays）失败: %w", req.Strategy, err)
+	}
+	return indexDailyRows(rows), nil
+}
+
+// indexDailyRows 把原始日线行按「symbol → yyyy-mm-dd → 行」建索引。
+func indexDailyRows(rows []market.OHLCV) map[string]map[string]market.OHLCV {
+	out := make(map[string]map[string]market.OHLCV)
+	for _, row := range rows {
+		days := out[row.Symbol]
+		if days == nil {
+			days = make(map[string]market.OHLCV)
+			out[row.Symbol] = days
+		}
+		days[dayOf(row.Date).Format(routeDateLayout)] = row
+	}
+	return out
+}
+
+// applyDailyExtras 给 OHLCV 序列补上 Turnover / TradeDays（因子暖机行情用）。
+func applyDailyExtras(series map[string][]domain.OHLCV, extras map[string]map[string]market.OHLCV) {
+	for sym, bars := range series {
+		days := extras[sym]
+		if days == nil {
+			continue
+		}
+		for i := range bars {
+			if raw, ok := days[bars[i].Date.Format(routeDateLayout)]; ok {
+				bars[i].Turnover = raw.Turnover
+				bars[i].TradeDays = raw.TradeDays
+			}
+		}
+	}
+}
+
 // barToOHLCV 把规范层 `MarketBar` 转成策略可见的 `domain.OHLCV`。
 //
 // Turnover / TradeDays 留 nil：`MarketBar` 不携带这两列，缺失 ≠ 0。
+// 需要这两列时由调用方经 toOHLCV / applyDailyExtras 从原始日线行补上。
 func barToOHLCV(bar market.MarketBar) domain.OHLCV {
 	return domain.OHLCV{
 		Symbol:    bar.Symbol(),
