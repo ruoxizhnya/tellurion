@@ -1727,7 +1727,8 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
   策略经事件宿主跑通，含因子 / 基本面 / 估值 / 日内）。仍不切权威的原因有二：① WASM 策略宿主
   缺 artifact 资产面（QT-41 未落地；生产无 WASM 产物可跑，两内核行为一致）；② 切 `k3_after` 会让
   默认 `kernel` 的日频 run 被 `validateRunAuthority` 拒绝，需要先裁定默认路由（部署级决策），
-  不能由一次代码提交代替。重开条件：QT-41 落地 + 默认路由裁定 + 真栈策略级 diff 证据。
+  不能由一次代码提交代替。重开条件：QT-41 落地 + 默认路由裁定（真栈策略级执行证据已由
+  2026-12-09 实跑 `momentum` / `multi_factor` / `value_screening` 三条 event run 补齐，见切片 E7）。
 
 **权威闸落地（2026-12-09，机制层；阶段默认仍是 k3_before，不算切换）**：
 
@@ -1792,6 +1793,22 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     或未知能力接口会在该用例变红。这是「事件内核覆盖全部策略执行路径」的可执行证据（进程内）。
     **破坏验证已实测**：独立 worktree 让因子数据面无条件报错 ⇒ 仅 `multi_factor` 子用例红
     （「因子数据面未接线」），还原后绿。
+  - **E7 真栈验证（2026-12-09 实跑）**：`docker build -f Dockerfile.service -t tellurion-core:head .`
+    后重建 analysis-service（镜像 `sha256:eee4c8f8…`；启动日志
+    `strategy host wired for OHLCV strategies, reference runs persisted`）。同一窗口
+    （2026-09-01..11-13、3 标的、`kernel:"event_kernel"`、`fill_timing:"same_close"`、
+    `locked_params` 声明同口径）实跑三条真实策略 run：
+    - `momentum`（lookback 10 / top_n 1 / daily）→ HTTP 200 `completed`，16 笔平仓，
+      `total_return=-0.009017`，reference id `3896bbe5…d1ac147`；
+    - `multi_factor`（默认参数，因子 + 基本面）→ HTTP 200 `completed`，23 笔，
+      id `2ae4879b…67dbac4`；
+    - `value_screening`（默认参数，基本面 + 估值）→ HTTP 200 `completed`，2 笔，
+      id `13c37dc7…d630816`。
+    三条 `quant.reference_runs` 行实测：`engine=event_kernel` / `authority_phase=k3_before` /
+    `definition_hash` 64 小写 hex / `signals_hash` 空串 / `metrics_json` 含 total_trades 与
+    total_return。同一 momentum 请求重跑 → 同一 id、仍 1 行（幂等 upsert，无
+    `ErrReferenceRunConflict`）。反证：`strategy:"value_screen"`（未注册名）→ HTTP 500 且错误
+    点名「未注册（事件内核策略宿主查不到定义）」，宿主 fail-closed 生效。
 - **仍未做（切片 E 剩余 + 切换）**：① WASM 策略宿主（依赖 artifact 资产面，QT-41 未落地）；
   ② 覆盖全后把 `engine.authority_phase` 改成 `k3_after` 并回写本文 ✅。**在此之前不得宣布
   事件权威已验证**。
