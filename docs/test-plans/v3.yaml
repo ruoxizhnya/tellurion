@@ -14,10 +14,11 @@
 meta:
   plan_id: v3
   repo: tellurion
-  version: 0.1.0
+  version: 0.2.0
   last_verified: 2026-12-09
-  last_verified_sha: c07a4f0
+  last_verified_sha: 353f338
   owner: core
+  phases_in_scope: [G0, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11]
   baseline_docs:
     - tellurion-docs:docs/design/v3-0-target-design-whitepaper.md
     - tellurion-docs:docs/design/v3-0-test-plan.md
@@ -163,7 +164,7 @@ cases:
 
   - id: TP-G3-02
     goal: 订单可回溯到 V3 策略定义身份（V3A-03 探针）
-    layer: integration-db
+    layer: unit
     env: hermetic
     preconditions: [git worktree 副本的 base_sha 上存在 pkg/persistence]
     steps:
@@ -181,7 +182,7 @@ cases:
     goal: 生产导入者判定不把 _test.go 计入（V3A-10 探针）
     layer: unit
     env: hermetic
-    preconditions: [pkg/portfolio/{policy,rebalance} 存在]
+    preconditions: ['pkg/portfolio/{policy,rebalance} 存在']
     steps:
       - cd ../tellurion-devkit && V3_TARGET_REPO=<workdir> go test ./probes/ -run TestProbe_ProductionImportersExcludeTestPackages -v
     oracle: policy / rebalance 各有 ≥1 个非 _test.go 导入者；扫描仍能列出「只有测试导入者」的包
@@ -203,9 +204,12 @@ cases:
     oracle: overall_pass=false 与 pass_rate=0 序列化后键存在；NaN → null + undefined_metrics(reason 非空)；
             marshal 不返回 error
     oracle_strength: invariant
-    negative_control: 给 overall_pass 加 omitempty → 本条红
+    # 注意（2026-12-09 实测订正）：给 struct tag 加 omitempty **不会**让本条红 ——
+    # WalkForwardReport 走自定义 MarshalJSON（map 逐条写入），struct tag 不参与输出。
+    # 有效的破坏点是删掉 map 里的 "overall_pass" 条目。
+    negative_control: 删掉 tellurion-contracts/domain/walkforward_json.go 里 WalkForwardReport.MarshalJSON 输出 map 的 "overall_pass" 条目 → 本条红
     evidence: [junit, 序列化片段]
-    forbidden_changes: [pkg/backtest/walkforward/]
+    forbidden_changes: [../tellurion-contracts/domain/walkforward_json.go, ../tellurion-contracts/domain/backtest.go]
     ci: diagnostic
     owner_gate: {required: true, scope: "流水线层在 orchestration，本条只覆盖表达层"}
 
@@ -230,7 +234,7 @@ cases:
     goal: 八类再验证源三态齐全（读不到记 unavailable，不冒充 not_fired）
     layer: e2e-inprocess
     env: hermetic
-    preconditions: [无]
+    preconditions: [none]
     steps:
       - go test ./e2e/v3m3/ -run TestRevalidationAllSourcesMissingAreEightUnavailable -count=1 -v
     oracle: 退出码 0；八类各带 reason；读失败未被记成未触发
@@ -245,7 +249,7 @@ cases:
     goal: 负结论不折 0（缺实际/缺预期都不产生 0 值结论）
     layer: unit
     env: hermetic
-    preconditions: [无]
+    preconditions: [none]
     steps:
       - go test ./e2e/v3m3/ -run TestActualVsExpectedNegativeConclusionDoesNotFoldToZero -count=1 -v
     oracle: 退出码 0；缺值被填 0 时有用例红
@@ -253,6 +257,468 @@ cases:
     negative_control: 缺值填 0 → 本条红
     evidence: [junit]
     forbidden_changes: [e2e/v3m3/revalidation_e2e_test.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  # ---------------- G2 研究协议（M0） ----------------
+  - id: TP-G2-01
+    goal: trial 身份与 attempt 单调（唯一键 (protocol_hash, trial_id)）
+    layer: unit
+    env: hermetic
+    cross_repo: tellurion-orchestration
+    preconditions: [../tellurion-orchestration 存在]
+    steps:
+      - cd ../tellurion-orchestration && go test ./internal/research/ -run 'TestTrialRetryCounts|TestReplayKeyConflictAcrossTrials' -count=1 -v
+    oracle: 退出码 0；同 trial 重试 attempt 从 1 单调递增；同 trial_id 跨幂等键冲突被拒
+    oracle_strength: invariant
+    negative_control: 把 attempt 自增改成常量 → TestTrialRetryCounts 红
+    evidence: [exit_code, junit]
+    forbidden_changes: [../tellurion-orchestration/internal/research/]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G2-02
+    goal: 幂等重放不增加 attempt（失败也计数）
+    layer: unit
+    env: hermetic
+    cross_repo: tellurion-orchestration
+    preconditions: [../tellurion-orchestration 存在]
+    steps:
+      - cd ../tellurion-orchestration && go test ./internal/research/ -run 'TestReplayIdempotent|TestReplayFailureStillCounts' -count=1 -v
+    oracle: 退出码 0；同幂等键重复提交 attempt 不变；失败重放仍计入 attempt
+    oracle_strength: invariant
+    negative_control: 让重放也自增 attempt → TestReplayIdempotent 红
+    evidence: [exit_code, junit]
+    forbidden_changes: [../tellurion-orchestration/internal/research/]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G2-03
+    goal: 预算在执行前裁决（超 max_trials 拒绝，不自动放宽）
+    layer: unit
+    env: hermetic
+    cross_repo: tellurion-orchestration
+    preconditions: [../tellurion-orchestration 存在]
+    steps:
+      - cd ../tellurion-orchestration && go test ./internal/research/ -run 'TestTrialBudgetExhausted|TestBudgetCountsAttempts' -count=1 -v
+    oracle: 退出码 0；超预算返回预算耗尽且不生成新 attempt
+    oracle_strength: exact
+    negative_control: 超预算仍受理 → TestTrialBudgetExhausted 红
+    evidence: [exit_code, junit]
+    forbidden_changes: [../tellurion-orchestration/internal/research/]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G2-04
+    goal: 协议冻结后不可原地改写；ref 不匹配拒绝
+    layer: unit
+    env: hermetic
+    cross_repo: tellurion-orchestration
+    preconditions: [../tellurion-orchestration 存在]
+    steps:
+      - cd ../tellurion-orchestration && go test ./internal/research/ -run 'TestProtocolFrozen|TestReplayUsesFrozenPlan|TestProtocolRefMismatch' -count=1 -v
+    oracle: 退出码 0；冻结协议重放使用冻结计划；协议 ref 不匹配被拒
+    oracle_strength: invariant
+    negative_control: 允许重放改写冻结计划 → TestReplayUsesFrozenPlan 红
+    evidence: [exit_code, junit]
+    forbidden_changes: [../tellurion-orchestration/internal/research/]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G2-05
+    goal: legacy / unfrozen 旧探索只可读、不可晋级
+    layer: unit
+    env: hermetic
+    cross_repo: tellurion-orchestration
+    preconditions: [../tellurion-orchestration 存在]
+    steps:
+      - cd ../tellurion-orchestration && go test ./internal/research/ -run 'TestLegacyUnfrozenCannotBePromoted|TestRegistration_LegacyCoordinateIsMarkedLegacyUnfrozen' -count=1 -v
+    oracle: 退出码 0；旧探索被标 legacy/unfrozen 且晋级被拒
+    oracle_strength: invariant
+    negative_control: 把 legacy 回填成预注册 → TestLegacyUnfrozenCannotBePromoted 红
+    evidence: [exit_code, junit]
+    forbidden_changes: [../tellurion-orchestration/internal/research/]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G2-06
+    goal: 一个课题从假设重放到三态结论之一（真栈）
+    layer: e2e-stack
+    env: isolated-stack
+    cross_repo: tellurion-orchestration
+    preconditions:
+      - ../tellurion-orchestration 存在
+      - 隔离栈工程名 tellurion-next（orchestration :8088 / core :8085）已启动且 healthy
+      - C3_REAL_ORCHESTRATION_URL 指向该隔离栈（http://127.0.0.1:8088）
+    steps:
+      - cd ../tellurion-orchestration && go test ./internal/researche2e/ -run TestRealReplayAgainstStack -count=1 -v
+    oracle: 退出码 0；真实 HTTP 链路产出 passed / failed / inconclusive 之一且证据可查
+    oracle_strength: invariant
+    negative_control: 只造行不跑引擎 → 证据与 run 行对不上，本条红
+    evidence: [junit, 失败原文]
+    forbidden_changes: [../tellurion-orchestration/internal/researche2e/]
+    ci: gate
+    owner_gate: {required: true, scope: "真栈不可达时 inconclusive，不得折成通过"}
+
+  # ---------------- G6 模型宿主（M4） ----------------
+  - id: TP-G6-01
+    goal: 推理不可用即回确定性基线并留痕（不静默沿用上次输出）
+    layer: e2e-inprocess
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./e2e/v3m4/ -run 'TestV3M4ModelUnavailableFallsBackToBaseline' -count=1 -v
+      - go test ./pkg/model/ -run 'TestModelUnavailableFallsBackToBaseline|TestNoSilentKeepLastOutput|TestInferenceFailureDoesNotFakeSuccess' -count=1 -v
+    oracle: 退出码 0；回退路径带 model_unavailable + action=baseline；无「沿用上次输出」分支
+    oracle_strength: invariant
+    negative_control: 把不可用路径标成 PathModel → 本条红
+    evidence: [junit]
+    forbidden_changes: [pkg/model/, e2e/v3m4/]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G6-02
+    goal: 模型配置非法 / 半配置 / plugin 一律拒起
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./pkg/bootstrap/ -run 'TestLoadModelHostRejects|TestLoadModelHostDisabledReturnsNil' -count=1 -v
+    oracle: 退出码 0；半配置、非法字段、plugin 格式均返回错误；未启用返回 nil
+    oracle_strength: exact
+    negative_control: 让 plugin 格式通过 → 本条红
+    evidence: [exit_code, junit]
+    forbidden_changes: [pkg/bootstrap/model.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G6-03
+    goal: 未启用不注入；空 stock_pool 跳过不打断
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./pkg/backtest/ -run 'TestDecideModelAtRunStartSkipsEmptyStockPool|TestDecideModelAtRunStartSkipsWhenUnwired' -count=1 -v
+      - go test ./cmd/paperday/ -run 'TestRunDayModelUnwiredKeepsLoopUnchanged|TestApplyModelDecisionSkipsEmptyPositions' -count=1 -v
+    oracle: 退出码 0；未接线零推理调用；空票池跳过并继续
+    oracle_strength: invariant
+    negative_control: 删「空票池跳过」 → 本条红
+    evidence: [junit]
+    forbidden_changes: [pkg/backtest/model_decider.go, cmd/paperday/model.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G6-04
+    goal: 结论指纹确定性（同输入两次逐字一致，不同路径可分辨）
+    layer: e2e-inprocess
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./e2e/v3m4/ -run 'TestV3M4DecisionIsByteIdenticalAcrossTwoRuns' -count=1 -v
+      - go test ./pkg/model/ -run 'TestDecisionDigestDistinguishesPaths|TestHostDecisionIsDeterministic' -count=1 -v
+    oracle: 退出码 0；同输入 canonical 字节与 digest 相同；model 与 baseline 指纹不同
+    oracle_strength: exact
+    negative_control: 引入时间 / 随机源 → 本条红
+    evidence: [junit]
+    forbidden_changes: [pkg/model/host.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  # ---------------- G7 执行与风控 ----------------
+  - id: TP-G7-01
+    goal: 六门顺序单点权威（顺序与哈希冻结，改序必须升版本）
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./pkg/risk/ -run 'TestGateOrderGolden|TestGateOrderIdentityUnchanged|TestGateOrderAllPairSwapsDetected|TestGatePresetGolden' -count=1 -v
+    oracle: 退出码 0；门序 golden 不变；任一相邻交换被检出；preset golden 不变
+    oracle_strength: exact
+    negative_control: 只改门序数组不升 gate-order 版本 → 本条红
+    evidence: [junit, golden]
+    forbidden_changes: [pkg/risk/order_chain.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G7-02
+    goal: 适用范围按订单来源声明（不适用记 not_evaluated 并写明原因）
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./pkg/risk/ -run 'TestManualOrderPresetNotEvaluatedReasonOverride|TestOrderChainApplicableButUnconfigured|TestManualOrderLeverageIsStructuralFact|TestBoundsValidationSplitByGate' -count=1 -v
+    oracle: 退出码 0；未适用闸门不是 pass；杠杆 1 为结构性事实；边界校验按门拆分
+    oracle_strength: invariant
+    negative_control: 未适用闸门写 pass → 本条红
+    evidence: [junit]
+    forbidden_changes: [pkg/risk/manual_order.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G7-03
+    goal: 熔断接管持久化（重启不解封、解除留痕、读不到不当未接管）
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./pkg/risk/ -run 'TestBreakerTakeover' -count=1 -v
+    oracle: 退出码 0；重启后仍接管；解除需 provenance 与持久化；读不到返回拒绝而非 clear
+    oracle_strength: invariant
+    negative_control: 重启自动解封 → 本条红
+    evidence: [junit]
+    forbidden_changes: [pkg/risk/breaker_takeover.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G7-04
+    goal: 换手预算三态与回填对账
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./pkg/risk/ -run 'TestTurnoverBudget' -count=1 -v
+    oracle: 退出码 0；未开账拒绝、显式 0 非法、回填后 Used 与 SUM(notional) 一致
+    oracle_strength: invariant
+    negative_control: 回填归零 → 本条红
+    evidence: [junit]
+    forbidden_changes: [pkg/risk/turnover.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G7-05
+    goal: 冷静期判据独立（不用回撤/拒绝率；跨重启只冻结更久）
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./pkg/risk/ -run 'TestCooldown' -count=1 -v
+    oracle: 退出码 0；判据失败显式上报；跨重启不复位；未知权益口径拒绝
+    oracle_strength: invariant
+    negative_control: 提前解冻或吞错 → 本条红
+    evidence: [junit]
+    forbidden_changes: [pkg/risk/cooldown.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  # ---------------- G8 数据面 / PIT ----------------
+  - id: TP-G8-01
+    goal: 只读行情 SQL 必须显式 market. 限定（裸名静默读空表即红）
+    layer: unit
+    env: hermetic
+    preconditions: [V3_TARGET_REPO 指向 core worktree]
+    steps:
+      - cd ../tellurion-devkit && V3_TARGET_REPO=<workdir> go test ./probes/ -run TestProbe_MarketSQLIsSchemaQualified -v
+    oracle: 退出码 0；非测试 Go 源码里 market 四表引用一律带 market. 前缀；扫描文件数自证 ≥ 下限
+    oracle_strength: invariant
+    negative_control: 把任一 FROM market.ohlcv_daily_qfq 改回裸名 → 本条红
+    evidence: [junit, 违规清单]
+    forbidden_changes: [pkg/marketdata/, pkg/expression/]
+    ci: gate
+    owner_gate: {required: true, scope: "是否有第五张直读表需要新裁决"}
+
+  - id: TP-G8-02
+    goal: 单 PIT 执行点（core 无第二套可见性过滤器）
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./internal/repoguard/ -run 'TestNoFutureAccess|TestNoFutureAccessSelfTest' -count=1 -v
+    oracle: 退出码 0；未来数据访问只允许在唯一 PIT 入口；自证能识别违规片段
+    oracle_strength: invariant
+    negative_control: 在引擎里自建 PIT 过滤 → 本条红
+    evidence: [junit]
+    forbidden_changes: [internal/repoguard/no_future_access_test.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G8-03
+    goal: core 对 market.* 零建表（market.index_daily 例外已裁决）
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./internal/repoguard/ -run 'TestRetiredDataPlaneTablesHaveNoInlineDDL|TestDataPlanePackageDirectoryIsGone' -count=1 -v
+    oracle: 退出码 0；内联 DDL 无 market.* 建表；data 包目录已不在本仓
+    oracle_strength: invariant
+    negative_control: 新增一条 market.* CREATE TABLE → 本条红
+    evidence: [junit]
+    forbidden_changes: [pkg/storage/postgres.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G8-04
+    goal: 不用今日成分回测历史（UniverseSpec 按 as_of 解析）
+    layer: unit
+    env: hermetic
+    cross_repo: tellurion-data
+    preconditions: [../tellurion-data 存在]
+    steps:
+      - cd ../tellurion-data && go test ./internal/universe/ -run 'TestUniverseResolutionRetrospectiveNotPIT|TestDelistedMembership|TestAsOfOutOfRange' -count=1 -v
+    oracle: 退出码 0；as_of 越界拒绝；历史成分按生效区间解析；退市成员可见
+    oracle_strength: invariant
+    negative_control: 用当前成分替换 as_of 解析 → 本条红
+    evidence: [junit]
+    forbidden_changes: [../tellurion-data/internal/universe/]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  # ---------------- G9 非功能 ----------------
+  - id: TP-G9-01
+    goal: 重放逐字节一致（同输入两次结果位相等）
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./pkg/backtest/ -run 'TestEngine_DeterministicReplay|TestEngineSignalSequence_TwentyRunsIdentical' -count=1 -v
+    oracle: 退出码 0；同 seed / 同输入两次输出字节相等
+    oracle_strength: exact
+    negative_control: 注入时间或随机源 → 本条红
+    evidence: [junit]
+    forbidden_changes: [pkg/backtest/engine.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G9-02
+    goal: 按日幂等（同日重打等值，乱序 409）
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./cmd/paperday/ -run 'TestRunDaySameDayIdempotent|TestRunDayOutOfOrderRejected' -count=1 -v
+    oracle: 退出码 0；同日重打响应等值；乱序推进返回 409
+    oracle_strength: exact
+    negative_control: 重复推进改变状态 → 本条红
+    evidence: [junit]
+    forbidden_changes: [cmd/paperday/runner.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G9-03
+    goal: 并发安全（并发敏感面 -race 绿，无 time.Sleep 同步）
+    layer: nonfunctional
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test -race ./pkg/risk/... ./internal/repoguard/... -count=1
+    oracle: 退出码 0；无 data race 报告
+    oracle_strength: exact
+    negative_control: 引入共享写不加锁 → 本条红
+    evidence: [exit_code, stdout]
+    forbidden_changes: [pkg/risk/, internal/repoguard/]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G9-04
+    goal: 隔离与残留（测试不调迁移入口、不碰共享库）
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./internal/repoguard/ -run 'TestMigratingStoreConstructorHasNoDefaultBuildTestCallers|TestNoMigrateConstructorHasZeroProductionCallers|TestNonMigratingEntryBodyNeverMigrates' -count=1 -v
+    oracle: 退出码 0；默认构建测试零调用 migrate 入口；不迁移入口无生产调用者
+    oracle_strength: invariant
+    negative_control: 测试里调 NewPostgresStore → 本条红
+    evidence: [junit]
+    forbidden_changes: [pkg/storage/postgres.go, internal/repoguard/store_migration_isolation_test.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  # ---------------- G10 跨仓真栈 ----------------
+  - id: TP-G10-01
+    goal: 隔离栈八服务健康、就绪探针三项 ok
+    layer: e2e-stack
+    env: isolated-stack
+    preconditions: ['隔离栈工程名 tellurion-next 已启动且 healthy；core :8085']
+    steps:
+      - docker compose -p tellurion-next ps
+      - curl -sf http://127.0.0.1:8085/readyz
+    oracle: 退出码 0；全部容器 healthy；readyz 的 database / schema / sandbox_pit_audit 均为 ok
+    oracle_strength: exact
+    negative_control: 停掉任一服务 → 本条红
+    evidence: [stdout, 响应体]
+    forbidden_changes: [deploy/]
+    ci: gate
+    owner_gate: {required: true, scope: "栈未启动时 inconclusive，不得折成通过"}
+
+  - id: TP-G10-02
+    goal: orchestration→core 日调度链产生真实 run 与证据行
+    layer: e2e-stack
+    env: isolated-stack
+    cross_repo: tellurion-orchestration
+    preconditions:
+      - 隔离栈工程名 tellurion-next 已启动且 healthy（orchestration :8088 / core :8085）
+      - C3_REAL_ORCHESTRATION_URL 指向 orchestration（http://127.0.0.1:8088）
+    steps:
+      - cd ../tellurion-orchestration && go test ./internal/researche2e/ -run TestRealReplayAgainstStack -count=1 -v
+    oracle: 退出码 0；真实 HTTP 调用产生 core run；库内 run_evidence / 主账出现对应行
+    oracle_strength: invariant
+    negative_control: 只验 core 端点被直调（绕过 orchestration）→ 判未验
+    evidence: [junit, 库内原值]
+    forbidden_changes: [../tellurion-orchestration/internal/researche2e/]
+    ci: gate
+    owner_gate: {required: true, scope: "真栈不可达时 inconclusive"}
+
+  - id: TP-G10-03
+    goal: 补 V3A-11 的真栈读数（analytics 进程内回归 + 健康端点）；修好后期望 = 同窗口同成本对照 run 的 TCA / 实际vs预期真栈读数转 gate
+    layer: e2e-stack
+    env: isolated-stack
+    cross_repo: tellurion-analytics
+    preconditions: ['隔离栈工程名 tellurion-next 已启动且 healthy；analytics :8087 / strategy :8090']
+    steps:
+      - curl -sf http://127.0.0.1:8087/healthz
+      - curl -sf http://127.0.0.1:8090/healthz
+      - cd ../tellurion-analytics && go test ./... -count=1
+    oracle: 退出码 0；两个健康端点返回 200；analytics 进程内套件绿。真栈同值判据未落 —— 本条不得据此宣称真栈通过
+    oracle_strength: invariant
+    negative_control: 只跑进程内就宣称真栈通过 → 本条判未验
+    evidence: [exit_code, junit, 响应体]
+    forbidden_changes: [../tellurion-analytics/]
+    ci: diagnostic
+    owner_gate: {required: true, scope: "真栈读面判据未落，不得把进程内绿写成真栈验证"}
+
+  # ---------------- G11 未触发与缺口守卫 ----------------
+  - id: TP-G11-01
+    goal: 事件内核缺省是「已注册未获权威」，且能被会红的用例钉住
+    layer: e2e-inprocess
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./e2e/v3m1/ ./e2e/v3m3/ ./e2e/v3m4/ -run 'EventKernelRegisteredButNotAuthoritative' -count=1 -v
+    oracle: 退出码 0；三条用例均读到真实注册表；注册集合与权威状态变化即红
+    oracle_strength: invariant
+    negative_control: 删守卫或把注册写成权威 → 本条红
+    evidence: [junit]
+    forbidden_changes: [e2e/v3m1/chain_test.go, e2e/v3m3/dual_run_test.go, e2e/v3m4/model_fallback_e2e_test.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
+  - id: TP-G11-02
+    goal: V3A-06 / V3A-13：未触发能力不得偷偷落地（Tier 2 / 蒸馏 / 知识截止零落点）；修好后期望 = 先落契约再转 gate
+    layer: unit
+    env: hermetic
+    preconditions: [V3_TARGET_REPO 指向 core worktree]
+    steps:
+      - cd ../tellurion-devkit && V3_TARGET_REPO=<workdir> go test ./probes/ -run TestProbe_UntriggeredCapabilitiesHaveNoLanding -v
+    oracle: 退出码 0；go.mod 无 ML 框架依赖；非测试源码无 KnowledgeCutoff / Distill 标识符
+    oracle_strength: invariant
+    negative_control: 新增 type KnowledgeCutoffSpec 或引入 ML 依赖 → 本条红
+    evidence: [junit, 命中清单]
+    forbidden_changes: [go.mod]
+    ci: diagnostic
+    owner_gate: {required: true, scope: "重开条件=设计 §3 闸门评估通过后另立 Tier 2 施工单"}
+
+  - id: TP-G11-03
+    goal: 接线护栏只认生产导入者（排除 _test / e2e）
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./internal/repoguard/ -run 'TestEveryPackageHasAConsumer' -count=1 -v
+    oracle: 退出码 0；只有测试导入者的包被判未接线；白名单条目有 stale 自检
+    oracle_strength: invariant
+    negative_control: 把测试 import 计为消费者 → 本条红
+    evidence: [junit]
+    forbidden_changes: [internal/repoguard/package_wiring_test.go]
     ci: gate
     owner_gate: {required: false, scope: none}
 
@@ -281,4 +747,39 @@ phases:
     env: hermetic
     cases: [TP-G5-01, TP-G5-02, TP-G5-03]
     budget: {max_cases: 3, max_minutes: 25}
+    gate: record_and_continue
+  - id: G2
+    env: hermetic + isolated-stack
+    cases: [TP-G2-01, TP-G2-02, TP-G2-03, TP-G2-04, TP-G2-05, TP-G2-06]
+    budget: {max_cases: 6, max_minutes: 30}
+    gate: record_and_continue
+  - id: G6
+    env: hermetic
+    cases: [TP-G6-01, TP-G6-02, TP-G6-03, TP-G6-04]
+    budget: {max_cases: 4, max_minutes: 20}
+    gate: record_and_continue
+  - id: G7
+    env: hermetic
+    cases: [TP-G7-01, TP-G7-02, TP-G7-03, TP-G7-04, TP-G7-05]
+    budget: {max_cases: 5, max_minutes: 25}
+    gate: record_and_continue
+  - id: G8
+    env: hermetic
+    cases: [TP-G8-01, TP-G8-02, TP-G8-03, TP-G8-04]
+    budget: {max_cases: 4, max_minutes: 20}
+    gate: record_and_continue
+  - id: G9
+    env: hermetic
+    cases: [TP-G9-01, TP-G9-02, TP-G9-03, TP-G9-04]
+    budget: {max_cases: 4, max_minutes: 25}
+    gate: record_and_continue
+  - id: G10
+    env: isolated-stack
+    cases: [TP-G10-01, TP-G10-02, TP-G10-03]
+    budget: {max_cases: 3, max_minutes: 30}
+    gate: record_and_continue
+  - id: G11
+    env: hermetic
+    cases: [TP-G11-01, TP-G11-02, TP-G11-03]
+    budget: {max_cases: 3, max_minutes: 15}
     gate: record_and_continue
