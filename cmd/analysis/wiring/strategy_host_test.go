@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"tellurion/pkg/backtest"
 	"tellurion/pkg/domain"
 	"tellurion/pkg/event"
 	"tellurion/pkg/strategy"
@@ -369,7 +370,51 @@ func TestStrategyHostRunsRealMomentumPlugin(t *testing.T) {
 	assert.False(t, boughtFalling, "下跌标的动量为负，不应被买入")
 }
 
-// fakeHostStore 是策略宿主数据面的测试替身。
+// TestStrategyHostEventRunRecordsReference 钉住切片 D 与 E 的接合：策略宿主
+// 路径经生产同款 `eventMetricsRunner` 跑完后，reference 坐标（quant.reference_runs）
+// 必须落账——策略路径没有静态 signals，signals_hash 为空串，定义身份仍覆盖
+// 策略 / 参数 / 窗口。
+func TestStrategyHostEventRunRecordsReference(t *testing.T) {
+	const name = "host_test_reference"
+	registerHostStrategy(t, name, func(_ context.Context, _ map[string][]domain.OHLCV, _ *domain.Portfolio) ([]strategy.Signal, error) {
+		return []strategy.Signal{{
+			Symbol:   "600000.SH",
+			Action:   "buy",
+			Metadata: map[string]any{targetWeightKey: 0.5},
+		}}, nil
+	})
+
+	d1 := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	reader := fakeReader{rows: map[string][]market.OHLCV{
+		"600000.SH": {dailyRow("600000.SH", d1, 10)},
+	}}
+	barSource := &eventBarSource{router: reader, asm: testAssembler(t)}
+	rec := &captureReferenceRecorder{}
+	runner := &eventMetricsRunner{
+		kernel: event.NewKernel(barSource, event.KernelConfig{}).
+			WithStrategySource(newStrategySourceFactory(barSource, reader, nil, zerolog.Nop())),
+		recorder: rec,
+		phase:    backtest.PhaseBeforeK3,
+	}
+
+	resp, err := runner.RunBacktest(context.Background(), cengine.BacktestRequest{
+		Strategy:       name,
+		StockPool:      []string{"600000.SH"},
+		InitialCapital: 100000,
+		StartDate:      "2026-09-01",
+		EndDate:        "2026-09-01",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, rec.rec, "策略宿主路径的 reference 产物必须落账")
+	assert.Equal(t, event.KernelName, rec.rec.Engine)
+	assert.Equal(t, string(backtest.PhaseBeforeK3), rec.rec.AuthorityPhase)
+	assert.Len(t, rec.rec.DefinitionHash, 64, "definition_hash 必须是 64 hex")
+	assert.Empty(t, rec.rec.SignalsHash, "策略路径没有静态 signals，signals_hash 必须为空串")
+	assert.NotEmpty(t, rec.rec.RunID)
+	assert.Equal(t, rec.rec.RunID, resp.ID, "无调用方 run_id 时坐标回填进响应")
+	assert.NotEmpty(t, rec.rec.MetricsJSON)
+}
+
 type fakeHostStore struct {
 	fundamentals    map[string][]domain.Fundamental
 	prior           map[string]domain.DailyBasicValuation
