@@ -24,7 +24,7 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
 
 > 本节 = 本轮（2026-11-11）台账重整时登记的遗留边界。此前 74 张已收口单的正文与施工记录全部在归档文件里，本文件不再镜像。
 
-### CORE-AI-GEN-WASM-CARRIER · AI 生成源码的载体口径收敛（C1/C2/C4/C5 已落地；C3 编译门诊断待做）[P2] ⬜
+### CORE-AI-GEN-WASM-CARRIER · AI 生成源码的载体口径收敛（C1/C2/C4/C5/C6 已落地；C3 编译门诊断待做）[P2] ⬜
 
 > 来源：2026-12-10 主任质询「Go 与 WASM 为什么两个都有，像多次设计遗留」。第一轮只统一口径；
 > 同日第二轮按本单拆单，C1（agent 登记前形状校验 + carrier 默认值）已施工。
@@ -101,11 +101,43 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
       一调就 `unreachable`（真栈实测症状）。修法：`NewSession` 在 params 写入前、以独立
       5s 上限调一次 `_initialize`（只在导出存在时）；判据
       `TestNewOnBarSession_RunsReactorInitializeBeforeBusinessExports`。
-    - **未覆盖（如实登记）**：① 资产编译走的是 `POST /internal/strategies/{id}/artifacts`
+    - **未覆盖（C6 已解，见下条）**：① 资产编译走的是 `POST /internal/strategies/{id}/artifacts`
       直接登记（栈内 strategy 无 `-compiler-bin`，`build` 端点按设计 503
       `compile_unavailable`），编译字节由本地一次性 `tinygo/tinygo:0.34.0` 容器产出；
-      编译器进程接回后须重跑本腿。② 手工 v2 fixture（导出宿主区三 global）也跑过两内核
+      **C6 已把编译器进程接回资产服务并重跑本腿**（2026-12-10，见下）。
+      ② 手工 v2 fixture（导出宿主区三 global）也跑过两内核
       （batch 200/2 笔、event 200/14 笔），证明严格路径未回归。
+  - **C6 · 真编译接回资产服务（✅ 2026-12-10）**：`tellurion-strategy` 新增
+    `Dockerfile.service`（`tinygo/tinygo:0.34.0` 基底 + `cmd/assetservice` + `cmd/compiler`，
+    **构建期**按镜像里那颗 tinygo 的 sha256 生成 `/app/toolchains.lock`；`USER nobody` +
+    `HOME/TMPDIR=/tmp` 供 TinyGo 的 GOCACHE 落盘），core 侧
+    `deploy/compose/strategy-compiler.override.yml` 把 `strategy` 服务换成该镜像并带全部
+    `-compiler-*` 参数（`-compiler-bin /app/compiler`、
+    `-compiler-toolchain-path /usr/local/tinygo/bin/tinygo`、6 个 `-compiler-arg`、3 个 `-compiler-env`）。
+    基础 compose 仍用 lean `Dockerfile` ⇒ build 端点恒 503（fail-closed，不变）。
+    **真栈实测（`tellurion-next`，2026-12-09T23:11Z）**：
+    - 装配日志 `storage=postgres compiler="external (cmd/compiler)"`；`/healthz` `/readyz` 均 200。
+    - `POST /api/strategies/{id}/build` **202**（不再是 503）→ `state=succeeded`、
+      `artifact_hash=e9272e3d…07f4`（703 B，imports `env.get_bar2` / `get_series_len2` /
+      `get_symbol_count` / `emit_target2`）；负向 `toolchain="tinygo 9.9.9"` ⇒
+      `400 unsupported_toolchain`（文案点出 configured `tinygo 0.34.0`）。
+    - **可复现**：两条独立 definition（`version_hash` 不同）编出**逐字节相同**的
+      `artifact_hash=e9272e3d…07f4`；且与 C5 时本地 `tinygo/tinygo:0.34.0` 容器产出的字节
+      **完全一致** —— 两条编译路径互证。
+    - `validate` 200 / `promote` 200（`memory_limit_bytes=67108864`）/ `resolve` 200。
+    - **用真编译产物重跑内核**（`strategy_ref=st_88f48a38…@284e85cc…`）：
+      批量内核 `POST /api/backtest` **200/completed/total_trades=5/total_return=0.0161**
+      （run `36ce16f5…fb6`）；事件内核 **200/completed/total_trades=41/total_return=0.0196**
+      （run `d961fcb4…affb`；`quant.reference_runs` 落 `engine=event_kernel,
+      authority_phase=k3_before`）。日志三连同 C5：`strategy_ref passed the asset promote gate`
+      → `wasm artifact fetched and bound to this run`（`artifact_bytes=703`）→
+      `abi_diagnostic=scalar_host_region_absent`。
+    - **agent 侧活栈腿**：`tellurion-agent:pkg/ai/client/live_register_test.go`
+      （`STRATEGY_ASSET_LIVE_URL` 为空即 skip）真栈 PASS：
+      `strategy_id=st_19d090d1…66c6`，`artifact_hash=0c93dc8b…3a9`，1.03s。
+    - **仍未解（如实登记）**：JWT 全闸态下 `cmd/compiler` 回写 `/internal/*` 不带 service token
+      会 401（`compilerclient` 无 token 传递口）⇒ 该形态下 build 会失败；本单只跑通「无 secret
+      的第三态 / 显式放开」这一档，token 传递另立单。
 - **约束与非目标**：不改 ADR-024「不原生执行」结论；不为让校验通过放宽沙箱白名单；`carrier` 变更须三仓同步
   （core 文档 / agent 提示词与 `config/ai-service.yaml` / strategy 编译面）。
 - **验收**：同一份生成源码在「生成侧校验」与「资产服务编译」两处得到同一可编译结论；

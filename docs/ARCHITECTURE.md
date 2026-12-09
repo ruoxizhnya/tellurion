@@ -24,6 +24,13 @@ Service。**部署形态有两种，别把两者的配置混着读**（G-05；20
 | 本地统一栈 `--profile full` | 同上 | 再加 5 个：risk / strategy / analytics / orchestration / paperday | 同上（DSN 同样走 `host.docker.internal:5432`；隔离栈由 `deploy/compose/isolated-test.override.yml` 改到容器内 pg） |
 | k8s（**已退役**，2026-11-12） | `deploy/k8s/` —— 清单整体移入 `archive/`，活跃层 0 份；见 `deploy/k8s/README.md` | 历史：analysis / data / web 三个 Deployment + postgres StatefulSet | 不参与部署 |
 
+> **2026-12-10（C6）：strategy 有两种镜像形态，服务集合不变、只差编译能力。**
+> 基础 compose 用 `tellurion-strategy:Dockerfile`（lean）——只装 assetservice，
+> `POST /api/strategies/{id}/build` 恒 503 `compile_unavailable`（fail-closed）。
+> 需要真编译时叠加 `deploy/compose/strategy-compiler.override.yml`：换成 strategy 仓的
+> `Dockerfile.service`（`tinygo/tinygo:0.34.0` 基底 + `cmd/compiler` + **构建期**生成
+> `/app/toolchains.lock`），build 端点才真跑 TinyGo。两形态的端口 / 鉴权 / 数据面完全一致。
+
 > **2026-11-11 定案：本地只留一个 compose。** 主任指令要求单一文件，避免三份
 > 各说各话；QT-79 的代裁 `D-DEPLOY-1 = A`（core compose 与
 > `docker-compose.services.yml` 各自是单一 owner 的完整栈、不合并）**已撤销**。

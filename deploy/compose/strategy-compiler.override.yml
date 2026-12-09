@@ -1,0 +1,68 @@
+# strategy 的「可编译」运行形态（CORE-AI-GEN-WASM-CARRIER C6，2026-12-10）
+#
+# 基础 compose 里的 strategy 是 lean 镜像：没有 compiler、没有 tinygo，build 端点
+# 按设计 503 `compile_unavailable`。本 override 换成 Dockerfile.service（tinygo 基底
+# + compiler + 构建期生成 toolchains.lock），并把 compilerclient 需要的参数补齐。
+#
+# 用法（只影响显式带 -f 的栈）：
+#   docker compose -p <proj> -f docker-compose.yml \
+#     -f deploy/compose/isolated-test.override.yml \
+#     -f deploy/compose/strategy-compiler.override.yml up -d --build strategy
+#
+# 注意：
+# - `toolchain` 的合法值是 `name + " " + version`（即 `tinygo 0.34.0`，见
+#   internal/asset.SubmitBuild），不是 `tinygo`。
+# - `-compiler-env` 只给「变量名」，值从 assetservice 进程环境取
+#   （internal/compile#filteredEnv）。容器以 nobody 运行，HOME/TMPDIR 必须可写。
+services:
+  strategy:
+    build:
+      context: ../tellurion-strategy
+      dockerfile: Dockerfile.service
+    image: tellurion-strategy:compiler
+    command:
+      - "-addr"
+      - "0.0.0.0:8090"
+      - "-cache-dir"
+      - "/data/artifacts"
+      - "-compiler-bin"
+      - "/app/compiler"
+      - "-compiler-asset-url"
+      - "http://127.0.0.1:8090"
+      - "-compiler-toolchain-name"
+      - "tinygo"
+      - "-compiler-toolchain-version"
+      - "0.34.0"
+      - "-compiler-toolchain-path"
+      - "/usr/local/tinygo/bin/tinygo"
+      - "-compiler-toolchain-lock"
+      - "/app/toolchains.lock"
+      # tinygo 参数模板：-no-debug 是产物可复现的唯一开关（无 -trimpath）。
+      - "-compiler-arg"
+      - "build"
+      - "-compiler-arg"
+      - "-no-debug"
+      - "-compiler-arg"
+      - "-target=wasm-unknown"
+      - "-compiler-arg"
+      - "-o"
+      - "-compiler-arg"
+      - "{out}"
+      - "-compiler-arg"
+      - "{src}"
+      - "-compiler-env"
+      - "HOME"
+      - "-compiler-env"
+      - "TMPDIR"
+      - "-compiler-env"
+      - "PATH"
+    environment:
+      HOME: /tmp
+      TMPDIR: /tmp
+    healthcheck:
+      # 基础 compose 的 healthcheck 用 nc；tinygo 基底（Debian）没有 nc，改用镜像内的 curl。
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/healthz"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
