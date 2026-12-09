@@ -12,15 +12,16 @@ package wiring
 //     `Universe` = 当日有可交易 bar 的标的，`RunUniverse` = run 级稳定票池，
 //     `Portfolio` = 事件内核的组合快照；
 //   - 把策略信号折成**持久的目标权重表**：带 `target_weight` 的信号覆盖该标的
-//     的目标；`sell`/close 置 0；没有 `target_weight` 的 buy 类信号 fail-closed
-//     （事件内核没有 RiskManager / Strength 折算，凭空换算就是「以为在测 X 其实
-//     在测 Y」）。未出现的标的不改变目标 —— 与静态 `SignalWeight` 的「一直生效
-//     直到被覆盖」同语义，避免「策略今天没说话」被读成「清仓」。
+//     的目标；`sell`/close 置 0；其余买入信号用策略自己的 `Weight()` 折算
+//     （方向 + Strength 类策略，宿主不另写一套仓位公式）；三条都拿不到合法
+//     权重即 fail-closed。未出现的标的不改变目标 —— 与静态 `SignalWeight` 的
+//     「一直生效直到被覆盖」同语义，避免「策略今天没说话」被读成「清仓」。
 //
-// 覆盖范围（K3 切片 B）：**纯行情策略**（只读 OHLCV + Portfolio）。因子 /
-// 基本面 / 估值 / 日内 / WASM 供给未接入，装配期按接口能力探测并 fail-closed
-// 点名缺口 —— 不把「缺数据」跑成一份看起来正常的结果。补齐见 TASKS 的
-// `CORE-V3-K3-AUTHORITY-SWITCH` 切片 E。
+// 覆盖范围（K3 切片 B/E）：纯行情策略（只读 OHLCV + Portfolio）与需要
+// 基本面 / 估值数据面的策略（快照从同一 store 预热，口径对齐批式引擎）。
+// 因子 / 日内 / WASM 供给未接入，装配期按接口能力探测并 fail-closed 点名缺口
+// —— 不把「缺数据」跑成一份看起来正常的结果。补齐见 TASKS 的
+// `CORE-V3-K3-AUTHORITY-SWITCH` 剩余项。
 //
 // 另两条如实登记的缺口（切片 E 处理）：
 //   - `IndexCode` 的区间成分展开未接线：策略 run 必须给 `stock_pool`；
@@ -51,6 +52,24 @@ import (
 // `pkg/backtest.signalMetaTargetWeight` 逐字一致（两处是同一 wire 约定的读写面）。
 const targetWeightKey = "target_weight"
 
+// StrategyHostStore 是策略宿主的数据面（K3 切片 E）：基本面 PIT 快照与逐日估值。
+//
+// 生产实现是 `*storage.PostgresStore`（与分析引擎同一个 store）；抽成接口是为了
+// 让宿主用例能注入内存替身，也为了在装配期显式检查「策略要的数据面在不在」。
+type StrategyHostStore interface {
+	GetFundamentalsPITBulk(ctx context.Context, symbols []string, asOf time.Time) (map[string][]domain.Fundamental, error)
+	GetDailyBasicValuations(ctx context.Context, symbols []string, asOf time.Time) (map[string]domain.DailyBasicValuation, error)
+	GetDailyBasicHistory(ctx context.Context, symbols []string, start, end time.Time) (map[string][]domain.DailyBasicValuation, error)
+}
+
+// hostStrategyNeeds 是策略对数据面的需求（装配期探测，fail-closed 依据）。
+type hostStrategyNeeds struct {
+	fundamentals bool
+	valuations   bool
+	// factors 是策略声明的必需因子（非空即需要在宿主内现场派生）。
+	factors []cdom.FactorType
+}
+
 // strategySignalSource 是事件内核的策略信号源（一次 run 一份）。
 type strategySignalSource struct {
 	provider     *strategy.LocalSignalProvider
@@ -77,25 +96,26 @@ var _ event.SignalSource = (*strategySignalSource)(nil)
 //
 // 装配期只做「把函数接上」；真正的策略解析 / 能力探测在每次 run 的工厂调用里
 // 完成 —— 未注册策略或能力缺口在 run 入口就失败，而不是跑一半才发现。
-func newStrategySourceFactory(logger zerolog.Logger) event.StrategySourceFactory {
-	return func(ctx context.Context, req cengine.BacktestRequest, bars []market.MarketBar) (event.SignalSource, func(), error) {
-		return newStrategySignalSource(ctx, req, bars, logger)
+func newStrategySourceFactory(bars event.BarSource, store StrategyHostStore, logger zerolog.Logger) event.StrategySourceFactory {
+	return func(ctx context.Context, req cengine.BacktestRequest, runBars []market.MarketBar) (event.SignalSource, func(), error) {
+		return newStrategySignalSource(ctx, bars, store, req, runBars, logger)
 	}
 }
 
 // newStrategySignalSource 构造一次 run 的策略信号源并打开会话。
-func newStrategySignalSource(ctx context.Context, req cengine.BacktestRequest, bars []market.MarketBar, logger zerolog.Logger) (event.SignalSource, func(), error) {
+func newStrategySignalSource(ctx context.Context, bars event.BarSource, store StrategyHostStore, req cengine.BacktestRequest, runBars []market.MarketBar, logger zerolog.Logger) (event.SignalSource, func(), error) {
 	if len(req.StockPool) == 0 {
 		return nil, nil, fmt.Errorf(
 			"event_kernel: 策略 %q 的 run 缺少 stock_pool —— 事件内核不猜宇宙"+
 				"（index_code=%q 的区间成分展开尚未接线，见 CORE-V3-K3-AUTHORITY-SWITCH 切片 E）",
 			req.Strategy, req.IndexCode)
 	}
-	if len(bars) == 0 {
+	if len(runBars) == 0 {
 		return nil, nil, fmt.Errorf("event_kernel: 策略 %q 在 %s..%s 没有可取行情",
 			req.Strategy, req.StartDate, req.EndDate)
 	}
-	if err := ensureStrategyHostSupported(req.Strategy); err != nil {
+	needs, err := probeStrategyHost(req.Strategy)
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -113,7 +133,7 @@ func newStrategySignalSource(ctx context.Context, req cengine.BacktestRequest, b
 		return nil, nil, fmt.Errorf("event_kernel: 策略 %q 的生效参数解析失败: %w", req.Strategy, err)
 	}
 
-	grouped, runUniverse, axis := groupBarsBySymbol(bars)
+	grouped, runUniverse, axis := groupBarsBySymbol(runBars)
 	if len(runUniverse) == 0 {
 		return nil, nil, fmt.Errorf("event_kernel: 策略 %q 的 bar 流为空，无法构造票池", req.Strategy)
 	}
@@ -124,6 +144,9 @@ func newStrategySignalSource(ctx context.Context, req cengine.BacktestRequest, b
 	}
 
 	provider := strategy.NewLocalSignalProvider(nil)
+	if err := injectStrategyHostData(ctx, store, provider, bars, req, runBars, axis, start, end, needs, logger); err != nil {
+		return nil, nil, err
+	}
 	if err := provider.BeginRun(ctx, strategy.RunMeta{
 		RunID:       runID,
 		Strategy:    req.Strategy,
@@ -172,7 +195,7 @@ func (s *strategySignalSource) SignalsFor(ctx context.Context, snap event.Portfo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.applySignals(signals); err != nil {
+	if err := s.applySignals(signals, snap.TotalValue); err != nil {
 		return nil, err
 	}
 
@@ -217,7 +240,14 @@ func (s *strategySignalSource) accumulate(day time.Time) (map[string][]domain.OH
 }
 
 // applySignals 把策略信号折进持久目标权重表。
-func (s *strategySignalSource) applySignals(signals []strategy.Signal) error {
+//
+// 权重来源按优先级：
+//  1. 信号自带 `target_weight`（如 risk_parity）——直接用；
+//  2. 卖出 / close —— 目标 0（清仓，与批式引擎同语义）；
+//  3. 其余买入信号 —— 调策略自己的 `Weight()`（宿主不另写一套仓位公式）。
+//
+// 三条都拿不到合法权重即 fail-closed 点名，不做「猜一个仓位」。
+func (s *strategySignalSource) applySignals(signals []strategy.Signal, totalValue float64) error {
 	for _, sig := range signals {
 		if sig.Action == "hold" {
 			continue
@@ -225,14 +255,14 @@ func (s *strategySignalSource) applySignals(signals []strategy.Signal) error {
 		if sig.Symbol == "" {
 			return fmt.Errorf("event_kernel: 策略 %q 产出了空 symbol 信号", s.strategyName)
 		}
-		w, ok, err := signalTargetWeight(sig)
+		w, ok, err := s.targetWeightFor(sig, totalValue)
 		if err != nil {
 			return fmt.Errorf("event_kernel: 策略 %q 的信号 %s 权重非法: %w", s.strategyName, sig.Symbol, err)
 		}
 		if !ok {
 			return fmt.Errorf(
-				"event_kernel: 策略 %q 的信号 %s（action=%q direction=%q）没有 %q 元数据 —— "+
-					"事件内核只消费目标权重，没有 RiskManager / Strength 折算路径（拒绝把无权重买入跑成一次猜出来的仓位）",
+				"event_kernel: 策略 %q 的信号 %s（action=%q direction=%q）既没有 %q 元数据，也没有可用的 Weight() —— "+
+					"事件内核没有 RiskManager / Strength 折算路径（拒绝把无权重买入跑成一次猜出来的仓位）",
 				s.strategyName, sig.Symbol, sig.Action, sig.Direction, targetWeightKey)
 		}
 		s.targets[sig.Symbol] = w
@@ -240,27 +270,39 @@ func (s *strategySignalSource) applySignals(signals []strategy.Signal) error {
 	return nil
 }
 
-// signalTargetWeight 返回信号的持久目标权重。
-//
-//   - 有 `target_weight`：必须是 [0,1] 的有限数（负权重 = 做空，事件内核不支持）；
-//   - 无 `target_weight` 但是卖出 / close：目标 = 0（清仓，与批式引擎同语义）；
-//   - 其它（buy 类、无权重）：ok=false，调用方 fail-closed 点名缺口。
-func signalTargetWeight(sig strategy.Signal) (float64, bool, error) {
-	raw, has := sig.Metadata[targetWeightKey]
-	if has {
+// targetWeightFor 返回信号的持久目标权重。
+func (s *strategySignalSource) targetWeightFor(sig strategy.Signal, totalValue float64) (float64, bool, error) {
+	if raw, has := sig.Metadata[targetWeightKey]; has {
 		w, ok := numericValue(raw)
 		if !ok {
 			return 0, false, fmt.Errorf("%s=%v 不是数值", targetWeightKey, raw)
 		}
-		if math.IsNaN(w) || math.IsInf(w, 0) || w < 0 || w > 1 {
-			return 0, false, fmt.Errorf("%s=%v 不在 [0,1]（事件内核只支持多头目标权重）", targetWeightKey, w)
+		if err := validateTargetWeight(w); err != nil {
+			return 0, false, fmt.Errorf("%s=%v %w", targetWeightKey, w, err)
 		}
 		return w, true, nil
 	}
 	if sig.Direction == cdom.DirectionClose || sig.Action == "sell" {
 		return 0, true, nil
 	}
-	return 0, false, nil
+	// 方向 + Strength 类信号（momentum / mean_reversion / expression 等）：
+	// 权重公式来自策略实例自己（`Weight`），宿主只负责边界校验。
+	w, err := s.provider.WeightFor(s.strategyName, sig, totalValue)
+	if err != nil {
+		return 0, false, err
+	}
+	if err := validateTargetWeight(w); err != nil {
+		return 0, false, fmt.Errorf("Weight()=%v %w", w, err)
+	}
+	return w, true, nil
+}
+
+// validateTargetWeight 校验目标权重 ∈ [0,1] 且非 NaN/Inf（事件内核只支持多头）。
+func validateTargetWeight(w float64) error {
+	if math.IsNaN(w) || math.IsInf(w, 0) || w < 0 || w > 1 {
+		return fmt.Errorf("不在 [0,1]（事件内核只支持多头目标权重）")
+	}
+	return nil
 }
 
 // portfolioFromSnapshot 把事件内核的组合快照转成策略可见的 `domain.Portfolio`。
@@ -286,37 +328,162 @@ func portfolioFromSnapshot(snap event.PortfolioSnapshot) *domain.Portfolio {
 	}
 }
 
-// ensureStrategyHostSupported 装配期能力探测：切片 B 只覆盖纯行情策略。
+// probeStrategyHost 装配期能力探测：返回策略需要的数据面，并对尚未接入的
+// 能力 fail-closed 点名缺口。
 //
 // 探测对象是注册表里的原型实例（`Registry.Get` 的元数据用途，不是执行路径）。
-// 命中任何一个「需要外部供给」的接口就 fail-closed 点名缺口 —— 让策略带着 nil
-// 供给跑下去，等于把数据缺失伪装成策略结论。
-func ensureStrategyHostSupported(name string) error {
+// 切片 E 已接入基本面（FundamentalAware）、估值（ValuationAware）与因子
+// （FactorAware + FactorDependent 必需清单）；日内（IntradayAware）仍是缺口 ——
+// 让策略带着 nil 供给跑下去，等于把数据缺失伪装成策略结论。
+func probeStrategyHost(name string) (hostStrategyNeeds, error) {
+	var needs hostStrategyNeeds
 	proto, err := strategy.DefaultRegistry.Get(name)
 	if err != nil {
-		return fmt.Errorf("event_kernel: 策略 %q 未注册（事件内核策略宿主查不到定义）: %w", name, err)
+		return needs, fmt.Errorf("event_kernel: 策略 %q 未注册（事件内核策略宿主查不到定义）: %w", name, err)
 	}
 	var gaps []string
-	if _, ok := proto.(strategy.FactorAware); ok {
-		gaps = append(gaps, "因子（FactorAware）")
+	if fd, ok := proto.(strategy.FactorDependent); ok {
+		needs.factors = fd.RequiredFactors()
 	}
-	if _, ok := proto.(strategy.FundamentalAware); ok {
-		gaps = append(gaps, "基本面（FundamentalAware）")
-	}
-	if _, ok := proto.(strategy.ValuationAware); ok {
-		gaps = append(gaps, "估值（ValuationAware）")
+	if _, ok := proto.(strategy.FactorAware); ok && len(needs.factors) == 0 {
+		gaps = append(gaps, "因子（FactorAware 但未声明 RequiredFactors，无法确定派生清单）")
 	}
 	if _, ok := proto.(strategy.IntradayAware); ok {
 		gaps = append(gaps, "日内特征（IntradayAware）")
 	}
 	if len(gaps) > 0 {
-		return fmt.Errorf(
+		return needs, fmt.Errorf(
 			"event_kernel: 策略 %q 需要 %s 供给，事件内核策略宿主尚未接入这些数据面"+
-				"（切片 B 只覆盖纯行情策略；缺口见 CORE-V3-K3-AUTHORITY-SWITCH 切片 E）—— "+
+				"（切片 E 已接基本面 / 估值 / 因子；日内见 CORE-V3-K3-AUTHORITY-SWITCH 剩余项）—— "+
 				"拒绝带着空供给跑出一份结果",
 			name, strings.Join(gaps, " / "))
 	}
+	_, needs.fundamentals = proto.(strategy.FundamentalAware)
+	_, needs.valuations = proto.(strategy.ValuationAware)
+	return needs, nil
+}
+
+// injectStrategyHostData 按探测结果把基本面 / 估值 / 因子注入 provider。
+//
+// 口径与批式引擎逐项对齐：基本面一次取到 EndDate 的 PIT 全量；估值取
+// start 之前最近一条 + [start, end] 逐日行，经同一份 MergeDailyBasicSnapshot
+// 拼接；因子用「run 起点前 FactorDeriveWarmupDays 的暖机行情 + run 行情」经
+// 同一份 DeriveFactorCrossSections 现场派生。需要数据面但 store 未装配 →
+// fail-closed（不静默空选）。
+func injectStrategyHostData(
+	ctx context.Context,
+	store StrategyHostStore,
+	provider *strategy.LocalSignalProvider,
+	barSource event.BarSource,
+	req cengine.BacktestRequest,
+	runBars []market.MarketBar,
+	axis []time.Time,
+	start, end time.Time,
+	needs hostStrategyNeeds,
+	logger zerolog.Logger,
+) error {
+	needStore := needs.fundamentals || needs.valuations ||
+		len(backtest.FactorsNeedFundamentals(needs.factors)) > 0
+	if needStore && store == nil {
+		return fmt.Errorf(
+			"event_kernel: 策略 %q 需要基本面 / 估值 / 因子数据面，但策略宿主未装配 store —— 拒绝带着空供给跑出一份结果",
+			req.Strategy)
+	}
+
+	var fundamentals map[string][]domain.Fundamental
+	if needs.fundamentals || len(backtest.FactorsNeedFundamentals(needs.factors)) > 0 {
+		records, err := store.GetFundamentalsPITBulk(ctx, req.StockPool, end)
+		if err != nil {
+			return fmt.Errorf("event_kernel: 策略 %q 取基本面快照失败: %w", req.Strategy, err)
+		}
+		fundamentals = records
+		if needs.fundamentals {
+			provider.SetFundamentalsProvider(func() map[string]strategy.FundamentalSeries { return records })
+		}
+	}
+
+	if needs.valuations {
+		prior, err := store.GetDailyBasicValuations(ctx, req.StockPool, start.AddDate(0, 0, -1))
+		if err != nil {
+			return fmt.Errorf("event_kernel: 策略 %q 取估值先验快照失败: %w", req.Strategy, err)
+		}
+		history, err := store.GetDailyBasicHistory(ctx, req.StockPool, start, end)
+		if err != nil {
+			return fmt.Errorf("event_kernel: 策略 %q 取估值区间快照失败: %w", req.Strategy, err)
+		}
+		merged := backtest.MergeDailyBasicSnapshot(prior, history)
+		provider.SetValuationProvider(func() map[string][]domain.DailyBasicValuation { return merged })
+	}
+
+	if len(needs.factors) == 0 {
+		return nil
+	}
+	// 暖机窗口：ts_delay / ts_mean 要跨过 run 起点（同引擎口径）。
+	warmReq := req
+	warmReq.StartDate = start.AddDate(0, 0, -backtest.FactorDeriveWarmupDays).Format(routeDateLayout)
+	warmBars, err := barSource.DailyBars(ctx, warmReq)
+	if err != nil {
+		return fmt.Errorf("event_kernel: 策略 %q 取因子暖机行情失败: %w", req.Strategy, err)
+	}
+	warmOHLCV := ohlcvBySymbol(warmBars)
+	cross, names, err := backtest.DeriveFactorCrossSections(
+		req.Strategy, needs.factors, warmOHLCV, axis, fundamentals, logger)
+	if err != nil {
+		return fmt.Errorf("event_kernel: 策略 %q 派生因子失败: %w", req.Strategy, err)
+	}
+	if len(cross) == 0 {
+		return fmt.Errorf(
+			"event_kernel: 策略 %q 声明的必需因子 %v 全部派生失败（输入缺失或定义不可派生）"+
+				"—— 拒绝让策略在空因子供给上跑出一份结果", req.Strategy, needs.factors)
+	}
+	if len(cross) < len(needs.factors) {
+		logger.Warn().Str("strategy", req.Strategy).Strs("derived", names).
+			Msg("event_kernel: 部分必需因子未能派生（与批式引擎同口径：策略按可用因子加权）")
+	}
+	index := factorIndex(cross)
+	provider.SetFactorReader(func(f cdom.FactorType, date time.Time, symbol string) (float64, bool) {
+		byDay, ok := index[f]
+		if !ok {
+			return 0, false
+		}
+		values, ok := byDay[dayOf(date).Format("2006-01-02")]
+		if !ok {
+			return 0, false
+		}
+		v, ok := values[symbol]
+		return v, ok
+	})
 	return nil
+}
+
+// ohlcvBySymbol 把 bar 流转成按 symbol 分组、按日升序的 OHLCV 序列（因子派生输入）。
+func ohlcvBySymbol(bars []market.MarketBar) map[string][]domain.OHLCV {
+	out := make(map[string][]domain.OHLCV)
+	for _, bar := range bars {
+		sym := bar.Symbol()
+		out[sym] = append(out[sym], barToOHLCV(bar))
+	}
+	for sym := range out {
+		sort.SliceStable(out[sym], func(i, j int) bool {
+			return out[sym][i].Date.Before(out[sym][j].Date)
+		})
+	}
+	return out
+}
+
+// factorIndex 把派生结果改键为「因子 → 日期字符串 → 标的」，供逐日 O(1) 读取。
+func factorIndex(
+	cross map[cdom.FactorType]map[time.Time]map[string]float64,
+) map[cdom.FactorType]map[string]map[string]float64 {
+	out := make(map[cdom.FactorType]map[string]map[string]float64, len(cross))
+	for f, byDay := range cross {
+		days := make(map[string]map[string]float64, len(byDay))
+		for day, values := range byDay {
+			days[dayOf(day).Format("2006-01-02")] = values
+		}
+		out[f] = days
+	}
+	return out
 }
 
 // groupBarsBySymbol 把 bar 流按 symbol 分组（组内按日升序），并给出稳定的

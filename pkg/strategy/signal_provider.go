@@ -466,6 +466,26 @@ func (p *LocalSignalProvider) Signals(ctx context.Context, scope Scope, asOf tim
 	return signals, nil
 }
 
+// WeightFor 返回本 run 的策略实例对 sig 的仓位权重（`Strategy.Weight` 的受控入口）。
+//
+// 事件内核的策略宿主（K3 切片 E）用它把「方向 + Strength」类信号折成目标权重：
+// 权重公式只能来自策略自己（`Weight`），宿主不另写一套；会话门与 Signals 同口径
+// —— 未 BeginRun 即拒绝，因为 Weight 依赖本 run 配置过的实例，而不是注册表原型。
+func (p *LocalSignalProvider) WeightFor(name string, sig Signal, portfolioValue float64) (float64, error) {
+	p.mu.Lock()
+	active := p.activeRun
+	p.mu.Unlock()
+	if active == "" {
+		return 0, fmt.Errorf(
+			"strategy: WeightFor called before BeginRun — provider 会话未开启（QT-14）：权重必须来自本 run 配置过的策略实例")
+	}
+	strat, err := p.strategyFor(name)
+	if err != nil {
+		return 0, err
+	}
+	return strat.Weight(sig, portfolioValue), nil
+}
+
 // sortedSymbols 返回 map 的键，按字典序排好（喂序确定性）。generic 小助手
 // 各包一份是既有惯例（pkg/backtest、pkg/backtest/tracker、pkg/trading 同名同形）。
 func sortedSymbols[V any](m map[string]V) []string {

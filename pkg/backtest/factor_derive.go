@@ -25,6 +25,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/rs/zerolog"
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
 	"tellurion/pkg/domain"
 	expr "tellurion/pkg/expression"
@@ -33,12 +34,12 @@ import (
 	strategicexpr "tellurion/pkg/strategy/expression"
 )
 
-// factorDeriveWarmupDays 是派生窗口向前多取的自然日数。
+// FactorDeriveWarmupDays 是派生窗口向前多取的自然日数（对事件内核宿主同样适用）。
 //
 // 必需因子里 Longest Lookback 是 30 自然日（momentum 的 ts_delay(close,20)
 // 与活跃度的 ts_mean(...,20)），45 天留出节假日与停牌余量。取不足只会让
 // 窗口前段派生不出值（其后自然算出），不会伪造数据。
-const factorDeriveWarmupDays = 45
+const FactorDeriveWarmupDays = 45
 
 // factorFundamentalInputs 是「取数要走财报序列」的输入字段名。
 //
@@ -50,8 +51,8 @@ var factorFundamentalInputs = map[string]bool{
 	"revenue": true, "profit": true,
 }
 
-// requiredFactorTypes 返回策略声明的必需因子。未知策略 / 非因子策略返回 nil。
-func requiredFactorTypes(strategyName string) ([]cdom.FactorType, error) {
+// RequiredFactorTypes 返回策略声明的必需因子。未知策略 / 非因子策略返回 nil。
+func RequiredFactorTypes(strategyName string) ([]cdom.FactorType, error) {
 	strat, err := strategy.DefaultRegistry.NewInstance(strategyName)
 	if err != nil {
 		// 注册表没有该策略（未加载 / 拼错）：执行路径随后会明确报错，
@@ -65,9 +66,9 @@ func requiredFactorTypes(strategyName string) ([]cdom.FactorType, error) {
 	return fd.RequiredFactors(), nil
 }
 
-// factorsNeedFundamentals 返回这些因子声明里用到的财报输入字段（升序、去重）。
+// FactorsNeedFundamentals 返回这些因子声明里用到的财报输入字段（升序、去重）。
 // 返回值非空即表示预派生需要财报数据。
-func factorsNeedFundamentals(factors []cdom.FactorType) []string {
+func FactorsNeedFundamentals(factors []cdom.FactorType) []string {
 	seen := make(map[string]bool)
 	for _, f := range factors {
 		def, ok := builtinFactorDef(f)
@@ -126,7 +127,7 @@ func derivableFactorDef(def domain.FactorDefinition) bool {
 func (rc *runContext) deriveMissingFactors(
 	ctx context.Context, strategyName string, symbols []string, axis []time.Time,
 ) (int, error) {
-	required, err := requiredFactorTypes(strategyName)
+	required, err := RequiredFactorTypes(strategyName)
 	if err != nil || len(required) == 0 {
 		return 0, nil
 	}
@@ -136,29 +137,9 @@ func (rc *runContext) deriveMissingFactors(
 		return 0, nil // 已物化：不重复计算
 	}
 
-	derivable := make([]domain.FactorDefinition, 0, len(missing))
-	var skipped []string
-	for _, f := range missing {
-		def, ok := builtinFactorDef(f)
-		if !ok || !derivableFactorDef(def) {
-			skipped = append(skipped, string(f))
-			continue
-		}
-		derivable = append(derivable, def)
-	}
-	if len(skipped) > 0 {
-		rc.e.logger.Warn().
-			Str("strategy", strategyName).
-			Strs("factors", skipped).
-			Msg("因子内核为 code/pending 或无公式，无法按需求值 —— 保持 fail-closed（缺失≠造数）")
-	}
-	if len(derivable) == 0 {
-		return 0, nil
-	}
-
 	// 回看窗口：ts_delay / ts_mean 要跨过 run 起点，否则前 20 个交易日
 	// 全是不足窗口的 NaN —— 那会让一个正常因子看起来「有但没值」。
-	warmStart := rc.start.AddDate(0, 0, -factorDeriveWarmupDays)
+	warmStart := rc.start.AddDate(0, 0, -FactorDeriveWarmupDays)
 	if err := rc.cache.Warm(ctx, symbols, warmStart, rc.warmEnd, rc.e.effectiveProvider); err != nil {
 		rc.e.logger.Warn().Err(err).Msg("派生因子取数失败 —— 缺行情时该因子不会产出（不会伪造）")
 	}
@@ -170,42 +151,16 @@ func (rc *runContext) deriveMissingFactors(
 		return 0, nil
 	}
 
-	provider := strategicexpr.NewOHLCVDataProviderWithFundamentals(bars, rc.factorFundamentalRecords())
-	evaluator := expr.NewEvaluator(provider)
-
-	// 日期键用 axis 里的**精确 time.Time 值**：日循环读 z-score 时传的就是
-	// tradingDays 里的元素，map 键必须与它相等（time.Time 的 == 比较包含
-	// location 与 wall clock，bar.Date 与 axis 值不保证逐字相同）。
-	dayKey := make(map[string]time.Time, len(axis))
-	for _, day := range axis {
-		dayKey[day.Format("2006-01-02")] = day
-	}
-
-	merged := make(map[cdom.FactorType]map[time.Time]map[string]float64, len(derivable))
-	for _, def := range derivable {
-		byDate, derr := deriveFactorCrossSections(evaluator, def, bars, dayKey)
-		if derr != nil {
-			rc.e.logger.Warn().Str("factor", string(def.Name)).Err(derr).
-				Msg("因子按需求值失败 —— 保持缺失（不伪造）")
-			continue
-		}
-		if len(byDate) == 0 {
-			rc.e.logger.Warn().Str("factor", string(def.Name)).
-				Msg("因子按需求值无有效截面（输入缺失或横截面不足 2 只）—— 保持缺失")
-			continue
-		}
-		merged[def.Name] = byDate
+	merged, names, err := DeriveFactorCrossSections(
+		strategyName, missing, bars, axis, rc.factorFundamentalRecords(), rc.e.logger)
+	if err != nil {
+		return 0, err
 	}
 	if len(merged) == 0 {
 		return 0, nil
 	}
 
 	rc.factor.Merge(merged)
-	names := make([]string, 0, len(merged))
-	for f := range merged {
-		names = append(names, string(f))
-	}
-	sort.Strings(names)
 
 	// V-20.P4：把「这批判出来的 z-score 是哪一版口径」记到引擎上。
 	// 口径常量写错 = 不可复现 ⇒ 直接失败，不静默跑出一批无身份的因子。
@@ -222,6 +177,90 @@ func (rc *runContext) deriveMissingFactors(
 		Str("normalization", prov.Fingerprint()).
 		Msg("按需求值完成：因子 z-score 已物化到本 run 内存（ADR-037 D2，不写库）")
 	return len(merged), nil
+}
+
+// DeriveFactorCrossSections 用给定行情与财报现场派生策略必需因子的横截面
+// z-score —— 与批式引擎 run setup 的按需求值是**同一份实现**（K3 切片 E
+// 让事件内核的策略宿主复用它，不另写一套因子数学）。
+//
+// only 非空时只派生其中的因子（引擎传「仍缺失的子集」）；bars 需覆盖 axis
+// （可包含 run 起点之前的暖机行）；fundamentals 为 nil 时只用价量输入。
+// 返回：factor → 交易日（axis 里的精确 time.Time）→ 标的 → z-score，
+// 以及实际派生出的因子名（升序）。派生不出来的一律保持缺失，不伪造。
+func DeriveFactorCrossSections(
+	strategyName string,
+	only []cdom.FactorType,
+	bars map[string][]domain.OHLCV,
+	axis []time.Time,
+	fundamentals map[string][]domain.Fundamental,
+	logger zerolog.Logger,
+) (map[cdom.FactorType]map[time.Time]map[string]float64, []string, error) {
+	required, err := RequiredFactorTypes(strategyName)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(only) > 0 {
+		required = only
+	}
+	if len(required) == 0 {
+		return nil, nil, nil
+	}
+
+	derivable := make([]domain.FactorDefinition, 0, len(required))
+	var skipped []string
+	for _, f := range required {
+		def, ok := builtinFactorDef(f)
+		if !ok || !derivableFactorDef(def) {
+			skipped = append(skipped, string(f))
+			continue
+		}
+		derivable = append(derivable, def)
+	}
+	if len(skipped) > 0 {
+		logger.Warn().
+			Str("strategy", strategyName).
+			Strs("factors", skipped).
+			Msg("因子内核为 code/pending 或无公式，无法按需求值 —— 保持 fail-closed（缺失≠造数）")
+	}
+	if len(derivable) == 0 || len(bars) == 0 {
+		return nil, nil, nil
+	}
+
+	provider := strategicexpr.NewOHLCVDataProviderWithFundamentals(bars, fundamentals)
+	evaluator := expr.NewEvaluator(provider)
+
+	// 日期键用 axis 里的**精确 time.Time 值**：日循环读 z-score 时传的就是
+	// tradingDays 里的元素，map 键必须与它相等（time.Time 的 == 比较包含
+	// location 与 wall clock，bar.Date 与 axis 值不保证逐字相同）。
+	dayKey := make(map[string]time.Time, len(axis))
+	for _, day := range axis {
+		dayKey[day.Format("2006-01-02")] = day
+	}
+
+	merged := make(map[cdom.FactorType]map[time.Time]map[string]float64, len(derivable))
+	for _, def := range derivable {
+		byDate, derr := deriveFactorCrossSections(evaluator, def, bars, dayKey)
+		if derr != nil {
+			logger.Warn().Str("factor", string(def.Name)).Err(derr).
+				Msg("因子按需求值失败 —— 保持缺失（不伪造）")
+			continue
+		}
+		if len(byDate) == 0 {
+			logger.Warn().Str("factor", string(def.Name)).
+				Msg("因子按需求值无有效截面（输入缺失或横截面不足 2 只）—— 保持缺失")
+			continue
+		}
+		merged[def.Name] = byDate
+	}
+	if len(merged) == 0 {
+		return nil, nil, nil
+	}
+	names := make([]string, 0, len(merged))
+	for f := range merged {
+		names = append(names, string(f))
+	}
+	sort.Strings(names)
+	return merged, names, nil
 }
 
 // factorNormalizationSpec 是本引擎派生因子时使用的归一化口径（唯一定义处）。

@@ -1755,8 +1755,23 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
   run_id 时派生确定性坐标（sha256(engine|phase|definition|signals)）。真库判据：
   `go test -tags=integration ./pkg/storage -run TestIntegration_ReferenceRuns -count=1`（已实跑 PASS）。
   **重开条件 ② 由此满足**：`batch_event_diff` 的 `event_run_id` 现在指向真实落库坐标。
-- **仍未做（切片 E + 切换）**：① 因子 / 表达式 / WASM / 基本面 / 估值 / 日内逐项接入宿主并对拍
-  （`index_code` 成分展开、`MarketBar` 的 Turnover/TradeDays 透传同属此项）；② 覆盖全后可把
+- **切片 E（部分）✅ 覆盖补齐**：
+  - **E1 目标权重折算**：`LocalSignalProvider.WeightFor`（会话门同 Signals）+ 宿主对无
+    `target_weight` 的买入信号改走策略自己的 `Weight()`；越界 / NaN fail-closed。判据
+    `go test ./pkg/strategy -run TestWeightFor` 与 wiring 的 `TestStrategyHostFoldsStrengthViaStrategyWeight`
+    （真实 momentum 插件端到端：`TestStrategyHostRunsRealMomentumPlugin`）。
+  - **E2 基本面 / 估值**：宿主经同一 store 预热（`GetFundamentalsPITBulk` + 先验/区间估值，
+    拼接复用导出的 `backtest.MergeDailyBasicSnapshot`），注入 `SetFundamentalsProvider` /
+    `SetValuationProvider`；要数据面但 store 未装配即 fail-closed。
+  - **E3 因子**：把按需求值抽成导出的 `backtest.DeriveFactorCrossSections`（引擎与宿主同一实现），
+    `RequiredFactorTypes` / `FactorsNeedFundamentals` / `FactorDeriveWarmupDays` 一并导出；
+    宿主按 `FactorDeriveWarmupDays` 多取暖机行情后现场派生并注入 `SetFactorReader`；必需因子
+    全部派生失败即 fail-closed，部分缺失与批式引擎同口径（策略按可用因子加权）。
+    判据：`go test ./cmd/analysis/wiring -run TestStrategyHostDerivesFactors`（动量十字截面）
+    与 `go test ./pkg/backtest -run Factor`（引擎侧回归）。
+- **仍未做（切片 E 剩余 + 切换）**：① 日内特征（`IntradayAware`）接入宿主（快照加载与逐日绑定
+  需导出复用）；② `index_code` 的区间成分展开；③ `MarketBar` 的 Turnover/TradeDays 透传
+  （需 contracts 形状升级）；④ WASM 策略宿主（依赖 artifact 资产面）；⑤ 覆盖全后把
   `engine.authority_phase` 改成 `k3_after` 并回写本文 ✅。**在此之前不得宣布事件权威已验证**。
 
 

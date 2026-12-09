@@ -139,7 +139,7 @@ func TestDeriveMissingFactors_FillsValueQualityMomentum(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 3, derived, "value/quality/momentum 三个 leaf/formula 因子都应派生")
 
-	required, err := requiredFactorTypes("multi_factor")
+	required, err := RequiredFactorTypes("multi_factor")
 	require.NoError(t, err)
 	require.Empty(t, rc.factorCoverage(required), "派生后不应再有缺失因子")
 

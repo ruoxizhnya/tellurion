@@ -414,7 +414,7 @@ func (rc *runContext) warmFundamentalsIfNeeded(ctx context.Context, strategyName
 	}
 	if !needFundamentals {
 		if fd, ok := strat.(strategy.FactorDependent); ok {
-			needFundamentals = len(factorsNeedFundamentals(fd.RequiredFactors())) > 0
+			needFundamentals = len(FactorsNeedFundamentals(fd.RequiredFactors())) > 0
 		}
 	}
 	if !needFundamentals {
@@ -497,7 +497,7 @@ func (rc *runContext) warmValuationsIfNeeded(
 		return err
 	}
 
-	merged := mergeDailyBasicSnapshot(prior, history)
+	merged := MergeDailyBasicSnapshot(prior, history)
 	rc.mu.Lock()
 	rc.dailyBasic = merged
 	rc.mu.Unlock()
@@ -516,9 +516,12 @@ func (rc *runContext) warmValuationsIfNeeded(
 	return nil
 }
 
-// mergeDailyBasicSnapshot 把「start 之前最近一条」与区间内逐日行拼成
+// MergeDailyBasicSnapshot 把「start 之前最近一条」与区间内逐日行拼成
 // 按日期升序的序列。区间行本身已升序（storage 契约）。
-func mergeDailyBasicSnapshot(
+//
+// 导出给事件内核的策略宿主复用（K3 切片 E）：估值快照的拼接口径只有这一份，
+// 两处各自实现就会出现两套「先验是否同日」的边界。
+func MergeDailyBasicSnapshot(
 	prior map[string]domain.DailyBasicValuation,
 	history map[string][]domain.DailyBasicValuation,
 ) map[string][]domain.DailyBasicValuation {

@@ -3919,9 +3919,11 @@ When an execution port is attached, the engine can run in "paper trading" mode w
 - **已注册内核（2026-12-09）**：① `go`——默认内核，K3 前的唯一权威；② `event_kernel`——K3 注册
   （K2 六组制度对拍已过）：两条输入通道 ——（a）`strategy=weight_replay` + 非空 `signals`
   （目标权重流）；（b）**策略宿主路径**（K3 切片 B/C，装配层 `cmd/analysis/wiring/strategy_host.go`）：
-  任意已注册的策略名 + `stock_pool`（无 `signals`），宿主逐日构造 `strategy.Scope` 并把带
-  `target_weight` 元数据的信号折成**持久**目标权重（未发声 ≠ 清仓）；没有 `target_weight` 的
-  买入信号与需要因子 / 基本面 / 估值 / 日内供给的策略 **fail-closed 点名缺口**。两条通道同时
+  任意已注册的策略名 + `stock_pool`（无 `signals`），宿主逐日构造 `strategy.Scope` 并把信号折成
+  **持久**目标权重（未发声 ≠ 清仓）：优先 `target_weight` 元数据，其次策略自己的 `Weight()`
+  （方向 + Strength 类策略），`sell`/close 置 0；越界权重与需要日内供给的策略 **fail-closed 点名缺口**。
+  基本面 / 估值 / 因子数据面已接入（快照经同一 store 预热，因子用 `FactorDeriveWarmupDays`
+  暖机行情经 `backtest.DeriveFactorCrossSections` 现场派生，与批式引擎同一实现）；两条通道同时
   给出即拒绝。行情按 `signals` 标的或 `stock_pool` 经进程内规范层 Router 取日线（`index_code`
   的区间成分展开尚未接线，只给 `index_code` 会被拒绝）；绩效指标由 `pkg/backtest/metrics` 补齐，
   成交口径 `same_close`。reference 产物写 `quant.reference_runs`（K3 切片 D）：

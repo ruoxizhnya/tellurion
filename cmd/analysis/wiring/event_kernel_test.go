@@ -24,12 +24,25 @@ import (
 )
 
 // fakeReader 是 `marketdata.BarReader` 的内存实现（按 symbol 返回预置行）。
+// fakeReader 按 [start, end] 过滤（与生产 Router 的窗口语义一致；不过滤会让
+// 暖机 / run 窗口的边界测试失去意义）。
 type fakeReader struct {
 	rows map[string][]market.OHLCV
 }
 
-func (f fakeReader) Bars(_ context.Context, _ market.Frequency, symbol string, _, _ time.Time) ([]market.OHLCV, error) {
-	return f.rows[symbol], nil
+func (f fakeReader) Bars(_ context.Context, _ market.Frequency, symbol string, start, end time.Time) ([]market.OHLCV, error) {
+	out := make([]market.OHLCV, 0, len(f.rows[symbol]))
+	for _, row := range f.rows[symbol] {
+		day := time.Date(row.Date.Year(), row.Date.Month(), row.Date.Day(), 0, 0, 0, 0, time.UTC)
+		if day.Before(time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)) {
+			continue
+		}
+		if day.After(time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, time.UTC)) {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out, nil
 }
 
 func testAssembler(t *testing.T) *marketdata.BarAssembler {
