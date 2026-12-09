@@ -24,9 +24,10 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
 
 > 本节 = 本轮（2026-11-11）台账重整时登记的遗留边界。此前 74 张已收口单的正文与施工记录全部在归档文件里，本文件不再镜像。
 
-### CORE-AI-GEN-WASM-CARRIER · AI 生成源码的载体口径收敛（文档已订正；两级台阶未接通）[P2] ⬜
+### CORE-AI-GEN-WASM-CARRIER · AI 生成源码的载体口径收敛（文档已订正；C1 形状校验已落地；两级台阶未接通）[P2] ⬜
 
-> 来源：2026-12-10 主任质询「Go 与 WASM 为什么两个都有，像多次设计遗留」。本轮只统一口径，不动运行时。
+> 来源：2026-12-10 主任质询「Go 与 WASM 为什么两个都有，像多次设计遗留」。第一轮只统一口径；
+> 同日第二轮按本单拆单，C1（agent 登记前形状校验 + carrier 默认值）已施工。
 
 - **现状（已文档化）**：策略载体是「一条主线、两个台阶」——dsl（表达式，YAML → `ExpressionStrategy`，不编译）
   与 wasm（Go 源语言 → TinyGo → `.wasm` → wazero 沙箱）。Go 源码不是草稿，是 wasm 台阶的源语言；
@@ -35,10 +36,25 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
 - **两处未收敛（本单要做）**：① 生成侧 `go build` 校验的是 core `strategy.Strategy` 形状，而 TinyGo 编译目标是
   `//go:wasmexport OnBar` + host imports 形状 —— 双语法，过前者不保证过后者；② AI 生成的默认
   `strategy_asset.carrier=dsl`（2026-10-25 裁决⑩「仅 L3 才 wasm」）与生成物是 Go 源码错配，生产链路里两级未接通。
+- **拆单**（一仓一单，施工期按此顺序）：
+  - **C1 · agent 登记前形状校验 + carrier 默认值（✅ 2026-12-10）**：`pkg/ai/client` 新增
+    `ErrSourceCarrierMismatch` / `ValidateSourceForCarrier`，`Register` 在**任何 HTTP 之前**校验
+    （dsl 拒 Go 源码；wasm 要求 `//go:wasmexport <entry>` 且禁 import core；so 拒 AI 产物；
+    builtin/external 不接收源码）；删除客户端静默 `dsl` 缺省（carrier 必填）；
+    `config/ai-service.yaml` 默认 `dsl → wasm`。判据：`go test ./pkg/ai/client -run
+    'TestValidateSourceForCarrier|TestStrategyAssetClient_Shape' -v`，含「形状不符 ⇒ 零请求」腿。
+  - **C2 · agent 生成目标改 wasm ABI（⬜）**：提示词从 core `strategy.Strategy` 形状改为
+    `//go:wasmexport OnBar` + `//go:wasmimport env ...` 形状；本地门与资产服务编译门用同一 target。
+    前置：先验证 TinyGo 0.34 对 `//go:wasmimport` 的编译（本机无 tinygo、栈内无编译器容器，未验）。
+  - **C3 · strategy 编译门形状诊断（⬜）**：build job 对「缺 entry 导出 / 非白名单 import」给出可读错误码；
+    可选 draft 编译端点供生成循环快速反馈（不必先落定义）。
+  - **C4 · core 取件 + 宿主接线（⬜）**：资产服务已有 `GET /api/strategies/{id}/versions/{hash}/artifact`；
+    补 core 侧客户端、生产装配 `WithWASMArtifacts` 与事件内核宿主分支（当前零调用方）。
+  - **C5 · 端到端（⬜）**：生成 → 编译 → promote → core 执行一条真栈链路；依赖 C2/C4。
 - **约束与非目标**：不改 ADR-024「不原生执行」结论；不为让校验通过放宽沙箱白名单；`carrier` 变更须三仓同步
-  （core 文档 / agent 提示词与 `config/ai-service.yaml` / strategy 编译面）；本单**不含**运行时实现，只登记口径与验收。
-- **验收（待施工单定稿）**：同一份生成源码在「生成侧校验」与「资产服务编译」两处得到同一可编译结论；
-  `carrier` 与源码形状一致；补一条「形状错配 ⇒ 注册即拒」的破坏验证。
+  （core 文档 / agent 提示词与 `config/ai-service.yaml` / strategy 编译面）。
+- **验收**：同一份生成源码在「生成侧校验」与「资产服务编译」两处得到同一可编译结论；
+  `carrier` 与源码形状一致；「形状错配 ⇒ 注册即拒且零请求」已有判据（C1）。
 - **边界**：跨 `core` / `tellurion-agent` / `tellurion-strategy` 三仓；施工期按仓拆单。
 
 
@@ -1690,8 +1706,9 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
   「同一信号流」的执行入口——这是口径裁决，不是接线遗漏。
   **2026-12-09 分片 A–E6 后的现状订正**：策略 / 因子 / 表达式 / 基本面 / 估值 / 日内已能从事件
   内核策略宿主执行（`cmd/analysis/wiring/strategy_host.go`），覆盖门禁由
-  `TestStrategyHostCoversAllRegisteredStrategies` 遍历全部 15 个注册策略；WASM 仍无 artifact
-  资产面（QT-41 未落地，生产装配零 `WithWASMArtifacts` 调用方，两内核今天对 WASM 策略名行为一致）。
+  `TestStrategyHostCoversAllRegisteredStrategies` 遍历全部 15 个注册策略；WASM 仍未接宿主——
+  2026-12-10 复核确认资产服务**有** artifact 下载面（`GET /api/strategies/{id}/versions/{hash}/artifact`），
+  缺的是 core 侧取件客户端 + 生产装配（`WithWASMArtifacts` 零调用方）与事件宿主分支。
   **归属裁决重开（2026-12-09）**：事件内核的绩效指标复用 `pkg/backtest/metrics`（ADR-039 唯一实现），
   新增生产引用面 `cmd/analysis/wiring/event_kernel.go`；`internal/repoguard/analytics_impl_freeze_test.go`
   的冻结快照同批从 3 处订正为 4 处。理由：指标公式只能有一份实现，另写一套 Sharpe 就是两份真相。
@@ -1743,9 +1760,10 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
   `16117545…`，OOS 证据 `ac294dcb…`，结论 `failed/overall_pass_false`，重试 attempt=2 仍复用同一父作业）。
 - **状态保持 ⏸ 不改成 ✅**：验收 ⑤ 三条已具备；③-② 的**覆盖门禁**已由分片 A–E6 补齐（全部注册
   策略经事件宿主跑通，含因子 / 基本面 / 估值 / 日内）。仍不切权威的原因有二：① WASM 策略宿主
-  缺 artifact 资产面（QT-41 未落地；生产无 WASM 产物可跑，两内核行为一致）；② 切 `k3_after` 会让
+  未接（资产服务有 artifact 下载面，缺 core 侧取件 + 生产装配 + 宿主分支，见
+  `CORE-AI-GEN-WASM-CARRIER`）；② 切 `k3_after` 会让
   默认 `kernel` 的日频 run 被 `validateRunAuthority` 拒绝，需要先裁定默认路由（部署级决策），
-  不能由一次代码提交代替。重开条件：QT-41 落地 + 默认路由裁定（真栈策略级执行证据已由
+  不能由一次代码提交代替。重开条件：默认路由裁定 + WASM 宿主接线（真栈策略级执行证据已由
   2026-12-09 实跑 `momentum` / `multi_factor` / `value_screening` 三条 event run 补齐，见切片 E7）。
 
 **权威闸落地（2026-12-09，机制层；阶段默认仍是 k3_before，不算切换）**：
@@ -1827,9 +1845,9 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     total_return。同一 momentum 请求重跑 → 同一 id、仍 1 行（幂等 upsert，无
     `ErrReferenceRunConflict`）。反证：`strategy:"value_screen"`（未注册名）→ HTTP 500 且错误
     点名「未注册（事件内核策略宿主查不到定义）」，宿主 fail-closed 生效。
-- **仍未做（切片 E 剩余 + 切换）**：① WASM 策略宿主（依赖 artifact 资产面，QT-41 未落地）；
-  ② 覆盖全后把 `engine.authority_phase` 改成 `k3_after` 并回写本文 ✅。**在此之前不得宣布
-  事件权威已验证**。
+- **仍未做（切片 E 剩余 + 切换）**：① WASM 策略宿主（资产服务有 artifact 下载面；缺 core 取件
+  客户端 + 生产装配 + 宿主分支，见 `CORE-AI-GEN-WASM-CARRIER`）；② 默认路由裁定后把
+  `engine.authority_phase` 改成 `k3_after` 并回写本文 ✅。**在此之前不得宣布事件权威已验证**。
 - **口径澄清（2026-12-09 复核）**：`index_code` 的区间成分展开**不是 core 缺口**——
   `market.index_constituents` 直读已随 `SVC-CORE-DATA-RETIRE` 退役（owner = 数据服务仓），
   批式引擎（`pkg/backtest.resolveStockPool`）同样 fail-loud 要求显式 `stock_pool`；事件内核
