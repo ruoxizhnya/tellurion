@@ -24,7 +24,7 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
 
 > 本节 = 本轮（2026-11-11）台账重整时登记的遗留边界。此前 74 张已收口单的正文与施工记录全部在归档文件里，本文件不再镜像。
 
-### CORE-AI-GEN-WASM-CARRIER · AI 生成源码的载体口径收敛（文档已订正；C1 形状校验已落地；两级台阶未接通）[P2] ⬜
+### CORE-AI-GEN-WASM-CARRIER · AI 生成源码的载体口径收敛（C1 形状校验、C4 取件与双内核接线已落地；C2 生成侧、C5 端到端待做）[P2] ⬜
 
 > 来源：2026-12-10 主任质询「Go 与 WASM 为什么两个都有，像多次设计遗留」。第一轮只统一口径；
 > 同日第二轮按本单拆单，C1（agent 登记前形状校验 + carrier 默认值）已施工。
@@ -51,8 +51,23 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     TinyGo 0.34 对 `//go:wasmimport` 的编译仍未验（本机无 tinygo / 栈内无编译器容器）。
   - **C3 · strategy 编译门形状诊断（⬜）**：build job 对「缺 entry 导出 / 非白名单 import」给出可读错误码；
     可选 draft 编译端点供生成循环快速反馈（不必先落定义）。
-  - **C4 · core 取件 + 宿主接线（⬜）**：资产服务已有 `GET /api/strategies/{id}/versions/{hash}/artifact`；
-    补 core 侧客户端、生产装配 `WithWASMArtifacts` 与事件内核宿主分支（当前零调用方）。
+  - **C4 · core 取件 + 宿主接线（✅ 2026-12-10，C4a + C4b）**：
+    - **C4a 批量内核**：`wiring` 的 resolve 视图补齐 `abi_version/scope/toolchain`；新增
+      `CheckStrategyRefResolved` / `GateResolved`（复用同一次 resolve）与 `FetchWASMArtifact`
+      （64 MiB 上限、`X-Artifact-Hash` 必须等于过闸 artifact、Content-Type 白名单、
+      abi/scope 必须可解析，全部 fail-closed 的 `GateError`）。制品经
+      `backtest.WithWASMArtifact` 按**run 作用域**进 ctx（不写引擎级映射，不缓存）；
+      `newSignalProvider` 同名优先，`RunBacktestWithIdentity` 拒绝名字不符的注入。
+    - **C4b 事件内核宿主**：导出 `backtest.NewWASMSignalProvider`；宿主的工厂在
+      ctx 制品同名时跳过注册表探测，直接开 wasm 会话（RunID / axis / RunUniverse /
+      OHLCV 全交给 `BeginRun`，release 里 `EndRun`）；信号缺 `target_weight` 在该路径
+      fail-closed（没有 `Weight()` 可回落）。
+    - 判据：`go test ./pkg/backtest ./cmd/analysis/wiring -run
+      'TestRunScopedWASMArtifact|TestFetchWASMArtifact|TestStrategyHostWASMArtifact|TestExportedWASMProvider'`；
+      破坏验证（独立 worktree：摘优先级 / 摘 hash 校验 / 摘 wasm 分支 / 摘 EndRun）四条腿均变红。
+    - **已知边界**：① `cmd/worker` 的异步 run 路径仍只过闸、不取件（不经回测 handler）；
+      ② 取件不做跨请求缓存（重复 run 重新下载）；③ 事件内核只支持多头，
+      wasm 发负权重会被 `validateTargetWeight` 拒（与内核口径一致，不静默取绝对值）。
   - **C5 · 端到端（⬜）**：生成 → 编译 → promote → core 执行一条真栈链路；依赖 C2/C4。
 - **约束与非目标**：不改 ADR-024「不原生执行」结论；不为让校验通过放宽沙箱白名单；`carrier` 变更须三仓同步
   （core 文档 / agent 提示词与 `config/ai-service.yaml` / strategy 编译面）。
