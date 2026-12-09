@@ -1778,7 +1778,8 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
   - **E5 Turnover / TradeDays**：`eventBarSource.DailyRows` 从同一 Router、同一窗口取原始日线行，
     宿主按 (symbol, 日期) 补上 `MarketBar` 不携带的 Turnover / TradeDays（原始行未披露保持 nil，
     不写 0）；因子暖机行情同口径富化。判据：`go test ./cmd/analysis/wiring -run TestStrategyHostCarriesTurnoverAndTradeDays`
-    （富化标的读到 1234567.5 / 42；未披露标的保持 nil）。
+    （富化标的读到 1234567.5 / 42；未披露标的保持 nil）。**破坏验证已实测**：独立 worktree 把
+    `extras` 置 nil ⇒ 同一用例红（「turnover = <nil>，期望 1234567.5」），还原后绿。
 - **仍未做（切片 E 剩余 + 切换）**：① WASM 策略宿主（依赖 artifact 资产面，QT-41 未落地）；
   ② 覆盖全后把 `engine.authority_phase` 改成 `k3_after` 并回写本文 ✅。**在此之前不得宣布
   事件权威已验证**。
