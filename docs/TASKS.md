@@ -1670,6 +1670,10 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
   run 变成 `reference`（D6 不允许并行两套权威）。另外 `pkg/backtest` 的 Go 内核**不消费**
   `RunSpec.signals`（只有 nautilus 侧车消费），所以 `batch_event_diff` 的「batch 侧」今天没有
   「同一信号流」的执行入口——这是口径裁决，不是接线遗漏。
+  **2026-12-09 分片 A–E6 后的现状订正**：策略 / 因子 / 表达式 / 基本面 / 估值 / 日内已能从事件
+  内核策略宿主执行（`cmd/analysis/wiring/strategy_host.go`），覆盖门禁由
+  `TestStrategyHostCoversAllRegisteredStrategies` 遍历全部 15 个注册策略；WASM 仍无 artifact
+  资产面（QT-41 未落地，生产装配零 `WithWASMArtifacts` 调用方，两内核今天对 WASM 策略名行为一致）。
   **归属裁决重开（2026-12-09）**：事件内核的绩效指标复用 `pkg/backtest/metrics`（ADR-039 唯一实现），
   新增生产引用面 `cmd/analysis/wiring/event_kernel.go`；`internal/repoguard/analytics_impl_freeze_test.go`
   的冻结快照同批从 3 处订正为 4 处。理由：指标公式只能有一份实现，另写一套 Sharpe 就是两份真相。
@@ -1719,10 +1723,11 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
 - **⑤-3 真栈腿**：`batch_event_diff` 证据沿用 2026-12-08 实跑（`conclusion:consistent`，`report_ref/report_hash` 见上）；
   2026-12-09 复跑真栈 replay 腿 `TestRealReplayAgainstStack`（orchestration `:8088`，0.25s PASS，幂等复用父作业
   `16117545…`，OOS 证据 `ac294dcb…`，结论 `failed/overall_pass_false`，重试 attempt=2 仍复用同一父作业）。
-- **状态保持 ⏸ 不改成 ✅**：验收 ⑤ 三条已具备，但 ③-② 的覆盖门禁仍未满足——事件内核今天只覆盖
-  `strategy=weight_replay`；此刻切权威会让正常策略 run 全部落 `reference`，违反 ADR-044 D6「不并行两套权威」。
-  重开条件不变：① 事件内核覆盖全部策略执行路径；② 给 reference 事件产物补 run 记账（夜里真栈 diff 的
-  `event_run_id` 是内容坐标，不是库内 run）。
+- **状态保持 ⏸ 不改成 ✅**：验收 ⑤ 三条已具备；③-② 的**覆盖门禁**已由分片 A–E6 补齐（全部注册
+  策略经事件宿主跑通，含因子 / 基本面 / 估值 / 日内）。仍不切权威的原因有二：① WASM 策略宿主
+  缺 artifact 资产面（QT-41 未落地；生产无 WASM 产物可跑，两内核行为一致）；② 切 `k3_after` 会让
+  默认 `kernel` 的日频 run 被 `validateRunAuthority` 拒绝，需要先裁定默认路由（部署级决策），
+  不能由一次代码提交代替。重开条件：QT-41 落地 + 默认路由裁定 + 真栈策略级 diff 证据。
 
 **权威闸落地（2026-12-09，机制层；阶段默认仍是 k3_before，不算切换）**：
 
@@ -1733,7 +1738,8 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
   而不是悄悄变成 reference。
 - 判据：`go test ./pkg/backtest -run 'TestValidateRunAuthority|TestParseAuthorityPhase|TestAuthorityPhaseFromConfig|TestEngineStampForKernel'`
   全绿；破坏验证（`%TEMP%` 副本把闸短路成 `return nil`）→ 三条「K3 后日频/侧车必须被拒」红，还原后绿。
-- **仍未做**：阶段切换本身 + 事件内核覆盖全部策略执行路径 + reference 事件产物 run 记账（重开条件不变）。
+- **仍未做**：阶段切换本身 + WASM 策略宿主（覆盖门禁已由分片 E6 满足；reference 事件产物 run
+  记账已由切片 D 的 `quant.reference_runs` 落地）。
 
 **分片推进（2026-12-09，用户授权的覆盖路线 = 事件侧策略宿主，不改 ADR 分治权威）**：
 
@@ -1748,7 +1754,7 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
   判据：`go test ./cmd/analysis/wiring -run TestStrategyHost`。
 - **切片 C ✅ Kernel 接策略**：`pkg/event/kernel.go` 新增 `StrategySourceFactory` + `WithStrategySource`；
   未注入宿主仍 fail-closed，策略与非空 signals 同时给出即拒绝；取数在 signals 为空时按 `stock_pool`
-  （`index_code` 区间成分展开未接线，只给 index_code 会被拒绝）。
+  （`index_code` 的成分展开归数据服务仓，与批式引擎同口径 fail-loud，见下方口径澄清）。
 - **切片 D ✅ reference run 记账**：Migration 085 `quant.reference_runs`（run_id 主键 / engine /
   authority_phase / definition_hash / signals_hash / metrics_json）+ `pkg/storage/reference_runs.go`
   （同 run_id 换输入身份即 `ErrReferenceRunConflict`）；事件内核每次 run 结束写账，调用方没给
