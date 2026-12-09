@@ -45,7 +45,10 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     'TestValidateSourceForCarrier|TestStrategyAssetClient_Shape' -v`，含「形状不符 ⇒ 零请求」腿。
   - **C2 · agent 生成目标改 wasm ABI（⬜）**：提示词从 core `strategy.Strategy` 形状改为
     `//go:wasmexport OnBar` + `//go:wasmimport env ...` 形状；本地门与资产服务编译门用同一 target。
-    前置：先验证 TinyGo 0.34 对 `//go:wasmimport` 的编译（本机无 tinygo、栈内无编译器容器，未验）。
+    前置（2026-12-10 实测）：普通 `go build` 对 `//go:wasmimport` 报 `missing function body`；
+    `GOOS=wasip1 GOARCH=wasm go build` 同一份 ABI 源码**编译通过**（本地 Go 1.26 实测，产物不进沙箱）。
+    但 `copilot.BuildExecutor` 接口无 env 通道（`Run(ctx,name,args,dir)`），要加 env 或改 runner 契约；
+    TinyGo 0.34 对 `//go:wasmimport` 的编译仍未验（本机无 tinygo / 栈内无编译器容器）。
   - **C3 · strategy 编译门形状诊断（⬜）**：build job 对「缺 entry 导出 / 非白名单 import」给出可读错误码；
     可选 draft 编译端点供生成循环快速反馈（不必先落定义）。
   - **C4 · core 取件 + 宿主接线（⬜）**：资产服务已有 `GET /api/strategies/{id}/versions/{hash}/artifact`；
