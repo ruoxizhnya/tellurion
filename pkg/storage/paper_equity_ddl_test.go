@@ -58,12 +58,14 @@ func TestPaperEquitySchemaDDLShape(t *testing.T) {
 // 换成 Migration 083（run_provenance.definition_binding）。
 // 2026-12-08（V3A-05 / R2-3）：最新迁移再往后换成 Migration 084
 // （run_provenance 的 protocol_hash / universe_ref / label_ref）。
+// 2026-12-10：最新迁移是 Migration 085（quant.reference_runs，事件内核 reference 账本）；
+// 追加它时漏改本期望值，`go test ./pkg/storage` 一直红——本轮推送前补回。
 func TestNewestMigrationIsLast(t *testing.T) {
 	t.Parallel()
 
 	stmts := allMigrationStatements()
 	last := stmts[len(stmts)-1]
-	wantNewest := RunProvenanceProtocolRefsDDL[len(RunProvenanceProtocolRefsDDL)-1]
+	wantNewest := ReferenceRunSchemaDDL[len(ReferenceRunSchemaDDL)-1]
 	if last != wantNewest {
 		t.Errorf("迁移序列的最后一条不是最新迁移（got %q，want %q）—— 新迁移只能追加在最末尾，"+
 			"插入中部会让存量库账本指纹整体错位（CORE-MIGRATION-REPLAY-GUARD 拒绝启动）", last, wantNewest)
