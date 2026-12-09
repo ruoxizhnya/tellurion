@@ -239,8 +239,13 @@ func main() {
 	ds := buildDataServices(store, engine, ak.Wiring.Adapter, logger, newEngine, m, marketRouter)
 
 	// K3 注册（2026-12-09）：事件内核进入路由表，`kernel:"event_kernel"` 不再 400。
-	// 只支持 weight_replay + signals；权威归属不变（K3 权威切换另立）。
-	if err := wiring.RegisterEventKernel(ds.EngineRegistry, ak.Wiring.Router, logger); err != nil {
+	// 权威归属不变（K3 权威切换另立）；reference 产物落 quant.reference_runs
+	// （切片 D），阶段来自 engine.authority_phase（默认 k3_before）。
+	authorityPhase, err := backtest.AuthorityPhaseFromConfig(v)
+	if err != nil {
+		logger.Fatal().Err(err).Msg("invalid engine.authority_phase config")
+	}
+	if err := wiring.RegisterEventKernel(ds.EngineRegistry, ak.Wiring.Router, store, authorityPhase, logger); err != nil {
 		logger.Fatal().Err(err).Msg("event_kernel registration failed")
 	}
 	pluginLoader := initStrategyAndPlugins(v, logger)

@@ -20,6 +20,7 @@ import (
 	"tellurion/pkg/backtest/metrics"
 	"tellurion/pkg/event"
 	"tellurion/pkg/marketdata"
+	"tellurion/pkg/storage"
 )
 
 // fakeReader 是 `marketdata.BarReader` 的内存实现（按 symbol 返回预置行）。
@@ -112,7 +113,12 @@ func TestEventMetricsRunnerUsesSharedMetrics(t *testing.T) {
 		"600000.SH": {dailyRow("600000.SH", day1, 10), dailyRow("600000.SH", day2, 10.5)},
 	}}
 	src := &eventBarSource{router: reader, asm: testAssembler(t)}
-	runner := &eventMetricsRunner{kernel: event.NewKernel(src, event.KernelConfig{})}
+	rec := &captureReferenceRecorder{}
+	runner := &eventMetricsRunner{
+		kernel:   event.NewKernel(src, event.KernelConfig{}),
+		recorder: rec,
+		phase:    backtest.PhaseBeforeK3,
+	}
 
 	req := cengine.BacktestRequest{
 		Strategy:       event.WeightReplayStrategy,
@@ -144,4 +150,68 @@ func TestEventMetricsRunnerUsesSharedMetrics(t *testing.T) {
 	// 成交口径：事件内核按当日 bar 收盘成交。
 	assert.Equal(t, string(cengine.FillTimingSameClose), resp.FillTiming)
 	assert.Contains(t, resp.KnownBias, "same_close_fill")
+
+	// K3 切片 D：reference 产物必须落坐标账本（坐标 / 引擎 / 阶段 / 两份输入哈希）。
+	require.NotNil(t, rec.rec, "reference run 必须写入账本")
+	assert.Equal(t, event.KernelName, rec.rec.Engine)
+	assert.Equal(t, string(backtest.PhaseBeforeK3), rec.rec.AuthorityPhase)
+	assert.Len(t, rec.rec.DefinitionHash, 64)
+	assert.Len(t, rec.rec.SignalsHash, 64)
+	assert.NotEmpty(t, rec.rec.RunID, "调用方没给 run_id 时必须派生确定性坐标")
+	require.Len(t, resp.ID, 64, "派生坐标是 64 位 hex（sha256）")
+	assert.Equal(t, resp.ID, rec.rec.RunID)
+	assert.Contains(t, string(rec.rec.MetricsJSON), `"total_return"`)
+}
+
+// captureReferenceRecorder 是 reference 账本的测试替身（捕获最近一次写入）。
+type captureReferenceRecorder struct {
+	rec *storage.ReferenceRunRecord
+}
+
+func (c *captureReferenceRecorder) SaveReferenceRun(_ context.Context, rec *storage.ReferenceRunRecord) error {
+	c.rec = rec
+	return nil
+}
+
+// TestEventKernelReferenceRunIDIsDeterministic 钉住「同输入 → 同坐标」：
+// 两次同输入 run 派生出同一个 run_id（账本写入天然幂等），且信号顺序不影响哈希。
+func TestEventKernelReferenceRunIDIsDeterministic(t *testing.T) {
+	day1 := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC)
+	reader := fakeReader{rows: map[string][]market.OHLCV{
+		"600000.SH": {dailyRow("600000.SH", day1, 10), dailyRow("600000.SH", day2, 10.5)},
+		"000001.SZ": {dailyRow("000001.SZ", day1, 12), dailyRow("000001.SZ", day2, 12.2)},
+	}}
+
+	base := cengine.BacktestRequest{
+		Strategy:       event.WeightReplayStrategy,
+		StartDate:      "2026-09-01",
+		EndDate:        "2026-09-02",
+		InitialCapital: 100_000,
+		Signals: []cengine.SignalWeight{
+			{Symbol: "600000.SH", Weight: 0.4, AsOf: "2026-09-01"},
+			{Symbol: "000001.SZ", Weight: 0.4, AsOf: "2026-09-01"},
+		},
+	}
+	runOnce := func(req cengine.BacktestRequest) (*cengine.BacktestResponse, *storage.ReferenceRunRecord) {
+		rec := &captureReferenceRecorder{}
+		runner := &eventMetricsRunner{
+			kernel:   event.NewKernel(&eventBarSource{router: reader, asm: testAssembler(t)}, event.KernelConfig{}),
+			recorder: rec,
+			phase:    backtest.PhaseBeforeK3,
+		}
+		resp, err := runner.RunBacktest(context.Background(), req)
+		require.NoError(t, err)
+		require.NotNil(t, rec.rec)
+		return resp, rec.rec
+	}
+
+	r1, rec1 := runOnce(base)
+	shuffled := base
+	shuffled.Signals = []cengine.SignalWeight{base.Signals[1], base.Signals[0]}
+	r2, rec2 := runOnce(shuffled)
+
+	assert.Equal(t, r1.ID, r2.ID, "同输入（信号顺序无关）必须派生出同一个坐标")
+	assert.Equal(t, rec1.DefinitionHash, rec2.DefinitionHash)
+	assert.Equal(t, rec1.SignalsHash, rec2.SignalsHash)
 }

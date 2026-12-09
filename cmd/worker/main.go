@@ -99,9 +99,13 @@ func run() error {
 	registry.Register(contracts.DefaultKernel, engine)
 
 	// K3 注册（2026-12-09）：worker 与 analysis 必须注册同一批内核，否则同一条
-	// run_spec 在两个进程里的可执行性不同。事件内核只支持 weight_replay + signals；
-	// 权威归属不变（K3 权威切换另立），此处只解决「可路由」。
-	if err := wiring.RegisterEventKernel(registry, marketdata.NewRouter(store.DB()), logger); err != nil {
+	// run_spec 在两个进程里的可执行性不同。权威归属不变（K3 权威切换另立）；
+	// reference 产物落 quant.reference_runs（切片 D），阶段同源 engine.authority_phase。
+	authorityPhase, err := backtest.AuthorityPhaseFromConfig(v)
+	if err != nil {
+		return fmt.Errorf("parse engine.authority_phase: %w", err)
+	}
+	if err := wiring.RegisterEventKernel(registry, marketdata.NewRouter(store.DB()), store, authorityPhase, logger); err != nil {
 		return fmt.Errorf("register event_kernel: %w", err)
 	}
 

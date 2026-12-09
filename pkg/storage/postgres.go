@@ -754,6 +754,12 @@ func allMigrationStatements() []string {
 	// 与 definition 同口径）；universe_ref / label_ref 记协议里的宇宙 / 标签引用。
 	// 只追加、不改 056 / 083 的既有文本（迁移身份含语句指纹）。
 	migrations = append(migrations, RunProvenanceProtocolRefsDDL...)
+	// Migration 085（V3A-02 / R3-1 · K3 切片 D）：quant.reference_runs —— reference
+	// 产物的坐标账本。k3_before 阶段事件内核的产物不进 run_provenance（权威输入
+	// 身份）也不进 run.backtest_results（权威结论面），但 batch_event_diff 的
+	// event_run_id 需要一个真实落库的坐标；本表只存坐标与指标摘要。
+	// 幂等口径与 run_provenance 一致（同 run_id 换输入身份即拒）。
+	migrations = append(migrations, ReferenceRunSchemaDDL...)
 	return migrations
 }
 

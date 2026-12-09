@@ -122,12 +122,15 @@ func signalSymbols(signals []cengine.SignalWeight) []string {
 	return out
 }
 
-// eventMetricsRunner 在事件内核的权益曲线 / 成交之上补齐绩效指标。
+// eventMetricsRunner 在事件内核的权益曲线 / 成交之上补齐绩效指标，并把
+// reference 产物写进 `quant.reference_runs`（K3 切片 D）。
 //
 // 事件内核按**当日 bar 收盘**成交，所以回报口径是 `same_close`，并如实带上
 // `same_close_fill` 偏差（口径名与偏差名都走 contracts 的单一实现，不手拼）。
 type eventMetricsRunner struct {
-	kernel *event.Kernel
+	kernel   *event.Kernel
+	recorder ReferenceRunRecorder
+	phase    backtest.AuthorityPhase
 }
 
 var _ cengine.EngineRunner = (*eventMetricsRunner)(nil)
@@ -173,16 +176,29 @@ func (r *eventMetricsRunner) RunBacktest(ctx context.Context, req cengine.Backte
 	// contracts 的 FillTiming 给出，不在这里写字符串。
 	resp.FillTiming = string(cengine.FillTimingSameClose)
 	resp.KnownBias = append(resp.KnownBias, cengine.FillTimingSameClose.KnownBiases()...)
+
+	// K3 切片 D：reference 产物落坐标账本。写失败即 run 失败——没有账的
+	// reference 产物对拍读不到，等于没算过。
+	if err := r.recordReferenceRun(ctx, req, resp); err != nil {
+		return nil, err
+	}
 	return resp, nil
 }
 
 // NewEventKernelRunner 用进程内的规范层 Router 构造事件内核执行器。
 //
 // router 为 nil 即拒绝：静默返回一个「取不到任何行情」的内核，会让每次
-// event run 都变成一条空曲线。
-func NewEventKernelRunner(router *marketdata.Router, logger zerolog.Logger) (cengine.EngineRunner, error) {
+// event run 都变成一条空曲线。recorder 为 nil 同样拒绝：reference 产物
+// 必须有坐标（K3 切片 D），没有账本的 runner 不该被装配进生产。
+func NewEventKernelRunner(router *marketdata.Router, recorder ReferenceRunRecorder, phase backtest.AuthorityPhase, logger zerolog.Logger) (cengine.EngineRunner, error) {
 	if router == nil {
 		return nil, fmt.Errorf("event_kernel: marketdata.Router 未装配 —— 事件内核没有取数通道")
+	}
+	if recorder == nil {
+		return nil, fmt.Errorf("event_kernel: reference run 记账未装配 —— reference 产物必须有坐标（quant.reference_runs）")
+	}
+	if !phase.Valid() {
+		return nil, fmt.Errorf("event_kernel: 未知权威阶段 %q（只接受 k3_before / k3_after）", phase)
 	}
 	asm, err := newEventBarAssembler()
 	if err != nil {
@@ -190,7 +206,7 @@ func NewEventKernelRunner(router *marketdata.Router, logger zerolog.Logger) (cen
 	}
 	kernel := event.NewKernel(&eventBarSource{router: router, asm: asm}, event.KernelConfig{}).
 		WithStrategySource(newStrategySourceFactory(logger))
-	return &eventMetricsRunner{kernel: kernel}, nil
+	return &eventMetricsRunner{kernel: kernel, recorder: recorder, phase: phase}, nil
 }
 
 // newEventBarAssembler 声明事件内核的行情源口径（日线前复权，CNY/share + share）。
@@ -212,8 +228,8 @@ func newEventBarAssembler() (*marketdata.BarAssembler, error) {
 //
 // 登记的是「可路由」，不是「权威」：K3 权威切换未完成前，事件内核的产物只
 // 能作 reference（ADR-044 D6）。日志把这两件事分开写，避免读者把注册读成切换。
-func RegisterEventKernel(reg *cengine.EngineRegistry, router *marketdata.Router, logger zerolog.Logger) error {
-	runner, err := NewEventKernelRunner(router, logger)
+func RegisterEventKernel(reg *cengine.EngineRegistry, router *marketdata.Router, recorder ReferenceRunRecorder, phase backtest.AuthorityPhase, logger zerolog.Logger) error {
+	runner, err := NewEventKernelRunner(router, recorder, phase, logger)
 	if err != nil {
 		return err
 	}
@@ -222,7 +238,9 @@ func RegisterEventKernel(reg *cengine.EngineRegistry, router *marketdata.Router,
 		Str("kernel", event.KernelName).
 		Str("strategy", event.WeightReplayStrategy).
 		Str("authority", "reference").
-		Msg("event_kernel registered (K1/K2 complete, strategy host wired for OHLCV strategies) — " +
-			"authority stays with the legacy daily-bar engine until the K3 authority switch (ADR-044 D6)")
+		Str("authority_phase", string(phase)).
+		Msg("event_kernel registered (K1/K2 complete, strategy host wired for OHLCV strategies, " +
+			"reference runs persisted) — authority stays with the legacy daily-bar engine until the " +
+			"K3 authority switch (ADR-044 D6)")
 	return nil
 }
