@@ -46,9 +46,10 @@ type eventBarSource struct {
 
 // DailyBars 实现 `event.BarSource`。
 //
-// 标的集合取自 `Signals`（能成交的标的只可能是被给了权重的那些）；某个信号
-// 标的在窗口内**一条 bar 都没有**即拒绝——静默跳过会让「取不到行情」与
-// 「权重就是 0」在结果里无法区分。
+// 标的集合：`signals` 非空时取信号的标的（weight_replay）；否则取
+// `stock_pool`（策略宿主路径，K3 切片 C）——两条输入通道在 `event.Kernel`
+// 入口已被判定互斥，这里只按序取第一个非空来源。某个标的在窗口内**一条 bar
+// 都没有**即拒绝——静默跳过会让「取不到行情」与「权重就是 0」在结果里无法区分。
 func (s *eventBarSource) DailyBars(ctx context.Context, req cengine.BacktestRequest) ([]market.MarketBar, error) {
 	start, err := time.Parse(routeDateLayout, req.StartDate)
 	if err != nil {
@@ -59,7 +60,10 @@ func (s *eventBarSource) DailyBars(ctx context.Context, req cengine.BacktestRequ
 		return nil, fmt.Errorf("event_kernel: end_date=%q 不是 %s: %w", req.EndDate, routeDateLayout, err)
 	}
 
-	symbols := signalSymbols(req.Signals)
+	symbols, err := barSymbols(req)
+	if err != nil {
+		return nil, err
+	}
 	var out []market.MarketBar
 	for _, sym := range symbols {
 		bars, err := s.asm.Load(ctx, s.router, sym, start, end)
@@ -67,14 +71,39 @@ func (s *eventBarSource) DailyBars(ctx context.Context, req cengine.BacktestRequ
 			return nil, fmt.Errorf("event_kernel: 取 %s 的日线失败: %w", sym, err)
 		}
 		if len(bars) == 0 {
-			return nil, fmt.Errorf("event_kernel: 信号标的 %s 在 %s..%s 内没有任何日线 bar —— 缺行情拒绝推进（缺失 ≠ 权重 0）",
+			return nil, fmt.Errorf("event_kernel: 标的 %s 在 %s..%s 内没有任何日线 bar —— 缺行情拒绝推进（缺失 ≠ 权重 0）",
 				sym, req.StartDate, req.EndDate)
 		}
 		out = append(out, bars...)
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("event_kernel: signals 里没有任何标的，无法取数")
+	return out, nil
+}
+
+// barSymbols 按「signals 优先、stock_pool 兜底」给出取数标的集合。
+//
+// 两者都为空即拒绝：事件内核不猜宇宙；`index_code` 的区间成分展开尚未接线
+// （见 CORE-V3-K3-AUTHORITY-SWITCH 切片 E），给个静默空宇宙只会跑出一条现金曲线。
+func barSymbols(req cengine.BacktestRequest) ([]string, error) {
+	if len(req.Signals) > 0 {
+		return signalSymbols(req.Signals), nil
 	}
+	seen := make(map[string]struct{}, len(req.StockPool))
+	out := make([]string, 0, len(req.StockPool))
+	for _, sym := range req.StockPool {
+		if sym == "" {
+			return nil, fmt.Errorf("event_kernel: stock_pool 里存在空 symbol")
+		}
+		if _, ok := seen[sym]; ok {
+			continue
+		}
+		seen[sym] = struct{}{}
+		out = append(out, sym)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("event_kernel: signals 与 stock_pool 都为空，无法确定取数标的"+
+			"（index_code=%q 的区间成分展开尚未接线）", req.IndexCode)
+	}
+	sort.Strings(out)
 	return out, nil
 }
 
@@ -151,7 +180,7 @@ func (r *eventMetricsRunner) RunBacktest(ctx context.Context, req cengine.Backte
 //
 // router 为 nil 即拒绝：静默返回一个「取不到任何行情」的内核，会让每次
 // event run 都变成一条空曲线。
-func NewEventKernelRunner(router *marketdata.Router) (cengine.EngineRunner, error) {
+func NewEventKernelRunner(router *marketdata.Router, logger zerolog.Logger) (cengine.EngineRunner, error) {
 	if router == nil {
 		return nil, fmt.Errorf("event_kernel: marketdata.Router 未装配 —— 事件内核没有取数通道")
 	}
@@ -159,7 +188,8 @@ func NewEventKernelRunner(router *marketdata.Router) (cengine.EngineRunner, erro
 	if err != nil {
 		return nil, fmt.Errorf("event_kernel: 行情源口径装配失败: %w", err)
 	}
-	kernel := event.NewKernel(&eventBarSource{router: router, asm: asm}, event.KernelConfig{})
+	kernel := event.NewKernel(&eventBarSource{router: router, asm: asm}, event.KernelConfig{}).
+		WithStrategySource(newStrategySourceFactory(logger))
 	return &eventMetricsRunner{kernel: kernel}, nil
 }
 
@@ -183,7 +213,7 @@ func newEventBarAssembler() (*marketdata.BarAssembler, error) {
 // 登记的是「可路由」，不是「权威」：K3 权威切换未完成前，事件内核的产物只
 // 能作 reference（ADR-044 D6）。日志把这两件事分开写，避免读者把注册读成切换。
 func RegisterEventKernel(reg *cengine.EngineRegistry, router *marketdata.Router, logger zerolog.Logger) error {
-	runner, err := NewEventKernelRunner(router)
+	runner, err := NewEventKernelRunner(router, logger)
 	if err != nil {
 		return err
 	}
@@ -192,7 +222,7 @@ func RegisterEventKernel(reg *cengine.EngineRegistry, router *marketdata.Router,
 		Str("kernel", event.KernelName).
 		Str("strategy", event.WeightReplayStrategy).
 		Str("authority", "reference").
-		Msg("event_kernel registered (K1/K2 complete) — only strategy=weight_replay with signals; " +
+		Msg("event_kernel registered (K1/K2 complete, strategy host wired for OHLCV strategies) — " +
 			"authority stays with the legacy daily-bar engine until the K3 authority switch (ADR-044 D6)")
 	return nil
 }
