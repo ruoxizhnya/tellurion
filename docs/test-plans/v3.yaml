@@ -14,7 +14,7 @@
 meta:
   plan_id: v3
   repo: tellurion
-  version: 0.2.0
+  version: 0.2.1
   last_verified: 2026-12-09
   last_verified_sha: 353f338
   owner: core
@@ -722,6 +722,21 @@ cases:
     ci: gate
     owner_gate: {required: false, scope: none}
 
+  - id: TP-G11-04
+    goal: K3 权威闸：非权威引擎不得写权威 run 账本（k3_after 拒日频/侧车，k3_before 拒事件，未知阶段/内核 fail-closed）
+    layer: unit
+    env: hermetic
+    preconditions: [none]
+    steps:
+      - go test ./pkg/backtest/ -run 'TestValidateRunAuthority|TestParseAuthorityPhase|TestAuthorityPhaseFromConfig|TestEngineStampForKernel|TestSetAuthorityPhaseRejectsUnknown' -count=1 -v
+    oracle: 退出码 0；k3_after 下日频/侧车被拒、k3_before 下事件内核被拒；非法阶段值拒起；未知内核拒绝写账本
+    oracle_strength: invariant
+    negative_control: 把 validateRunAuthority 短路成 return nil → 本条红
+    evidence: [junit]
+    forbidden_changes: [pkg/backtest/authority_phase.go, pkg/backtest/provenance.go]
+    ci: gate
+    owner_gate: {required: false, scope: none}
+
 phases:
   - id: G0
     env: hermetic
@@ -780,6 +795,6 @@ phases:
     gate: record_and_continue
   - id: G11
     env: hermetic
-    cases: [TP-G11-01, TP-G11-02, TP-G11-03]
-    budget: {max_cases: 3, max_minutes: 15}
+    cases: [TP-G11-01, TP-G11-02, TP-G11-03, TP-G11-04]
+    budget: {max_cases: 4, max_minutes: 20}
     gate: record_and_continue

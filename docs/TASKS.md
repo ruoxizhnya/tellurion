@@ -28,7 +28,7 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
 
 > 档 G2–G11（V3 系统级验收）· 来源：2026-12-08 V3 收口报告 §4「G2、G6–G11 未写入计划，报告不得对它们作任何结论」。
 
-- **改动**：`docs/test-plans/v3.yaml` 由 v0.1.0 → v0.2.0，新增 29 条用例（G2 6 / G6 4 / G7 5 / G8 4 / G9 4 / G10 3 / G11 3），并在 `phases` 追加 8 个阶段；devkit `plans/v3/manifest.yaml` 由 0.2.0 → 0.3.0，`order` 扩到 12 阶段、`sources.sha256` 重新绑定、`not_planned` 清空。
+- **改动**：`docs/test-plans/v3.yaml` 由 v0.1.0 → v0.2.1，新增 30 条用例（G2 6 / G6 4 / G7 5 / G8 4 / G9 4 / G10 3 / G11 4），并在 `phases` 追加 8 个阶段；devkit `plans/v3/manifest.yaml` 由 0.2.0 → 0.3.1，`order` 扩到 12 阶段、`sources.sha256` 重新绑定、`not_planned` 清空。
 - **新判据（devkit 探针）**：`TestProbe_MarketSQLIsSchemaQualified`（TP-G8-01：非测试 Go 源码里四张只读表一律带 `market.`，扫 484 文件并自证下限）；`TestProbe_UntriggeredCapabilitiesHaveNoLanding`（TP-G11-02：go.mod 无 ML 框架依赖、源码无 KnowledgeCutoff/Distill 标识符）。两条都做了「改坏 → 红 → 还原 → 绿」独立 worktree 验证。
 - **TP-G4-05 订正**：原破坏点「给 `overall_pass` 加 omitempty」实测无效（`WalkForwardReport` 走自定义 `MarshalJSON`，struct tag 不参与输出）。改为「删 map 里的 `overall_pass` 条目」，并实测红 / 绿。
 - **本轮执行结果**（基线 core `353f338`，隔离栈 `tellurion-next` 11 容器 healthy）：G2 5+1、G6、G7、G8、G9、G11 全部 pass；G10-01/02 pass；G10-03 **inconclusive**（analytics 进程内绿 + 健康 ok，但「真栈读面同值」判据未落）。真栈 replay 腿 `TestRealReplayAgainstStack` PASS（父作业 `16117545…` 3/3 settled，OOS 证据 `ac294dcb…`，结论 `failed/overall_pass_false`，重试 attempt=2 幂等复用）。
@@ -1723,6 +1723,17 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
   `strategy=weight_replay`；此刻切权威会让正常策略 run 全部落 `reference`，违反 ADR-044 D6「不并行两套权威」。
   重开条件不变：① 事件内核覆盖全部策略执行路径；② 给 reference 事件产物补 run 记账（夜里真栈 diff 的
   `event_run_id` 是内容坐标，不是库内 run）。
+
+**权威闸落地（2026-12-09，机制层；阶段默认仍是 k3_before，不算切换）**：
+
+- `engine.authority_phase`（env `ENGINE_AUTHORITY_PHASE`，默认 `k3_before`）接进 `NewEngine`；未知取值**拒起**，不回落。
+- 唯一写入口 `recordRunProvenance` 增加 `validateRunAuthority`：按阶段判定本次 run 的产物地位，非权威引擎
+  （K3 前的事件内核 / K3 后的日频与侧车）一律拒绝写 run 账本；未知内核 fail-closed。
+  这样 ③-② 的覆盖门禁在**运行期**是可执行的：未覆盖前把阶段改成 `k3_after`，正常策略 run 会明确失败，
+  而不是悄悄变成 reference。
+- 判据：`go test ./pkg/backtest -run 'TestValidateRunAuthority|TestParseAuthorityPhase|TestAuthorityPhaseFromConfig|TestEngineStampForKernel'`
+  全绿；破坏验证（`%TEMP%` 副本把闸短路成 `return nil`）→ 三条「K3 后日频/侧车必须被拒」红，还原后绿。
+- **仍未做**：阶段切换本身 + 事件内核覆盖全部策略执行路径 + reference 事件产物 run 记账（重开条件不变）。
 
 
 
