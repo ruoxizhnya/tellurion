@@ -67,7 +67,7 @@ func newBudgetRun(t *testing.T, eng *Engine, params domain.BacktestParams, worke
 	require.NotNil(t, gate, "用例前提：闸必须在场（这些用例测的就是闸）")
 
 	eng.parallelWorkers = workers
-	rc := newRunContext(eng, params)
+	rc := newRunContext(context.Background(), eng, params)
 	br := &budgetRun{runContext: rc}
 	var done bool
 	br.refund = func() {
@@ -390,7 +390,7 @@ func TestAdmission_DisabledGateIsANoOp(t *testing.T) {
 	eng := newTestEngine(t)
 	applyOptions(eng, []EngineOption{WithRunAdmissionDisabled()})
 
-	rc := newRunContext(eng, params1y())
+	rc := newRunContext(context.Background(), eng, params1y())
 	require.Nil(t, eng.admission, "选项没把闸关掉")
 
 	require.NoError(t, rc.applyAdmission(symbolsN(200)), "关掉闸之后不该有任何准入判定")
@@ -581,7 +581,7 @@ func TestOptions_MemoryBudgetsAndWasmAccounting(t *testing.T) {
 
 	rec := newRecordingObserver()
 	eng.SetRunObserver(rec)
-	rc := newRunContext(eng, params1y())
+	rc := newRunContext(context.Background(), eng, params1y())
 	rc.publishCacheMetrics()
 	require.NotEmpty(t, rec.wasmBytes, "注入了取数闭包就要报，不能静默")
 	assert.Equal(t, int64(42), rec.wasmBytes[len(rec.wasmBytes)-1])
@@ -600,7 +600,7 @@ func TestOptions_RunObserverReportsAllCacheKinds(t *testing.T) {
 	eng.SetRunObserver(rec)
 
 	params := domain.BacktestParams{StartDate: start, EndDate: start.AddDate(0, 0, 9)}
-	rc := newRunContext(eng, params)
+	rc := newRunContext(context.Background(), eng, params)
 	lease, err := eng.admission.acquire(context.Background())
 	require.NoError(t, err)
 	rc.lease = lease
@@ -626,7 +626,7 @@ func TestOptions_RunObserverReportsAllCacheKinds(t *testing.T) {
 	// 台账报的是**和**，不是最后一笔。两条 run 同时在跑时，只看到其中一条
 	// 的读数就是「cache_bytes 到底是谁的」这个无法回答的问题；写成覆盖
 	// （out[kind] = v）在今天这条单 run 用例里照样绿，所以必须有第二条 run。
-	rc2 := newRunContext(eng, params)
+	rc2 := newRunContext(context.Background(), eng, params)
 	lease2, err := eng.admission.acquire(context.Background())
 	require.NoError(t, err)
 	rc2.lease = lease2

@@ -76,7 +76,7 @@ func TestRunProvenance_CooldownIdentityRoundTrip(t *testing.T) {
 	}))
 	require.NoError(t, eng.SetCooldownTriggerPolicy(policy))
 
-	rc := newRunContext(eng, state.Params)
+	rc := newRunContext(context.Background(), eng, state.Params)
 	require.NotNil(t, rc.cooldownCtl, "夹具必须真的接上判据控制器，否则这条腿验的是「没判据」那条路")
 
 	// 唯一 run_id：真库里同一 id 是主键，跨次运行不能互相踩。

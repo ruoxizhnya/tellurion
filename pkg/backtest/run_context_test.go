@@ -40,7 +40,7 @@ func newTestRun(t *testing.T, eng *Engine) *runContext {
 func newTestRunSpan(t *testing.T, eng *Engine, params domain.BacktestParams) *runContext {
 	t.Helper()
 	eng.admission = nil
-	rc := newRunContext(eng, params)
+	rc := newRunContext(context.Background(), eng, params)
 	t.Cleanup(rc.close)
 	if lc, ok := rc.provider.(strategy.SessionLifecycle); ok {
 		meta := strategy.RunMeta{RunID: "test-" + t.Name(), Strategy: params.StrategyName}

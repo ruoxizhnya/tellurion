@@ -61,7 +61,7 @@ func pitAuditWiringProvider(t *testing.T, sink sandbox.AuditSink) (*wasmSignalPr
 	axis := qt25Axis(provenanceTestStart, 3)
 	meta := qt25Meta("pit-audit-wiring-run", symbols, axis)
 
-	rc := newRunContext(eng, domain.BacktestParams{
+	rc := newRunContext(context.Background(), eng, domain.BacktestParams{
 		StrategyName: pitAuditWiringStrategy,
 		StartDate:    axis[0],
 		EndDate:      axis[len(axis)-1],

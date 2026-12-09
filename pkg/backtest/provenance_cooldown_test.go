@@ -125,7 +125,7 @@ func cooldownProvenanceFixture(
 	if policy != nil {
 		require.NoError(t, eng.SetCooldownTriggerPolicy(*policy))
 	}
-	return eng, state, days, pool, newRunContext(eng, state.Params), capture
+	return eng, state, days, pool, newRunContext(context.Background(), eng, state.Params), capture
 }
 
 // TestRunProvenance_CooldownIdentityIsPartOfRunSpecHash 是这单的主腿：

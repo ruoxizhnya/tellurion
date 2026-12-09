@@ -453,7 +453,7 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 				// 审批留痕」闸门。空引用（内置策略）不解析、不联网，行为逐字节
 				// 不变。闸门拒绝发生在任何执行与落库之前。
 				baseCtx := c.Request.Context()
-				identity, gateErr := wiring.CheckStrategyRef(baseCtx, strategyAssetGate, req.StrategyRef)
+				identity, resolution, gateErr := wiring.CheckStrategyRefResolved(baseCtx, strategyAssetGate, req.StrategyRef)
 				if gateErr != nil {
 					var ge *wiring.GateError
 					if errors.As(gateErr, &ge) {
@@ -471,6 +471,34 @@ func registerBacktestRoutes(router *gin.Engine, engine *backtest.Engine, engineR
 						Str("strategy_ref", identity.RefInput).
 						Msg("strategy_ref passed the asset promote gate")
 					baseCtx = backtest.WithStrategyAssetIdentity(baseCtx, *identity)
+
+					// CORE-AI-GEN-WASM-CARRIER C4：wasm 载体在过闸后取回字节，按
+					// **run 作用域**注入（ctx），不写引擎级映射 —— 同一台 Engine
+					// 会被并发 run 共享，写引擎等于把 A 的制品给 B 用。
+					// 取件失败 ⇒ 原样 502/503，不发生任何执行与落库。
+					artifact, fetchErr := strategyAssetGate.FetchWASMArtifact(baseCtx, *identity, resolution)
+					if fetchErr != nil {
+						var ge *wiring.GateError
+						if errors.As(fetchErr, &ge) {
+							httpserver.Fail(c, ge.Status, ge.Message)
+						} else {
+							httpserver.FailCause(c, http.StatusInternalServerError, "strategy artifact fetch failed", fetchErr)
+						}
+						return
+					}
+					if artifact != nil {
+						// Name 必须等于本次请求的策略名：引擎入口会再校验一次，
+						// 名字不符的制品不会被悄悄拿去跑另一个策略。
+						artifact.Name = req.Strategy
+						baseCtx = backtest.WithWASMArtifact(baseCtx, *artifact)
+						logger.Info().
+							Str("artifact_hash", identity.ArtifactHash).
+							Str("abi_version", resolution.ABIVersion).
+							Str("scope", resolution.Scope).
+							Str("toolchain", resolution.Toolchain).
+							Int("artifact_bytes", len(artifact.Bytes)).
+							Msg("wasm artifact fetched and bound to this run")
+					}
 				}
 				// V-40.P2（E-V40-1）：参数锁定闸门。放在**执行之前**（也放在
 				// 写截止时间放宽之前）：没锁定 / 锁定但改过的请求连一次撮合都

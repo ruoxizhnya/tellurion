@@ -251,7 +251,7 @@ func TestRunContext_ConcurrentWarmIsIndependentPerRun(t *testing.T) {
 		wg.Add(1)
 		go func(p domain.BacktestParams) {
 			defer wg.Done()
-			rc := newRunContext(eng, p)
+			rc := newRunContext(context.Background(), eng, p)
 			defer rc.close()
 			<-started
 			if err := rc.warmCache(context.Background(), []string{"600000.SH"}); err != nil {
@@ -329,7 +329,7 @@ func TestRunContext_AccountedBytesReturnToBaseline(t *testing.T) {
 		// 按 RunBacktest 的真实顺序走一遍：建状态包 → 抢准入凭证 → 记内存账
 		// → 预热 → 收尾。少任何一步都测不到那条泄漏路径（凭证没拿到就去
 		// applyAdmission 记的账，close 时无从退还）。
-		rc := newRunContext(eng, params)
+		rc := newRunContext(context.Background(), eng, params)
 		lease, err := eng.admission.acquire(context.Background())
 		require.NoError(t, err, "第 %d 笔抢槽位失败", i)
 		rc.lease = lease

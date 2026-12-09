@@ -804,6 +804,16 @@ func (e *Engine) RunBacktestWithIdentity(
 		return nil, err
 	}
 
+	// CORE-AI-GEN-WASM-CARRIER C4：请求级 wasm 制品的名字必须与本次策略一致。
+	// 装配层已按 req.Strategy 设置 Name（双保险）；这里拒绝程序化调用方把
+	// A 的制品塞给 B 的 run —— 拿错字节跑出来的结果看起来完全正常，正是
+	// 最危险的那类静默。
+	if a, ok := WASMArtifactFrom(ctx); ok && a.Name != req.Strategy {
+		return nil, apperrors.New(apperrors.ErrCodeInvalidInput,
+			fmt.Sprintf("run-scoped wasm artifact is for strategy %q but this run runs %q", a.Name, req.Strategy)).
+			WithOperation("RunBacktest")
+	}
+
 	// K3 权威闸（预检）：k3_after 下日频引擎 run 在入口就拒绝，不等跑完再拒。
 	// 与 recordRunProvenance 的写入口闸形成双保险（无 sink 的部署同样拦得住）。
 	if err := e.validateRunAuthority(req.EffectiveKernel()); err != nil {
@@ -1316,7 +1326,7 @@ func (e *Engine) runBacktestInternal(ctx context.Context, state *BacktestState) 
 	// QT-12：本 run 的可变状态（L1 缓存 / 因子 / 财报 / 上市日历 / 日内快照 /
 	// 信号供给 / 准入档位）全在 runContext 里，Engine 上的同名字段只是装配期
 	// 种子。run 期间没有任何一条路径写引擎级字段。
-	rc := newRunContext(e, params)
+	rc := newRunContext(ctx, e, params)
 	// 收尾一律挂上，不等准入分支：lease 为 nil（闸关闭 / 还没抢到）时
 	// Release 是 no-op，而台账撤账（retireRun）必须无条件发生 ——
 	// 把它写在 if 里面，等于「闸关着的时候 run 的缓存账永远留在看板上」。

@@ -87,6 +87,13 @@ type runContext struct {
 	// provider 是本 run 的信号供给（QT-11 的 run 级实例缓存在它里面）。
 	provider strategy.SignalProvider
 
+	// wasmArtifact 是本 run 私有的 wasm 制品（CORE-AI-GEN-WASM-CARRIER C4）。
+	//
+	// 来自 ctx（WithWASMArtifact），由装配层在过资产闸后取回并注入。nil =
+	// 本 run 没有请求级制品，newSignalProvider 回落装配期映射 / 注入 provider。
+	// 不放 Engine：并发 run 各自的制品不同，写引擎级字段就是串扰。
+	wasmArtifact *WASMArtifact
+
 	// runUniverse 是本 run 稳定的票池超集（QT-23）：run 前一次算完，
 	// 期间只增不减。日循环只读，不写。空 = 尚未解析（直接调 runBacktestInternal
 	// 的测试路径），此时回落到入场票池。
@@ -251,7 +258,10 @@ func (rc *runContext) recordSizing(ps domain.PositionSize, regime *cdom.MarketRe
 //
 // 参数 params 是本 run 的回放区间；workers 取引擎配置（<=0 归一成 1，
 // 与 fetchMarketDataForDay 的既有口径一致）。
-func newRunContext(e *Engine, params domain.BacktestParams) *runContext {
+//
+// ctx 只用于取出请求级依赖（当前是 C4 的 run 作用域 wasm 制品）；查询 / 取数
+// 一律走 rc 自己的方法，不在本构造函数里做 I/O。
+func newRunContext(ctx context.Context, e *Engine, params domain.BacktestParams) *runContext {
 	e.mu.RLock()
 	seedCache := e.cache
 	seedFactor := e.factor
@@ -294,6 +304,11 @@ func newRunContext(e *Engine, params domain.BacktestParams) *runContext {
 			// 种子快照时读写同一条 bar 就是 DATA RACE（CI 43214251400）。
 			rc.cache.Load(snap)
 		}
+	}
+	// C4：请求级制品必须在选 provider 之前就位 —— newSignalProvider 的
+	// 第一优先级就是它（同名才采用，名字不符由引擎入口拒绝）。
+	if a, ok := WASMArtifactFrom(ctx); ok {
+		rc.wasmArtifact = &a
 	}
 	rc.provider = rc.newSignalProvider(params.StrategyName)
 	if seedCooldown != nil {
@@ -699,8 +714,9 @@ func (rc *runContext) intradayFeatureProvider(day time.Time) strategy.IntradayFe
 
 // newSignalProvider 为本 run 建信号供给（QT-11 的 run 级实例缓存住在里面）。
 //
-// 注入自定义 provider 时原样返回那个对象：它的会话由 beginProviderSession
-// 随 run 开关（QT-14），本方法只负责选出对象。
+// 选路顺序（C4 后）：本 run 请求级制品 → 装配期同名制品 → 注入 provider →
+// 本地注册表。注入自定义 provider 时原样返回那个对象：它的会话由
+// beginProviderSession 随 run 开关（QT-14），本方法只负责选出对象。
 func (rc *runContext) newSignalProvider(strategyName string) strategy.SignalProvider {
 	// QT-26：显式注入了同名 WASM 制品 ⇒ 走 WASM provider。制品是装配期
 	// 只读配置，命中即选；本地注册表不再参与该 run 的信号生成。
@@ -714,6 +730,13 @@ func (rc *runContext) newSignalProvider(strategyName string) strategy.SignalProv
 	// （provider 在 BeginRun 里保留 UnavailableAuditSink 的失败语义并打 Warn）。
 	auditSink := rc.e.pitAuditSink
 	rc.e.mu.RUnlock()
+	// CORE-AI-GEN-WASM-CARRIER C4：请求级制品**优先于**装配期映射。
+	// 同名才采用（引擎入口已拒绝名字不符的注入，这里是第二道保险：
+	// 即便绕过入口，也不会拿 A 的字节跑 B 的策略）。
+	if rc.wasmArtifact != nil && rc.wasmArtifact.Name == strategyName {
+		artifact = *rc.wasmArtifact
+		hasArtifact = true
+	}
 	if hasArtifact {
 		// QT-25：分片并发默认跟随本 run 的取数并行度（configured_workers）；
 		// 预算由 WithWASMShardBudget 覆盖，零值走 512 MiB / 64 MiB 默认。
