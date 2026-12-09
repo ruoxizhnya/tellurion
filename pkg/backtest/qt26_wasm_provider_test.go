@@ -197,7 +197,13 @@ func qt26F64(b []byte, v float64) []byte {
 //	else           → 不动
 //
 // finalize 不发信号（期末强平由引擎负责，两边一致）。
-func qt26LayeredArtifact() []byte {
+func qt26LayeredArtifact() []byte { return qt26LayeredArtifactVariant(true) }
+
+// qt26ScalarArtifact 是同一个分层加仓逻辑，但**不导出宿主区三个 global**
+// —— 这正是 TinyGo 产物能生成的最强形状（Go 代码无法导出 wasm global）。
+func qt26ScalarArtifact() []byte { return qt26LayeredArtifactVariant(false) }
+
+func qt26LayeredArtifactVariant(withHostRegion bool) []byte {
 	const (
 		opLocalGet = 0x20
 		opI32Const = 0x41
@@ -246,15 +252,21 @@ func qt26LayeredArtifact() []byte {
 			{name: "initialize", kind: 0, idx: 2},
 			{name: "on_bar", kind: 0, idx: 3},
 			{name: "finalize", kind: 0, idx: 4},
-			{name: contracts.ExportHostParamsPtr, kind: 3, idx: 0},
-			{name: contracts.ExportHostScratchPtr, kind: 3, idx: 1},
-			{name: contracts.ExportHostScratchSize, kind: 3, idx: 2},
 		},
 		codes: [][]byte{
 			{opI32Const, 0x00, opEnd},
 			onBar,
 			{opI64Const, 0x00, opEnd},
 		},
+	}
+	if !withHostRegion {
+		m.globals = nil
+	} else {
+		m.exports = append(m.exports,
+			qt26Export{name: contracts.ExportHostParamsPtr, kind: 3, idx: 0},
+			qt26Export{name: contracts.ExportHostScratchPtr, kind: 3, idx: 1},
+			qt26Export{name: contracts.ExportHostScratchSize, kind: 3, idx: 2},
+		)
 	}
 	return m.encode()
 }
@@ -393,6 +405,38 @@ func TestWASMProvider_RealBacktestFromArtifactMatchesGo(t *testing.T) {
 	// sizing 来源与 cap 计数可见（run 级诊断）。
 	assert.Contains(t, wasmLog.String(), "sizing_source_emit_target2")
 	assert.Contains(t, wasmLog.String(), "sizing_clamped_total")
+}
+
+// TestWASMProvider_ScalarArtifactWithoutHostRegion 钉住 C5 裁决 A 的执行面：
+// 标量族 v2 制品（TinyGo 产物的形状：导出 initialize/on_bar/finalize，但不导出
+// 宿主区三个 global）必须能被真实回测加载，并打出一样的分层加仓。
+func TestWASMProvider_ScalarArtifactWithoutHostRegion(t *testing.T) {
+	const name = "qt26-scalar-wasm"
+	prov := provenanceProvider(t, []string{"600000.SH"}, qt26Days)
+	eng, err := NewEngine(provenanceViper(42, 0.0003, 0.001, 0.001), prov, zerolog.Nop())
+	require.NoError(t, err)
+	applyOptions(eng, append(provenanceBaseOptions(t),
+		WithWASMArtifacts(WASMArtifact{
+			Name:  name,
+			Bytes: qt26ScalarArtifact(),
+			ABI:   contracts.HostAbiV2,
+			Scope: contracts.ScopeMarket,
+		})))
+
+	resp, err := eng.RunBacktest(context.Background(), BacktestRequest{
+		Strategy:       name,
+		StockPool:      []string{"600000.SH"},
+		StartDate:      provenanceTestStart.Format("2006-01-02"),
+		EndDate:        provenanceTestStart.AddDate(0, 0, qt26Days-1).Format("2006-01-02"),
+		FillTiming:     FillTimingSameClose.String(),
+		InitialCapital: 1_000_000,
+		RiskFreeRate:   ptrF64(0.03),
+	})
+	require.NoError(t, err)
+	require.Equal(t, StatusCompleted, resp.Status)
+	require.NotEmpty(t, resp.Trades, "目标权重必须真的进了撮合")
+	assert.Equal(t, provenanceTestStart.AddDate(0, 0, 5), resp.Trades[0].Timestamp,
+		"首个分层日与宿主区版本一致（说明 on_bar 真的被逐 bar 调用）")
 }
 
 // TestWASMProvider_SymbolScopeRunsThroughShards 钉 QT-25 的接线：同一个

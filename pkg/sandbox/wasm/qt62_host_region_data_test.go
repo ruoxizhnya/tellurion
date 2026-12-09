@@ -73,9 +73,9 @@ func TestValidateLoadedArtifact_UnprovableImageFailsClosed(t *testing.T) {
 	require.NoError(t, err)
 	defer sess.Close()
 
-	_, err = ValidateLoadedArtifact(sess.inst, contracts.HostAbiV2, contracts.StaticDataImage{
+	_, _, _, err = ValidateLoadedArtifact(sess.inst, contracts.HostAbiV2, contracts.StaticDataImage{
 		Unprovable: "data segment #0 is passive (bulk memory)",
-	})
+	}, false)
 	require.Error(t, err, "不可证明的数据布局必须 fail-closed")
 	assert.ErrorIs(t, err, contracts.ErrHostRegionDataUnprovable)
 	assert.Contains(t, err.Error(), "passive")
@@ -92,8 +92,9 @@ func TestNewOnBarSession_V1KeepsLegacyLayoutDespiteData(t *testing.T) {
 	require.NoError(t, err, "v1 走 legacy 布局，不得被 QT-62 的新门打死")
 	defer sess.Close()
 
-	diags, err := ValidateLoadedArtifact(sess.inst, contracts.HostAbiV1, contracts.StaticDataImage{})
+	_, hasRegion, diags, err := ValidateLoadedArtifact(sess.inst, contracts.HostAbiV1, contracts.StaticDataImage{}, false)
 	require.NoError(t, err)
+	assert.False(t, hasRegion)
 	assert.Equal(t, []string{DiagLegacyHostLayout}, diags)
 }
 

@@ -25,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -234,14 +235,27 @@ func (sp *OnBarSession) Initialize(ctx context.Context, params []byte) error {
 			contracts.ErrParamsTooLarge, len(params), contracts.MaxParamsBytes))
 	}
 	offset := uint32(0)
-	if sp.hasHostRegion {
+	switch {
+	case sp.hasHostRegion:
 		if err := contracts.ValidateParamsWrite(len(params), sp.hostDecl); err != nil {
 			return classifyExecutionError(contracts.ErrContractBreach, err)
 		}
 		offset = sp.hostDecl.ParamsPtr
+	case sp.family == contracts.HostAbiV2:
+		// 标量族（无宿主区）：params 没有落点。写 offset 0 会盖掉模块自己的
+		// 静态数据（TinyGo 的 data/stack 就在低区），所以只接受「无参数」，
+		// 非空参数 fail-closed —— 静默丢参数是比拒绝更难查的错。
+		if !isEmptyParams(params) {
+			return classifyExecutionError(contracts.ErrContractBreach, fmt.Errorf(
+				"%w: artifact declares no host region, so params (%d bytes) cannot be delivered; "+
+					"remove strategy params or ship the host-region layout", contracts.ErrHostRegionMissing, len(params)))
+		}
+		params = nil
 	}
-	if err := sp.inst.WriteMemory(offset, params); err != nil {
-		return fmt.Errorf("write params: %w", err)
+	if len(params) > 0 {
+		if err := sp.inst.WriteMemory(offset, params); err != nil {
+			return fmt.Errorf("write params: %w", err)
+		}
 	}
 	return sp.guardedCall(ctx, func(c context.Context) error {
 		results, err := sp.sandbox.CallWithTimeout(c, sp.inst, "initialize", 0, uint64(len(params)))
@@ -253,6 +267,23 @@ func (sp *OnBarSession) Initialize(ctx context.Context, params []byte) error {
 		}
 		return nil
 	})
+}
+
+// isEmptyParams 把「空 map 的 JSON 编码」也算作无参数。
+//
+// provider 对没有 params 的 run 会 marshal 出 `{}`（nil map 则是 `null`）。
+// 这两个值不携带任何信息，却会让无宿主区的标量族制品被拒 —— 只有它们被当作
+// 「无参数」；其余任何字节都是真参数，必须走宿主区落点。
+func isEmptyParams(params []byte) bool {
+	if len(params) == 0 {
+		return true
+	}
+	switch strings.TrimSpace(string(params)) {
+	case "{}", "null":
+		return true
+	default:
+		return false
+	}
 }
 
 // OnBar 推进一个 bar：把 bc 注入 ctx，调用 wasm 的 on_bar(t)（t = bc.T）。

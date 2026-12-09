@@ -61,7 +61,10 @@ const (
 	opI32Eqz        byte = 0x45
 	opI32GeS        byte = 0x4e
 	opI32Add        byte = 0x6a
+	opI32Sub        byte = 0x6b
 	opLocalSet      byte = 0x21
+	opGlobalGet     byte = 0x23
+	opGlobalSet     byte = 0x24
 	opIf            byte = 0x04
 	opElse          byte = 0x05
 )
@@ -102,6 +105,8 @@ type wasmGlobal struct {
 	valType byte
 	i32     int32
 	i64     int64
+	// mutable 让用例能造出「_initialize 里写、业务函数里读」的状态位。
+	mutable bool
 }
 
 // wasmDataSegment 是一段**活动**数据段（memory 0，偏移为 i32.const）。
@@ -186,7 +191,11 @@ func (m *wasmModule) encode() []byte {
 			s = appendUleb128(s, uint32(len(m.globals)))
 			for _, g := range m.globals {
 				s = append(s, g.valType) // value type
-				s = append(s, 0x00)      // mutable = false
+				if g.mutable {
+					s = append(s, 0x01)
+				} else {
+					s = append(s, 0x00) // mutable = false
+				}
 				switch g.valType {
 				case valI64:
 					s = append(s, opI64Const)

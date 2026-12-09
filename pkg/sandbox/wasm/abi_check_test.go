@@ -266,6 +266,35 @@ func TestDetectHostAbiFamily(t *testing.T) {
 	assert.ErrorIs(t, err, contracts.ErrAbiFamilyMixed)
 }
 
+// TestDetectHostAbiFamily_SharedV1FunctionIsNotAV1Marker 钉住 2026-12-10 C5
+// 发现的判定 bug：get_symbol_count 是 v1 引入、但 v2 同样可用（契约表
+// Semantics 未标「仅 v1」，宿主两族都注册）。把它当 v1 标记会让任何用到它的
+// 合法 v2 制品被判成「混导」，AI 生成的 TinyGo 产物因此一条都跑不起来。
+func TestDetectHostAbiFamily_SharedV1FunctionIsNotAV1Marker(t *testing.T) {
+	r := newHostRuntime(t)
+
+	cm := compileModule(t, r, buildAbiModule(t,
+		[]string{contracts.HostFnGetBar2, contracts.HostFnGetSymbolCount, contracts.HostFnEmitTarget2},
+		validRegionGlobals(), nil, 2))
+	require.NoError(t, ValidateImports(cm), "v2 + 共享函数不得被判为混导")
+	family, err := DetectHostAbiFamily(cm)
+	require.NoError(t, err)
+	assert.Equal(t, contracts.HostAbiV2, family)
+
+	// 只有共享函数、没有任何 v2 导入：无法自证 v2，按 v1 兜底（存量口径不变）。
+	cm = compileModule(t, r, buildAbiModule(t, []string{contracts.HostFnGetSymbolCount}, nil, nil, 1))
+	family, err = DetectHostAbiFamily(cm)
+	require.NoError(t, err)
+	assert.Equal(t, contracts.HostAbiV1, family, "没有 v2 导入就不能自证 v2")
+
+	// v1 专属函数 + v2 专属函数：仍然是混导（get_bar 在 v2 里没有对应能力）。
+	cm = compileModule(t, r, buildAbiModule(t,
+		[]string{contracts.HostFnGetBar, contracts.HostFnGetBar2}, validRegionGlobals(), nil, 2))
+	_, err = DetectHostAbiFamily(cm)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, contracts.ErrAbiFamilyMixed)
+}
+
 // TestValidateArtifactAbi_CrossCheckRejectsContradictingMetadata 是坏 artifact #4
 // （声明的 abi_version 与 import 族不符）。
 //
@@ -308,25 +337,54 @@ func newSessionWith(t *testing.T, importNames []string, globals []namedGlobal, d
 }
 
 // TestNewOnBarSession_V2MissingHostRegionExports 是坏 artifact #1。
+//
+// 用 get_state 而不是 get_bar2 做载体：宿主区存在的理由是「宿主要把 params /
+// scratch 写进模块内存」，只有 get_state 会把 scratch 的 (ptr,len) 交回模块。
+// 纯标量族（get_bar2 / emit_target2 / get_symbol_count）没有这个需求，见
+// TestNewOnBarSession_V2ScalarArtifactWithoutHostRegion（2026-12-10 C5 裁决）。
 func TestNewOnBarSession_V2MissingHostRegionExports(t *testing.T) {
 	// 只声明两个：缺 __host_params_ptr。
 	globals := []namedGlobal{
 		{name: contracts.ExportHostScratchPtr, i32: 32768},
 		{name: contracts.ExportHostScratchSize, i32: contracts.MinHostScratchSize},
 	}
-	_, err := newSessionWith(t, []string{contracts.HostFnGetBar2}, globals, nil, 2)
-	require.Error(t, err, "abi v2 缺宿主区声明必须 fail-closed（§8：只能靠 TinyGo 布局巧合留空不算契约）")
+	_, err := newSessionWith(t, []string{contracts.HostFnGetBar2, contracts.HostFnGetState}, globals, nil, 2)
+	require.Error(t, err, "消费宿主 scratch 的 v2 artifact 缺宿主区声明必须 fail-closed")
 	assert.ErrorIs(t, err, contracts.ErrHostRegionMissing)
 	assert.Contains(t, err.Error(), contracts.ExportHostParamsPtr, "报错必须点名缺哪个符号")
 	assert.Contains(t, err.Error(), "v2 SDK template", "报错必须给出可执行的下一步，而不是一句加载失败")
 
 	// 三个全缺：报错要把三个名字都列出来（否则要试三轮）。
-	_, err = newSessionWith(t, []string{contracts.HostFnGetBar2}, nil, nil, 2)
+	_, err = newSessionWith(t, []string{contracts.HostFnGetBar2, contracts.HostFnGetState}, nil, nil, 2)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, contracts.ErrHostRegionMissing)
 	for _, name := range contracts.HostRegionExports() {
 		assert.Contains(t, err.Error(), name)
 	}
+}
+
+// TestNewOnBarSession_V2ScalarArtifactWithoutHostRegion 是 C5 的正证据腿：
+// TinyGo 产物无法导出 wasm global，所以「只导入标量函数」的 v2 制品必须能在
+// 没有宿主区声明的情况下加载；params 没有落点时必须 fail-closed 而不是写到 0。
+func TestNewOnBarSession_V2ScalarArtifactWithoutHostRegion(t *testing.T) {
+	scalarImports := []string{
+		contracts.HostFnGetBar2, contracts.HostFnEmitTarget2, contracts.HostFnGetSymbolCount,
+	}
+	sess, err := newSessionWith(t, scalarImports, nil, nil, 2)
+	require.NoError(t, err, "标量族 v2 制品不导出宿主区时仍须可加载（否则 AI 生成的 TinyGo 产物永远进不了宿主）")
+	defer sess.Close()
+	_, ok := sess.HostRegion()
+	assert.False(t, ok, "没有声明就不能凭空造出一份宿主区")
+
+	// 空参数：视为「无参数」，不写任何内存，按 0 长度调用 initialize。
+	require.NoError(t, sess.Initialize(context.Background(), nil))
+	require.NoError(t, sess.Initialize(context.Background(), []byte("{}")))
+
+	// 非空参数：没有落点 ⇒ fail-closed（不能写 offset 0 覆盖 TinyGo 的静态数据）。
+	err = sess.Initialize(context.Background(), []byte(`{"lookback":5}`))
+	require.Error(t, err)
+	assert.ErrorIs(t, err, contracts.ErrHostRegionMissing)
+	assert.Contains(t, err.Error(), "cannot be delivered")
 }
 
 // TestNewOnBarSession_V2ParamsPtrInsideModuleDataSegment 是坏 artifact #2。
@@ -445,15 +503,16 @@ func TestNewOnBarSession_V1ArtifactStillLoadsWithLegacyDiagnostic(t *testing.T) 
 	assert.Empty(t, out)
 
 	// v1 的 legacy 分支要**显式**给诊断，不能静默放行。
-	diags, err := ValidateLoadedArtifact(sess.inst, contracts.HostAbiV1, contracts.StaticDataImage{})
+	_, hasRegion, diags, err := ValidateLoadedArtifact(sess.inst, contracts.HostAbiV1, contracts.StaticDataImage{}, false)
 	require.NoError(t, err)
+	assert.False(t, hasRegion)
 	assert.Equal(t, []string{DiagLegacyHostLayout}, diags)
 }
 
 func TestValidateLoadedArtifact_RequiresWazeroInstance(t *testing.T) {
 	// Instance 接口本身不暴露 global 自省；非 wazero 实现必须得到点名运行时的错误，
 	// 而不是 nil panic 或「缺符号」。
-	_, err := ValidateLoadedArtifact(stubInstance{}, contracts.HostAbiV2, contracts.StaticDataImage{})
+	_, _, _, err := ValidateLoadedArtifact(stubInstance{}, contracts.HostAbiV2, contracts.StaticDataImage{}, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "wazero")
 }

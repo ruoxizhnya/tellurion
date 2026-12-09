@@ -15,6 +15,7 @@ package wasm
 // 为准等于让「声明」说了算；以 import 为准才是「artifact 自身可验证」（§2.3）。
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -23,6 +24,39 @@ import (
 
 	"github.com/ruoxizhnya/tellurion-contracts/engine"
 )
+
+// v1OnlyHostFns 是「v2 里没有对应能力」的 v1 函数 —— 只有它们能当 v1 族的
+// 自证标记。
+//
+// 为什么必须单独列：契约表用 `Since` 表达「自哪个版本起可用」，其余 6 个 v1
+// 引入的函数（get_symbol_count / get_cross_section / get_state / set_state /
+// emit_signal / log）在 v2 里**同样可用**（Semantics 未写「仅 v1」，宿主 12 个
+// 导出两族共用）。把 `Since==1` 一律当 v1 标记，会把任何用到 get_symbol_count
+// 的合法 v2 制品判成「混导」—— 2026-12-10 C5 真栈实测：AI 生成的 TinyGo 产物
+// （get_bar2 + get_symbol_count + emit_target2）100% 被拒。
+var v1OnlyHostFns = map[string]struct{}{
+	contracts.HostFnGetBar:       {},
+	contracts.HostFnGetSeriesLen: {},
+}
+
+// hostFnFamilyFlags 是按契约表给一个 import 名打的族标记。
+//
+// v1Only/v2 互斥；shared 表示「两族都可用」，不参与混导判定，也不单独自证 v2。
+func hostFnFamilyFlags(c contracts.HostFnContract) (v1Only, v2, shared bool) {
+	switch {
+	case c.Since == contracts.HostAbiV2:
+		return false, true, false
+	case isV1OnlyHostFn(c.Name):
+		return true, false, false
+	default:
+		return false, false, true
+	}
+}
+
+func isV1OnlyHostFn(name string) bool {
+	_, ok := v1OnlyHostFns[name]
+	return ok
+}
 
 // AbiModule 是 abi 校验需要的最小自省面：只要能列出 import 的函数定义。
 //
@@ -62,9 +96,11 @@ func ValidateImports(cm AbiModule) error {
 			forbidden = append(forbidden, fmt.Sprintf("%s.%s", modName, name))
 			continue
 		}
-		if c.Since == contracts.HostAbiV2 {
+		v1Only, v2, _ := hostFnFamilyFlags(c)
+		switch {
+		case v2:
 			sawV2 = true
-		} else {
+		case v1Only:
 			sawV1 = true
 		}
 		if err := checkImportedSignature(c, fn); err != nil {
@@ -97,7 +133,7 @@ func ValidateImports(cm AbiModule) error {
 // 返回 contracts.ErrAbiFamilyMissing（一对都不导：不是策略 artifact）或
 // contracts.ErrAbiFamilyMixed（同时导）。判定只看 env 模块里被冻结的那 12 个名字。
 func DetectHostAbiFamily(cm AbiModule) (contracts.HostAbiVersion, error) {
-	var sawV1, sawV2 bool
+	var sawV1, sawV2, sawShared bool
 	for _, fn := range cm.ImportedFunctions() {
 		modName, name, isImport := fn.Import()
 		if !isImport || modName != HostModuleName {
@@ -107,10 +143,14 @@ func DetectHostAbiFamily(cm AbiModule) (contracts.HostAbiVersion, error) {
 		if !ok {
 			continue
 		}
-		if c.Since == contracts.HostAbiV2 {
+		v1Only, v2, shared := hostFnFamilyFlags(c)
+		switch {
+		case v2:
 			sawV2 = true
-		} else {
+		case v1Only:
 			sawV1 = true
+		case shared:
+			sawShared = true
 		}
 	}
 	switch {
@@ -119,6 +159,9 @@ func DetectHostAbiFamily(cm AbiModule) (contracts.HostAbiVersion, error) {
 	case sawV2:
 		return contracts.HostAbiV2, nil
 	case sawV1:
+		return contracts.HostAbiV1, nil
+	case sawShared:
+		// 只导入两族共用的函数：没有 v2 的证据，按 v1 兜底（存量口径不变）。
 		return contracts.HostAbiV1, nil
 	default:
 		return 0, fmt.Errorf(
@@ -237,6 +280,16 @@ func joinTypesOrVoid(ts []contracts.HostValueType) string {
 // 就会让 host 的写踩到模块自己的数据）。兼容期允许，新产物一律要求声明。
 const DiagLegacyHostLayout = "legacy_host_layout"
 
+// DiagScalarHostRegionAbsent 是「标量族 v2 制品没有声明宿主区」的诊断标记。
+//
+// 为什么允许这种形状（2026-12-10 CORE-AI-GEN-WASM-CARRIER C5 裁决 A）：宿主区
+// 存在的理由是「宿主要把 params / scratch 写进模块内存」，只有 get_state 会把
+// scratch 的 (ptr,len) 交回模块。而 TinyGo 无法从 Go 代码导出 wasm global，
+// 所以「只导入标量函数」的制品（AI 生成的形状）本来就导不出这三个符号。缺省
+// 不是放宽安全：没有宿主区 ⇒ 不写 params（非空参数 fail-closed）、不提供 scratch
+// （导入 get_state 的制品仍强制要求声明）。见 ArtifactNeedsHostRegion。
+const DiagScalarHostRegionAbsent = "scalar_host_region_absent"
+
 // hostRegionModule 是宿主区自省需要的最小面（*wazeroInstance 满足）。
 // 刻意不扩 Instance 接口：给一个已经导出的接口加方法，对 S0~S3 期间编译连体的
 // agent 仓是一次无谓的 breaking。
@@ -294,29 +347,57 @@ func ReadHostRegion(mod hostRegionModule) (contracts.HostRegionDeclaration, erro
 // 都来自 artifact 自己，因此重叠没有仲裁空间 —— 命中即拒绝，不改地址也不缩区间。
 // 传空图（v1 路径 / 无数据段）表示"没有可判的段"，不是"跳过判定"：v2 的空数据段
 // 与"解不出来"在 StaticDataImage 里是两件事，后者由 Unprovable 表达。
+// ArtifactNeedsHostRegion 报告 artifact 是否**必须**声明宿主区。
+//
+// 判据只看 import 表：只有 get_state 会把宿主 scratch 的 (ptr,len) 交回模块
+// （契约 §2.2-11），因此只有它非有宿主区不可。其余 v2 / 共享函数都是标量签名，
+// 宿主不往模块内存里写任何东西。params 的落点由 Initialize 单独守（无宿主区
+// 时不接受非空参数），所以这里不把「所有 artifact 都要收 params」算进判据。
+func ArtifactNeedsHostRegion(cm AbiModule) bool {
+	for _, fn := range cm.ImportedFunctions() {
+		modName, name, isImport := fn.Import()
+		if !isImport || modName != HostModuleName {
+			continue
+		}
+		if name == contracts.HostFnGetState {
+			return true
+		}
+	}
+	return false
+}
+
+// allowNoHostRegion=true（标量族，见 ArtifactNeedsHostRegion）时，缺宿主区不是
+// 失败：返回 hasRegion=false 与 DiagScalarHostRegionAbsent，调用方据此不写 params
+// 也不提供 scratch。声明了一部分（只缺一个 / 类型不对）仍然 fail-closed —— 那说明
+// 模块想用宿主区却写坏了，不是「标量族」。
 func ValidateLoadedArtifact(
 	inst Instance,
 	family contracts.HostAbiVersion,
 	dataImage contracts.StaticDataImage,
-) ([]string, error) {
+	allowNoHostRegion bool,
+) (contracts.HostRegionDeclaration, bool, []string, error) {
 	mod, ok := inst.(*wazeroInstance)
 	if !ok {
-		return nil, fmt.Errorf("wasm: host region introspection requires the wazero runtime, got %T", inst)
+		return contracts.HostRegionDeclaration{}, false, nil,
+			fmt.Errorf("wasm: host region introspection requires the wazero runtime, got %T", inst)
 	}
 	if family == contracts.HostAbiV1 {
-		return []string{DiagLegacyHostLayout}, nil
+		return contracts.HostRegionDeclaration{}, false, []string{DiagLegacyHostLayout}, nil
 	}
 	decl, err := ReadHostRegion(mod)
 	if err != nil {
-		return nil, err
+		if allowNoHostRegion && errors.Is(err, contracts.ErrHostRegionMissing) {
+			return contracts.HostRegionDeclaration{}, false, []string{DiagScalarHostRegionAbsent}, nil
+		}
+		return contracts.HostRegionDeclaration{}, false, nil, err
 	}
 	// 区间重叠 / 未对齐 / 越界 全部由契约层的纯函数判（可独立测，见 contracts 侧测试）。
 	if err := decl.Validate(mod.MemorySize()); err != nil {
-		return nil, err
+		return contracts.HostRegionDeclaration{}, false, nil, err
 	}
 	// QT-62：声明合法之后，再判它有没有落在模块自己的静态数据上。
 	if err := decl.CheckAgainstStaticData(dataImage); err != nil {
-		return nil, err
+		return contracts.HostRegionDeclaration{}, false, nil, err
 	}
-	return nil, nil
+	return decl, true, nil, nil
 }

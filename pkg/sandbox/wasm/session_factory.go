@@ -21,8 +21,18 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	contracts "github.com/ruoxizhnya/tellurion-contracts/engine"
+)
+
+const (
+	// reactorInitExport 是 WASI reactor 约定的初始化导出名（TinyGo / Go 的
+	// wasip1 产物都有；手写 WAT 没有）。
+	reactorInitExport = "_initialize"
+	// reactorInitTimeout 是 reactor init 的独立上限：它不属于 run 的时间预算，
+	// 但也不能无上限地挂在请求 ctx 上。
+	reactorInitTimeout = 5 * time.Second
 )
 
 // OnBarSessionFactory 持有一份已编译 artifact 与共享 runtime/sandbox。
@@ -36,6 +46,9 @@ type OnBarSessionFactory struct {
 	module    CompiledModule
 	family    contracts.HostAbiVersion
 	dataImage contracts.StaticDataImage
+	// allowNoHostRegion：标量族 v2 制品缺宿主区时不算加载失败（C5 裁决 A）。
+	// 在工厂构造时一次判定，会话层不再重新推导。
+	allowNoHostRegion bool
 
 	mu     sync.Mutex
 	closed bool
@@ -63,7 +76,11 @@ func (s *WASMSandbox) NewOnBarSessionFactory(ctx context.Context, wasmBytes []by
 		return nil, classifyExecutionError(contracts.ErrContractBreach, err)
 	}
 	var dataImage contracts.StaticDataImage
+	allowNoHostRegion := false
 	if family == contracts.HostAbiV2 {
+		// C5 裁决 A：只有消费宿主 scratch 的制品（导入 get_state）才强制声明宿主区。
+		// 标量族（AI 生成的 TinyGo 形状）无法导出 wasm global，缺省不算失败。
+		allowNoHostRegion = !ArtifactNeedsHostRegion(abiMod)
 		// QT-62：v2 的宿主区判定要拿模块自己的数据段，而 wazero 的
 		// CompiledModule 不暴露 Data section ⇒ 从原始字节解一次（纯静态、
 		// 不执行、无副作用）。v1 不解析：它的宿主区走 legacy 布局。
@@ -76,10 +93,11 @@ func (s *WASMSandbox) NewOnBarSessionFactory(ctx context.Context, wasmBytes []by
 		dataImage = img
 	}
 	return &OnBarSessionFactory{
-		sandbox:   s,
-		module:    module,
-		family:    family,
-		dataImage: dataImage,
+		sandbox:           s,
+		module:            module,
+		family:            family,
+		dataImage:         dataImage,
+		allowNoHostRegion: allowNoHostRegion,
 	}, nil
 }
 
@@ -101,26 +119,40 @@ func (f *OnBarSessionFactory) NewSession(ctx context.Context, budget SessionBudg
 	if err != nil {
 		return nil, err
 	}
-	diagnostics, err := ValidateLoadedArtifact(inst, f.family, f.dataImage)
+	decl, hasHostRegion, diagnostics, err := ValidateLoadedArtifact(inst, f.family, f.dataImage, f.allowNoHostRegion)
 	if err != nil {
 		_ = inst.Close()
 		// artifact 校验失败（宿主区声明缺失等）⇒ StrategyFault（QT-10 ③-②）。
 		return nil, classifyExecutionError(contracts.ErrStrategyFault, err)
 	}
-	var hostDecl contracts.HostRegionDeclaration
-	hasHostRegion := false
-	if f.family == contracts.HostAbiV2 {
-		decl, derr := ReadHostRegion(inst.(*wazeroInstance))
-		if derr != nil {
-			_ = inst.Close()
-			return nil, classifyExecutionError(contracts.ErrStrategyFault, derr)
-		}
-		hostDecl, hasHostRegion = decl, true
-	}
 	for _, d := range diagnostics {
-		f.sandbox.log.Warn().Str("abi_diagnostic", d).Str("abi_version", f.family.String()).
-			Msg("wasm artifact uses the legacy host memory layout (params at offset 0, scratch at 4096) — " +
-				"host writes are not covered by a module declaration")
+		switch d {
+		case DiagScalarHostRegionAbsent:
+			f.sandbox.log.Info().Str("abi_diagnostic", d).Str("abi_version", f.family.String()).
+				Msg("wasm artifact declares no host region and imports no scratch consumer — " +
+					"params cannot be delivered to it (non-empty params are rejected)")
+		case DiagLegacyHostLayout:
+			f.sandbox.log.Warn().Str("abi_diagnostic", d).Str("abi_version", f.family.String()).
+				Msg("wasm artifact uses the legacy host memory layout (params at offset 0, scratch at 4096) — " +
+					"host writes are not covered by a module declaration")
+		default:
+			f.sandbox.log.Warn().Str("abi_diagnostic", d).Msg("wasm abi diagnostic")
+		}
+	}
+
+	// WASI reactor 约定：导出 `_initialize` 的模块（TinyGo / Go 的 wasip1 产物）
+	// 必须先执行一次它，运行时（栈 / 包级变量 / 分配器）才就绪；直接调业务导出
+	// 会 trap（unreachable）。手写 WAT 与无运行时模块不导出这个名字，跳过。
+	// 必须在 params 写入之前：reactor init 会清零 .bss，先写就丢。
+	if wi, ok := inst.(*wazeroInstance); ok && wi.mod.ExportedFunction(reactorInitExport) != nil {
+		initCtx, cancel := context.WithTimeout(ctx, reactorInitTimeout)
+		_, ierr := inst.Call(initCtx, reactorInitExport)
+		cancel()
+		if ierr != nil {
+			_ = inst.Close()
+			return nil, classifyExecutionError(contracts.ErrStrategyFault,
+				fmt.Errorf("wasm reactor init (%s): %w", reactorInitExport, ierr))
+		}
 	}
 
 	deadline := budget.RunDeadline
@@ -137,7 +169,7 @@ func (f *OnBarSessionFactory) NewSession(ctx context.Context, budget SessionBudg
 		runCtx:        runCtx,
 		runCancel:     runCancel,
 		family:        f.family,
-		hostDecl:      hostDecl,
+		hostDecl:      decl,
 		hasHostRegion: hasHostRegion,
 	}, nil
 }

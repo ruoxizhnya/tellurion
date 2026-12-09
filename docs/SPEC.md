@@ -300,11 +300,22 @@ citation = { source, dataset, key, as_of, content_hash }
 > **策略载体是「一条主线、两个台阶」（2026-12-10 口径订正）**：
 > **dsl** = 表达式（YAML → `ExpressionStrategy`，不编译）与 **wasm** = Go 源语言 → TinyGo → `.wasm` → wazero
 > 沙箱。Go 源码不是「没用的草稿」，它是 wasm 台阶的源语言；「不执行」只指**不原生加载二进制**。
-> **两处已知缺口（未收敛，见 `docs/TASKS.md` → `CORE-AI-GEN-WASM-CARRIER`）**：
-> ① 生成侧 `go build` 校验的是 core `strategy.Strategy` 形状，而 TinyGo 编译目标是
-> `//go:wasmexport OnBar` + host imports 形状 —— 双语法，过前者不保证过后者；
-> ② AI 生成的默认 `strategy_asset.carrier` 仍是 `dsl`（2026-10-25 裁决⑩「仅 L3 才 wasm」），
-> 与生成物是 Go 源码错配，生产链路里两级台阶尚未接通。
+> 两个台阶的生成物形状与编译门已收敛（`CORE-AI-GEN-WASM-CARRIER` C1/C2/C4/C5，2026-12-10）。
+>
+> **可加载的 wasm 形状有两条，判据只看 import / export（`pkg/sandbox/wasm`）**：
+>
+> | 形状 | 触发条件 | 导出要求 | params 落点 |
+> |---|---|---|---|
+> | **严格 v2（宿主区）** | 导入 `get_state`（要把宿主 scratch 的 `(ptr,len)` 交回模块） | `initialize` / `on_bar` / `finalize` + `__host_params_ptr` / `__host_scratch_ptr` / `__host_scratch_size` | 声明的 params 区（`ValidateParamsWrite` 守卫） |
+> | **标量族 v2**（AI 生成的 TinyGo 形状） | 其余 v2 制品（`get_bar2` / `get_series_len2` / `get_date2` / `get_symbol_count` / `emit_target2`） | `initialize` / `on_bar` / `finalize` | **不写内存**：只接受空参数（`""` / `{}` / `null`），非空 fail-closed |
+>
+> 标量族存在的原因：TinyGo 无法从 Go 代码导出 wasm global，要求宿主区等于宣布 AI 生成物不可执行。
+> 缺省**不是放宽安全**——不写 params、不提供 scratch，导入 `get_state` 的制品仍强制声明（主任 2026-12-10 裁决 A）。
+> 族判定只把 `get_bar` / `get_series_len`（v2 有对应能力的 v1 专属）当 v1 标记；`get_symbol_count` 等
+> 共享函数不算 v1，否则合法 v2 会被误判「混导」。
+>
+> **reactor 时序**：导出 `_initialize` 的模块（TinyGo / Go 的 wasip1 产物）由宿主在写 params 之前
+> 调用一次（独立 5s 上限）；手写 WAT 不导出该符号，跳过。漏调的症状是业务导出 `unreachable`。
 
 > **估值字段按可用日接入**：倍数非正一律 NaN（PE 为负是亏损不是便宜）；
 > 无财报数据时用 pe **必须报错**，不能返 0。

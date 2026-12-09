@@ -24,7 +24,7 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
 
 > 本节 = 本轮（2026-11-11）台账重整时登记的遗留边界。此前 74 张已收口单的正文与施工记录全部在归档文件里，本文件不再镜像。
 
-### CORE-AI-GEN-WASM-CARRIER · AI 生成源码的载体口径收敛（C1 形状校验、C4 取件与双内核接线已落地；C2 生成侧、C5 端到端待做）[P2] ⬜
+### CORE-AI-GEN-WASM-CARRIER · AI 生成源码的载体口径收敛（C1/C2/C4/C5 已落地；C3 编译门诊断待做）[P2] ⬜
 
 > 来源：2026-12-10 主任质询「Go 与 WASM 为什么两个都有，像多次设计遗留」。第一轮只统一口径；
 > 同日第二轮按本单拆单，C1（agent 登记前形状校验 + carrier 默认值）已施工。
@@ -43,12 +43,19 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     builtin/external 不接收源码）；删除客户端静默 `dsl` 缺省（carrier 必填）；
     `config/ai-service.yaml` 默认 `dsl → wasm`。判据：`go test ./pkg/ai/client -run
     'TestValidateSourceForCarrier|TestStrategyAssetClient_Shape' -v`，含「形状不符 ⇒ 零请求」腿。
-  - **C2 · agent 生成目标改 wasm ABI（⬜）**：提示词从 core `strategy.Strategy` 形状改为
-    `//go:wasmexport OnBar` + `//go:wasmimport env ...` 形状；本地门与资产服务编译门用同一 target。
-    前置（2026-12-10 实测）：普通 `go build` 对 `//go:wasmimport` 报 `missing function body`；
-    `GOOS=wasip1 GOARCH=wasm go build` 同一份 ABI 源码**编译通过**（本地 Go 1.26 实测，产物不进沙箱）。
-    但 `copilot.BuildExecutor` 接口无 env 通道（`Run(ctx,name,args,dir)`），要加 env 或改 runner 契约；
-    TinyGo 0.34 对 `//go:wasmimport` 的编译仍未验（本机无 tinygo / 栈内无编译器容器）。
+  - **C2 · agent 生成目标改 wasm ABI（✅ 2026-12-10，agent `f23b2f0`）**：提示词从 core
+    `strategy.Strategy` 形状改为 wasm ABI 形状；本地门与资产服务编译门用同一 target。
+    落地：`copilot.BuildExecutor.Run(..., env []string)` + `wasmBuildEnv`（`GOOS=wasip1`
+    `GOARCH=wasm` `CGO_ENABLED=0` `GOFLAGS=-mod=mod` 独立 `GOCACHE`）+ `WASMWorkingDir`
+    （`config/copilot-wasm` 空模块，不把 core module 塞进预检）；`cmd/ai/builders.go` 透传
+    `runner.Options.Env`；`config/ai-service.yaml` 落 `abi_version: on_bar/2` / `scope: market` /
+    `toolchain: tinygo 0.34.0`；判据 `go test ./pkg/ai ./pkg/copilot ./pkg/ai/client`（`pkg/ai`
+    的模板用例在 `GOOS=wasip1 GOARCH=wasm` 下**真编译**）。
+    **C5 期间订正（本单补丁）**：模板导出名由 `OnBar` 改为宿主真正调用的
+    `initialize` / `on_bar` / `finalize`（TinyGo 允许任意导出名，实测编译通过）；client 的
+    `entry` 缺省与 `config/ai-service.yaml` 同步改 `on_bar` —— 否则制品「导出存在、宿主找不到」。
+    边界不变：生产镜像无 Go 工具链（`AGENT-COPILOT-WORKING-DIR` ⛔），C2 只保证 CI/dev 的
+    本地门与编译门同形状。
   - **C3 · strategy 编译门形状诊断（⬜）**：build job 对「缺 entry 导出 / 非白名单 import」给出可读错误码；
     可选 draft 编译端点供生成循环快速反馈（不必先落定义）。
   - **C4 · core 取件 + 宿主接线（✅ 2026-12-10，C4a + C4b）**：
@@ -68,7 +75,37 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     - **已知边界**：① `cmd/worker` 的异步 run 路径仍只过闸、不取件（不经回测 handler）；
       ② 取件不做跨请求缓存（重复 run 重新下载）；③ 事件内核只支持多头，
       wasm 发负权重会被 `validateTargetWeight` 拒（与内核口径一致，不静默取绝对值）。
-  - **C5 · 端到端（⬜）**：生成 → 编译 → promote → core 执行一条真栈链路；依赖 C2/C4。
+  - **C5 · 端到端（✅ 2026-12-10，真栈 `tellurion-next`）**：真 TinyGo 0.34.0 编译 ABI v2 模板
+    → 资产服务 `create → source → 注册 artifact → validate → promote`（`entry=on_bar`，
+    `version_hash=8fa12aae…aae9`，`artifact_hash=e9272e3d…07f4`，703 B）
+    → core（当前 HEAD 镜像）`POST /api/backtest` 带 `strategy_ref`：
+    **批量内核 200/completed/total_trades=5**，**事件内核 200/completed/total_trades=22**
+    （`quant.reference_runs` 落 `engine=event_kernel, authority_phase=k3_before`，run_id
+    `1a317c82…fe6d5`）。日志三连：`strategy_ref passed the asset promote gate` →
+    `wasm artifact fetched and bound to this run`（`artifact_bytes=703`）→
+    `abi_diagnostic=scalar_host_region_absent`。
+    **C5 暴露并同批修掉的两处宿主门缺陷**（都是「生成物永远跑不起来」级）：
+    - ① **族判定误杀合法 v2**：`get_symbol_count` 是 v1 引入但 v2 同样可用的共享函数，
+      旧判定把 `Since==1` 一律当 v1 标记 ⇒ `get_bar2 + get_symbol_count` 被判「混导」。
+      修法：只有 `get_bar`/`get_series_len`（v2 有对应能力的 v1 专属）才是 v1 标记；
+      共享函数不参与混导，也不单独自证 v2（无 v2 导入按 v1 兜底）。判据
+      `TestDetectHostAbiFamily_SharedV1FunctionIsNotAV1Marker`。
+    - ② **v2 无条件要求宿主区 global**：TinyGo 无法从 Go 代码导出 wasm global。裁决 A（主任
+      2026-12-10）：只有消费宿主 scratch 的制品（导入 `get_state`）强制声明；标量族缺省
+      ⇒ `hasRegion=false` + `DiagScalarHostRegionAbsent`，**不写 params**（非空参数
+      fail-closed，不覆盖 offset 0），日志可见。判据
+      `TestNewOnBarSession_V2ScalarArtifactWithoutHostRegion` /
+      `TestWASMProvider_ScalarArtifactWithoutHostRegion` /
+      `TestNewOnBarSession_V2MissingHostRegionExports`（改用 `get_state` 载体，语义不变）。
+    - ③ **WASI reactor 时序**：TinyGo/Go 产物导出 `_initialize`，宿主不先调它，业务导出
+      一调就 `unreachable`（真栈实测症状）。修法：`NewSession` 在 params 写入前、以独立
+      5s 上限调一次 `_initialize`（只在导出存在时）；判据
+      `TestNewOnBarSession_RunsReactorInitializeBeforeBusinessExports`。
+    - **未覆盖（如实登记）**：① 资产编译走的是 `POST /internal/strategies/{id}/artifacts`
+      直接登记（栈内 strategy 无 `-compiler-bin`，`build` 端点按设计 503
+      `compile_unavailable`），编译字节由本地一次性 `tinygo/tinygo:0.34.0` 容器产出；
+      编译器进程接回后须重跑本腿。② 手工 v2 fixture（导出宿主区三 global）也跑过两内核
+      （batch 200/2 笔、event 200/14 笔），证明严格路径未回归。
 - **约束与非目标**：不改 ADR-024「不原生执行」结论；不为让校验通过放宽沙箱白名单；`carrier` 变更须三仓同步
   （core 文档 / agent 提示词与 `config/ai-service.yaml` / strategy 编译面）。
 - **验收**：同一份生成源码在「生成侧校验」与「资产服务编译」两处得到同一可编译结论；
