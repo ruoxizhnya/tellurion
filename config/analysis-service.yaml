@@ -519,3 +519,16 @@ result_retention:
   summary_days: 365
   interval: 24h
   batch_size: 100
+
+# ADR-044 §6 · K3 权威阶段（部署级开关）
+#
+# k3_before（默认）＝ 日频引擎是唯一权威，事件内核只能显式双跑对照。
+# k3_after          ＝ 事件内核是唯一权威；日频引擎 run 在写 run 账本时被
+#                       fail-closed 拒绝（不会悄悄降级成 reference）。
+#
+# 切换前提（docs/TASKS.md · CORE-V3-K3-AUTHORITY-SWITCH）：
+# 事件内核覆盖全部策略执行路径 + reference 事件产物补 run 记账。未满足前
+# 把这里改成 k3_after，正常策略 run 会失败而不是产出错误权威。
+# env 覆盖：ENGINE_AUTHORITY_PHASE（配置项优先）。
+engine:
+  authority_phase: k3_before

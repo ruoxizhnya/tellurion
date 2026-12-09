@@ -146,6 +146,12 @@ var engineFieldWhitelist = []string{
 	// 组合链产出的 Target/RebalanceDecision 属于 run 私有数据，归 runContext，
 	// 不挂在 Engine 上 —— 与 modelDecider / riskRulesProvider 同型。
 	"portfolioChainMode", "portfolioChain",
+	// CORE-V3-K3-AUTHORITY-SWITCH（2026-12-09）：权威阶段是**部署级只读声明**
+	// （engine.authority_phase / ENGINE_AUTHORITY_PHASE，默认 k3_before）。
+	// 它不随 run 变化，也不持任何 run 状态：只是决定「哪个引擎的产物能写
+	// run 账本」的装配期闸门；真正的权威判定仍在写入口按阶段现算。
+	// 与 modelDecider / portfolioChainMode 同型，故不进 engineSeedFields。
+	"authorityPhase",
 	// 种子（run 各拷一份）
 	"cache", "factor", "fundamentals", "dailyBasic", "listing", "intraday",
 	// 进程级

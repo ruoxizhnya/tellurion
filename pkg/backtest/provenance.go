@@ -350,6 +350,17 @@ func (e *Engine) recordRunProvenance(
 		return err
 	}
 
+	// K3 权威闸（ADR-044 D1/D6）：只有当前阶段的权威引擎产物能写 run 账本。
+	// k3_before 下日频引擎通过；k3_after 下日频引擎在这里被明确拒绝，
+	// 而不是悄悄把产物降级成 reference（D6 禁止两套权威并行）。
+	if err := e.validateRunAuthority(rec.Kernel); err != nil {
+		logger.Error().Err(err).
+			Str("kernel", rec.Kernel).
+			Str("authority_phase", string(e.AuthorityPhase())).
+			Msg("run engine is not authoritative in the configured phase — refusing to write the run ledger")
+		return err
+	}
+
 	// V-25.P2：影子对照的口径锁在这里生产 —— 与 run_spec_hash 同一份生效值。
 	// 只有显式注入 sink 的调用方（orchestration worker）才会走到这里；锁不出来的
 	// run 不能带着「未定义口径」跑完再上报（那会让上游闸门拿不到同口径证明）。

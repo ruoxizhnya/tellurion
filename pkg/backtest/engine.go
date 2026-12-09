@@ -257,6 +257,13 @@ type Engine struct {
 	// 经 WithSignalProvider 注入远程/自定义实现（阶段 2 起）。
 	signalProvider strategy.SignalProvider
 
+	// authorityPhase 是 ADR-044 §6 的部署级权威阶段（K3 权威切换开关）。
+	// 空串按 k3_before 处理（日频引擎权威，与既有生产行为一致）。切到
+	// k3_after 后，只有事件内核产物能写权威 run 账本；日频引擎 run 在
+	// recordRunProvenance 处被明确拒绝（fail-closed，不悄悄降级为 reference）。
+	// 切换前提是事件内核覆盖全部策略执行路径（docs/TASKS.md 挂起条件）。
+	authorityPhase AuthorityPhase
+
 	// router 是规范层透明路由（D1 产物，pkg/marketdata）。
 	//
 	// D6 日内快照预加载的唯一取数通道：warmIntradayIfNeeded 在回测
@@ -470,6 +477,13 @@ func NewEngine(v *viper.Viper, provider marketdata.Provider, logger zerolog.Logg
 	executionBridge := NewExecutionBridge(componentLogger)
 	executionBridge.Set(executionService)
 
+	// K3 权威阶段：默认 k3_before（既有生产行为）。非法取值直接拒起，
+	// 不回落到默认 —— 回落等于悄悄决定「谁权威」。
+	authorityPhase, err := AuthorityPhaseFromConfig(v)
+	if err != nil {
+		return nil, err
+	}
+
 	// P1-18 (ADR-020): 默认 LRU 1000 容量,防止长跑场景下无界增长 OOM。
 	// 测试或生产可用 WithStateStore(NoopStateStore) 注入自定义实现。
 	stateStore := NewLRUStateStore(DefaultStateStoreCapacity)
@@ -485,7 +499,12 @@ func NewEngine(v *viper.Viper, provider marketdata.Provider, logger zerolog.Logg
 		executionBridge: executionBridge,
 		rng:             rng,
 		monitorDetector: monitor.NewTwoWindowDriftDetector(),
+		authorityPhase:  authorityPhase,
 	}
+	componentLogger.Info().
+		Str("authority_phase", string(authorityPhase)).
+		Str("authoritative_engine", string(authorityPhase.AuthoritativeEngine())).
+		Msg("engine authority phase resolved")
 	// QT-12：准入闸默认开（并发上限 min(GOMAXPROCS,4) + 内存预算）。
 	eng.admission = newRunAdmission(admissionFromViper(v), nil)
 	return eng, nil
@@ -782,6 +801,12 @@ func (e *Engine) RunBacktestWithIdentity(
 	ctx context.Context, req BacktestRequest, identity RunIdentity,
 ) (*BacktestResponse, error) {
 	if err := ValidateRunIdentity(identity); err != nil {
+		return nil, err
+	}
+
+	// K3 权威闸（预检）：k3_after 下日频引擎 run 在入口就拒绝，不等跑完再拒。
+	// 与 recordRunProvenance 的写入口闸形成双保险（无 sink 的部署同样拦得住）。
+	if err := e.validateRunAuthority(req.EffectiveKernel()); err != nil {
 		return nil, err
 	}
 	startDate, endDate, err := e.parseBacktestDateRange(ctx, req)
