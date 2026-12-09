@@ -110,6 +110,14 @@ func newWASMSignalProvider(artifact WASMArtifact, shardCfg wasmShardConfig, logg
 	return &wasmSignalProvider{artifact: artifact, shardCfg: shardCfg, logger: logger, audit: audit}
 }
 
+// NewWASMSignalProvider 供装配层（事件内核的策略宿主）复用同一 wasm 实现。
+//
+// 分片预算用默认值：事件内核按日推进、不并行分片，symbol scope 的一次性
+// 分片跑仍按默认预算（512 MiB / 64 MiB）执行。
+func NewWASMSignalProvider(a WASMArtifact, logger zerolog.Logger, audit sandbox.AuditSink) strategy.SignalProvider {
+	return newWASMSignalProvider(a, wasmShardConfig{}, logger, audit)
+}
+
 // Stateful 声明为有状态：会话随 run 开关（QT-14 强制实现 SessionLifecycle）。
 func (p *wasmSignalProvider) Stateful() bool { return true }
 

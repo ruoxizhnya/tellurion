@@ -17,11 +17,11 @@ package wiring
 //     权重即 fail-closed。未出现的标的不改变目标 —— 与静态 `SignalWeight` 的
 //     「一直生效直到被覆盖」同语义，避免「策略今天没说话」被读成「清仓」。
 //
-// 覆盖范围（K3 切片 B/E）：纯行情策略（只读 OHLCV + Portfolio）与需要
+// 覆盖范围（K3 切片 B/E + C4b）：纯行情策略（只读 OHLCV + Portfolio）与需要
 // 基本面 / 估值 / 因子 / 日内数据面的策略（快照从同一 store 与同一 Router
-// 预热，口径对齐批式引擎）。WASM 供给未接入，装配期按接口能力探测并
-// fail-closed 点名缺口 —— 不把「缺数据」跑成一份看起来正常的结果。补齐见
-// TASKS 的 `CORE-V3-K3-AUTHORITY-SWITCH` 剩余项。
+// 预热，口径对齐批式引擎）。WASM 供给按**请求级制品**接入（ctx 里的
+// `backtest.WASMArtifact`，由回测入口过资产闸后注入）：同名时跳过注册表
+// 探测，直接跑制品字节；其余缺口仍在装配期 fail-closed 点名。
 //
 // 另两条如实登记的口径：
 //   - `IndexCode` 的区间成分展开与批式引擎同口径 fail-loud（成分读面归数据
@@ -86,6 +86,11 @@ type strategySignalSource struct {
 	provider     *strategy.LocalSignalProvider
 	strategyName string
 
+	// wasm 非 nil = 本 run 由请求级 wasm 制品供给信号（C4b）。此时 provider
+	// 为 nil：wasm 没有 Weight() 换算路径，信号必须自带 target_weight
+	// （ABI v2 的 emit_target2 恒带），缺了就是 fail-closed。
+	wasm strategy.SignalProvider
+
 	axis        []time.Time
 	runUniverse []string
 
@@ -133,6 +138,11 @@ func newStrategySignalSource(ctx context.Context, bars event.BarSource, intraday
 	if len(runBars) == 0 {
 		return nil, nil, fmt.Errorf("event_kernel: 策略 %q 在 %s..%s 没有可取行情",
 			req.Strategy, req.StartDate, req.EndDate)
+	}
+	// CORE-AI-GEN-WASM-CARRIER C4b：请求级 wasm 制品同名 ⇒ 走 wasm 宿主。
+	// 不探测注册表原型：AI 生成的策略没有本地 Go 实现，探测只会把它拒掉。
+	if artifact, ok := backtest.WASMArtifactFrom(ctx); ok && artifact.Name == req.Strategy {
+		return newWASMStrategySignalSource(ctx, req, runBars, artifact, logger)
 	}
 	needs, err := probeStrategyHost(req.Strategy)
 	if err != nil {
@@ -207,25 +217,115 @@ func newStrategySignalSource(ctx context.Context, bars event.BarSource, intraday
 	return src, release, nil
 }
 
+// newWASMProvider 是可替换的 wasm 供给工厂：生产即
+// `backtest.NewWASMSignalProvider`，测试替换成 stub 以便在不构造真 wasm
+// 字节的前提下验证宿主接线（BeginRun/EndRun 成对、ctx 制品交给工厂）。
+var newWASMProvider = backtest.NewWASMSignalProvider
+
+// newWASMStrategySignalSource 构造一次 wasm run 的策略信号源并打开会话。
+//
+// 与注册表路径共用同一份「按日累积行情 + 持久目标权重」语义，差别只有两点：
+//   - 策略定义来自制品本身（ABI v2 market scope），不查注册表、不探测数据面；
+//   - 分片预算用默认值（事件内核按日推进，不并行分片）。
+func newWASMStrategySignalSource(
+	ctx context.Context, req cengine.BacktestRequest, runBars []market.MarketBar,
+	artifact backtest.WASMArtifact, logger zerolog.Logger,
+) (event.SignalSource, func(), error) {
+	start, err := time.Parse(routeDateLayout, req.StartDate)
+	if err != nil {
+		return nil, nil, fmt.Errorf("event_kernel: start_date=%q 不是 %s: %w", req.StartDate, routeDateLayout, err)
+	}
+	end, err := time.Parse(routeDateLayout, req.EndDate)
+	if err != nil {
+		return nil, nil, fmt.Errorf("event_kernel: end_date=%q 不是 %s: %w", req.EndDate, routeDateLayout, err)
+	}
+	params, err := backtest.ResolveStrategyParams(req.Strategy, req.StrategyParams)
+	if err != nil {
+		return nil, nil, fmt.Errorf("event_kernel: 策略 %q 的生效参数解析失败: %w", req.Strategy, err)
+	}
+	grouped, runUniverse, axis := groupBarsBySymbol(runBars)
+	if len(runUniverse) == 0 {
+		return nil, nil, fmt.Errorf("event_kernel: 策略 %q 的 bar 流为空，无法构造票池", req.Strategy)
+	}
+	// wasm 路径没有 event.BarSource（行情已在 runBars 里），Turnover /
+	// TradeDays 保持 nil（缺失 ≠ 0）。
+	extras := map[string]map[string]market.OHLCV(nil)
+
+	runID := req.RunID
+	if runID == "" {
+		runID = fmt.Sprintf("eventref-%s-%s-%s", req.Strategy, req.StartDate, req.EndDate)
+	}
+
+	provider := newWASMProvider(artifact, logger, nil)
+	lifecycle, ok := provider.(strategy.SessionLifecycle)
+	if !ok {
+		return nil, nil, fmt.Errorf("event_kernel: wasm 供给未实现 SessionLifecycle，拒绝在没有会话边界的情况下执行策略 %q", req.Strategy)
+	}
+	// symbol scope（ABI v1 / 声明 symbol）在 BeginRun 里一次性跑完全部分片，
+	// 需要整段行情；market scope 忽略该字段。
+	if err := lifecycle.BeginRun(ctx, strategy.RunMeta{
+		RunID:       runID,
+		Strategy:    req.Strategy,
+		Params:      params,
+		Start:       start,
+		End:         end,
+		Universe:    runUniverse,
+		RunUniverse: runUniverse,
+		Axis:        axis,
+		MarketData:  ohlcvBySymbol(runBars),
+	}); err != nil {
+		return nil, nil, fmt.Errorf("event_kernel: wasm 策略 %q 会话开启失败: %w", req.Strategy, err)
+	}
+
+	src := &strategySignalSource{
+		wasm:         provider,
+		strategyName: req.Strategy,
+		axis:         axis,
+		runUniverse:  runUniverse,
+		bars:         grouped,
+		cursor:       make(map[string]int, len(grouped)),
+		history:      make(map[string][]domain.OHLCV, len(grouped)),
+		targets:      make(map[string]float64),
+		extras:       extras,
+		logger:       logger,
+	}
+	release := func() {
+		if err := lifecycle.EndRun(context.Background(), runID); err != nil {
+			logger.Warn().Err(err).Str("strategy", req.Strategy).Str("run_id", runID).
+				Msg("event_kernel: wasm 策略宿主会话关闭失败（实例状态可能未被清理）")
+		}
+	}
+	return src, release, nil
+}
+
 // SignalsFor 实现 `event.SignalSource`：当日累积行情 → 策略信号 → 持久目标权重。
 func (s *strategySignalSource) SignalsFor(ctx context.Context, snap event.PortfolioSnapshot) (map[string]float64, error) {
 	day := dayOf(snap.Date)
 
-	// 日内供给按回放日绑定：策略只能看到当日分钟 bar（与批式引擎
-	// setIntradayProvider 同节奏）。快照为空表示本 run 没接日内数据，
-	// 策略用到特征时会明确失败，不塞一个空 provider 假装有数据。
-	if s.intradaySnapshot != nil {
-		s.provider.SetIntradayProvider(backtest.NewSnapshotIntradayProvider(s.intradaySnapshot, day))
-	}
-
 	marketData, universe := s.accumulate(day)
-	signals, err := s.provider.Signals(ctx, strategy.Scope{
+	scope := strategy.Scope{
 		Strategy:    s.strategyName,
 		RunUniverse: s.runUniverse,
 		Universe:    universe,
 		MarketData:  marketData,
 		Portfolio:   portfolioFromSnapshot(snap),
-	}, day)
+	}
+
+	var signals []strategy.Signal
+	var err error
+	if s.wasm != nil {
+		// wasm 视角：ABI 自带「不动」语义（权重 -1 不发声），未发声的标的
+		// 保持原目标（与注册表路径的持久目标一致）。
+		signals, err = s.wasm.Signals(ctx, scope, day)
+	} else {
+		// 日内供给按回放日绑定：策略只能看到当日分钟 bar（与批式引擎
+		// setIntradayProvider 同节奏）。快照为空表示本 run 没接日内数据，
+		// 策略用到特征时会明确失败，不塞一个空 provider 假装有数据。
+		if s.intradaySnapshot != nil {
+			s.provider.SetIntradayProvider(backtest.NewSnapshotIntradayProvider(s.intradaySnapshot, day))
+		}
+		signals, err = s.provider.Signals(ctx, scope, day)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -321,6 +421,12 @@ func (s *strategySignalSource) targetWeightFor(sig strategy.Signal, totalValue f
 	}
 	// 方向 + Strength 类信号（momentum / mean_reversion / expression 等）：
 	// 权重公式来自策略实例自己（`Weight`），宿主只负责边界校验。
+	//
+	// wasm 供给（C4b）没有 Weight() 换算路径：ABI v2 的 emit_target2 恒带
+	// target_weight，走到这里说明信号违反 ABI —— fail-closed，不猜仓位。
+	if s.provider == nil {
+		return 0, false, fmt.Errorf("wasm 供给没有 Weight() 换算路径：信号必须自带 %q（ABI v2 emit_target2）", targetWeightKey)
+	}
 	w, err := s.provider.WeightFor(s.strategyName, sig, totalValue)
 	if err != nil {
 		return 0, false, err

@@ -10,6 +10,7 @@ package backtest
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	cdom "github.com/ruoxizhnya/tellurion-contracts/domain"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"tellurion/pkg/domain"
+	"tellurion/pkg/strategy"
 )
 
 func TestRunScopedWASMArtifactOverridesEngineMap(t *testing.T) {
@@ -121,4 +123,47 @@ func TestRunScopedWASMArtifactDrivesRealBacktest(t *testing.T) {
 		}
 	}
 	require.GreaterOrEqual(t, buys, 2, "ctx-injected artifact must produce the layered buys")
+}
+
+// TestExportedWASMProviderServesEventHostSignals 钉住 C4b 导出的构造器：
+// 事件内核宿主拿到的是**同一个** wasm 实现（ABI 语义、target_weight 键都一致）。
+// 宿主装配层的接线另有 wiring 侧的替身用例。
+func TestExportedWASMProviderServesEventHostSignals(t *testing.T) {
+	const name = "host-wasm-probe"
+	axis := make([]time.Time, qt26Days)
+	for i := range axis {
+		axis[i] = provenanceTestStart.AddDate(0, 0, i)
+	}
+	p := NewWASMSignalProvider(WASMArtifact{
+		Name:  name,
+		Bytes: qt26LayeredArtifact(),
+		ABI:   contracts.HostAbiV2,
+		Scope: contracts.ScopeMarket,
+	}, zerolog.Nop(), nil)
+	lc, ok := p.(strategy.SessionLifecycle)
+	require.True(t, ok, "exported provider must keep the session lifecycle")
+	require.NoError(t, lc.BeginRun(context.Background(), strategy.RunMeta{
+		RunID:       name,
+		Strategy:    name,
+		RunUniverse: []string{"600000.SH"},
+		Axis:        axis,
+	}))
+	t.Cleanup(func() { _ = lc.EndRun(context.Background(), name) })
+
+	scope := strategy.Scope{
+		Strategy:    name,
+		RunUniverse: []string{"600000.SH"},
+		Universe:    []string{"600000.SH"},
+	}
+	for i := 0; i < 5; i++ {
+		signals, err := p.Signals(context.Background(), scope, axis[i])
+		require.NoError(t, err)
+		require.Empty(t, signals, "artifact emits nothing before t=5")
+	}
+	signals, err := p.Signals(context.Background(), scope, axis[5])
+	require.NoError(t, err)
+	require.Len(t, signals, 1, "t=5 must emit one target weight")
+	w, ok := signals[0].Metadata[signalMetaTargetWeight].(float64)
+	require.True(t, ok, "host reads target_weight from signal metadata")
+	require.InDelta(t, 0.05, w, 1e-9)
 }
