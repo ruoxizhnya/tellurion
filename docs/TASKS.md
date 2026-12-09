@@ -24,6 +24,24 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
 
 > 本节 = 本轮（2026-11-11）台账重整时登记的遗留边界。此前 74 张已收口单的正文与施工记录全部在归档文件里，本文件不再镜像。
 
+### CORE-AI-GEN-WASM-CARRIER · AI 生成源码的载体口径收敛（文档已订正；两级台阶未接通）[P2] ⬜
+
+> 来源：2026-12-10 主任质询「Go 与 WASM 为什么两个都有，像多次设计遗留」。本轮只统一口径，不动运行时。
+
+- **现状（已文档化）**：策略载体是「一条主线、两个台阶」——dsl（表达式，YAML → `ExpressionStrategy`，不编译）
+  与 wasm（Go 源语言 → TinyGo → `.wasm` → wazero 沙箱）。Go 源码不是草稿，是 wasm 台阶的源语言；
+  「不执行」只指不原生加载（禁 `plugin.Open`）。口径已同步 `AGENTS.md` §1、`docs/SPEC.md` §策略执行载体、
+  `tellurion-agent:pkg/ai/prompts.go` 注释。
+- **两处未收敛（本单要做）**：① 生成侧 `go build` 校验的是 core `strategy.Strategy` 形状，而 TinyGo 编译目标是
+  `//go:wasmexport OnBar` + host imports 形状 —— 双语法，过前者不保证过后者；② AI 生成的默认
+  `strategy_asset.carrier=dsl`（2026-10-25 裁决⑩「仅 L3 才 wasm」）与生成物是 Go 源码错配，生产链路里两级未接通。
+- **约束与非目标**：不改 ADR-024「不原生执行」结论；不为让校验通过放宽沙箱白名单；`carrier` 变更须三仓同步
+  （core 文档 / agent 提示词与 `config/ai-service.yaml` / strategy 编译面）；本单**不含**运行时实现，只登记口径与验收。
+- **验收（待施工单定稿）**：同一份生成源码在「生成侧校验」与「资产服务编译」两处得到同一可编译结论；
+  `carrier` 与源码形状一致；补一条「形状错配 ⇒ 注册即拒」的破坏验证。
+- **边界**：跨 `core` / `tellurion-agent` / `tellurion-strategy` 三仓；施工期按仓拆单。
+
+
 ### CORE-V3-TESTPLAN-COVERAGE · G2/G6–G11 用例补齐与计划 v0.2.0 [P0] ✅ 2026-12-09
 
 > 档 G2–G11（V3 系统级验收）· 来源：2026-12-08 V3 收口报告 §4「G2、G6–G11 未写入计划，报告不得对它们作任何结论」。

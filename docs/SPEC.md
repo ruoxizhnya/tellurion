@@ -60,6 +60,7 @@ verified-by: 2026-11-30 文档复核（1.x 退役口径清理：factor_cache 历
 >   「**可校准，不是准确**」目标
 > - 新增 §策略执行载体（ADR-024）：执行载体是 YAML → `ExpressionStrategy`，
 >   LLM 生成的 Go 代码只是 artifact（不加载、不执行），不做 `plugin.Open`
+>   （2026-12-10 口径订正：不**原生**加载；源码是 wasm 台阶的源语言，见 §策略执行载体）
 > - 保留 ADR-022 中**经 ADR-023 明确承接**的三件事：单一数据面、内容坐标证据、
 >   按数据性质分区（A-E）
 > - ⚠️ **层号已改**：旧版用 ADR-022 的 `L0 = 数据面`；ADR-023 是 `L1 = 数据层`。
@@ -290,11 +291,20 @@ citation = { source, dataset, key, as_of, content_hash }
 | 约束 | 内容 |
 |---|---|
 | **执行载体** | YAML → `ExpressionStrategy`（确定性引擎）。人能审阅能改；同样输入永远得到同样的起点 |
-| **LLM 生成的 Go 代码** | 降级为**可审阅 artifact** —— 继续生成、继续真编译校验，留在 `result.GeneratedCode` / `result.BuildError` 里给人看，但**不加载、不执行** |
+| **LLM 生成的 Go 代码** | **不原生加载、不执行**（禁 `plugin.Open`）；继续生成、继续真编译校验，留在 `result.GeneratedCode` / `result.BuildError` 里给人看。它是 **策略载体 wasm 台阶的源语言**：登记为资产（`carrier=wasm`）后由 `tellurion-strategy` 用 TinyGo 编成 `.wasm`，再由 `pkg/sandbox/wasm` 沙箱执行（能力白名单） |
 | **代码生成失败不阻断实验** | 它失败时 pipeline 不再 fail（回测压根不用那段代码）。此前会让整个 pipeline 失败 |
 | **不做 `plugin.Open`** | Windows 不支持 `-buildmode=plugin`；依赖版本须逐字节一致；且「让 LLM 写代码再动态加载」= AI 造仪器，与 ADR-023 冲突。**ADR-001 的插件机制保留** —— 它服务人工编写、需要热插拔的策略，与「AI 生成代码」是两回事 |
 | **给不出默认表达式的意图** | `value` / `quality` 要的是 PE / PB / ROE，而表达式引擎只暴露 OHLCV → **明确失败**，不套一个无关的价格表达式（那会跑出看似像样、实则答非所问的回测数字，比失败更糟）。见 TASKS P2-12 |
 | **参数如何进入载体** | 见 [ADR-024](adr/adr-024-expression-as-execution-target.md) §补充（2026-09-17，P1-2b） |
+
+> **策略载体是「一条主线、两个台阶」（2026-12-10 口径订正）**：
+> **dsl** = 表达式（YAML → `ExpressionStrategy`，不编译）与 **wasm** = Go 源语言 → TinyGo → `.wasm` → wazero
+> 沙箱。Go 源码不是「没用的草稿」，它是 wasm 台阶的源语言；「不执行」只指**不原生加载二进制**。
+> **两处已知缺口（未收敛，见 `docs/TASKS.md` → `CORE-AI-GEN-WASM-CARRIER`）**：
+> ① 生成侧 `go build` 校验的是 core `strategy.Strategy` 形状，而 TinyGo 编译目标是
+> `//go:wasmexport OnBar` + host imports 形状 —— 双语法，过前者不保证过后者；
+> ② AI 生成的默认 `strategy_asset.carrier` 仍是 `dsl`（2026-10-25 裁决⑩「仅 L3 才 wasm」），
+> 与生成物是 Go 源码错配，生产链路里两级台阶尚未接通。
 
 > **估值字段按可用日接入**：倍数非正一律 NaN（PE 为负是亏损不是便宜）；
 > 无财报数据时用 pe **必须报错**，不能返 0。
@@ -3493,7 +3503,8 @@ GET  /api/pipeline/jobs/:id       - Get specific pipeline job result
 
 > ⚠️ 第 3~5 步的语义由 [ADR-024](adr/adr-024-expression-as-execution-target.md) 定：
 > 回测跑的是**表达式引擎算出来的信号**，不是 LLM 写的 Go 代码；代码继续生成、
-> 继续真编译校验，但**不加载、不执行**，失败也不让整个 pipeline 变 `failed`。
+> 继续真编译校验，但**不原生加载**（禁 `plugin.Open`）——它是 wasm 台阶的源语言，
+> `carrier=wasm` 时由 TinyGo 编译后进沙箱执行；失败也不让整个 pipeline 变 `failed`。
 > 详见 §策略执行载体。`value` / `quality` 类意图给不出默认表达式 →
 > **明确失败**，不套一个无关的价格表达式。
 
@@ -4331,7 +4342,8 @@ optimization:             # → OptimizationConfig（可省）
 # ── 执行载体（ADR-024）──────────────────────────────────────────
 # expression 段映射到 expression.ExpressionStrategyConfig。有它，
 # LoadStrategy 才产出 ExpressionStrategy —— 这是「YAML → 确定性底座」
-# 那条路的入口；LLM 生成的 Go 代码只是可审阅 artifact，不加载、不执行。
+# 那条路的入口；LLM 生成的 Go 代码原生不加载，它是 wasm 台阶的源语言
+# （TinyGo 编译后进沙箱），与 expression 是同一「策略载体」的两个台阶。
 expression:
   signal:
     expression: "cs_rank(close) > 0.8"   # 有非空值即触发 ExpressionStrategy

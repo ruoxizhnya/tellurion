@@ -87,7 +87,10 @@
 
 - 产品定义 → `tellurion-docs:docs/PRODUCT.md`；设计原则 → `tellurion-docs:docs/VISION.md`
 - **执行载体是表达式**（ADR-024）：`自然语言 → intent → YAML → ExpressionStrategy → 回测`；
-  LLM 生成的 Go 代码只做**编译校验**并留在 `result.GeneratedCode` / `result.BuildError` 里给人看，**不加载、不执行**。
+  LLM 生成的 Go 代码**不原生加载、不执行**（禁 `plugin.Open`），编译校验结果留在 `result.GeneratedCode` /
+  `result.BuildError` 里给人看。它是**策略载体 wasm 台阶的源语言**：登记为资产后由 `tellurion-strategy`
+  的 TinyGo 编译成 `.wasm`，再由 `pkg/sandbox/wasm` 沙箱执行（能力白名单）；简单策略走 dsl 台阶（表达式，不编译）。
+  两级台阶与已知缺口见 [`docs/SPEC.md`](docs/SPEC.md) §策略执行载体。
   **不做 `plugin.Open`**（Windows 不支持 `-buildmode=plugin`，本地无法验证的加载路径不配当主链路）。
 - 本仓语言 / 工具链 / 构建命令见 §5；服务拓扑与端口见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §1 / §6。
 
