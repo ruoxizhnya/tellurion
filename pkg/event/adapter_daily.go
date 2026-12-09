@@ -12,6 +12,7 @@ package event
 // 权威指标（K3 前事件内核只作对照，ADR-044 D6）。
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -27,6 +28,41 @@ import (
 	"tellurion/pkg/portfolio"
 	"tellurion/pkg/tradingrule"
 )
+
+// PortfolioSnapshot 是事件内核在每个交易日决策前提供给信号源的只读组合视图。
+//
+// 它是**副本**：信号源改它不影响内核状态。`Prices` 只含当日有可交易 bar 的
+// 标的（当日收盘价）；`Positions` 是 symbol → 持仓数量（无持仓的标的不出现）。
+type PortfolioSnapshot struct {
+	// Date 是当前交易日（UTC 零点）。
+	Date time.Time
+	// Cash 是决策前的现金。
+	Cash float64
+	// TotalValue 是按当日收盘估值后的总权益（现金 + 持仓市值）。
+	TotalValue float64
+	// Positions 是 symbol → 持仓数量。
+	Positions map[string]float64
+	// Prices 是 symbol → 当日收盘价。
+	Prices map[string]float64
+}
+
+// SignalSource 是事件内核的按日目标权重供给端口（K3 切片 A）。
+//
+// 语义与静态 `engine.SignalWeight` 一致：返回 map 即「当日生效的目标权重」，
+// 每个标的至多一条；未出现的持仓标的按权重 0 处理（清仓，受 T+1 约束）。
+// 权重必须 ∈ [0,1]，越界 / NaN / 空 symbol 一律报错——不做截断或跳过。
+type SignalSource interface {
+	SignalsFor(ctx context.Context, snap PortfolioSnapshot) (map[string]float64, error)
+}
+
+// staticSource 把冻结的 `engine.SignalWeight` 序列适配成按日信号源。
+type staticSource struct {
+	series map[string][]weightPoint
+}
+
+func (s staticSource) SignalsFor(_ context.Context, snap PortfolioSnapshot) (map[string]float64, error) {
+	return activeWeights(s.series, snap.Date), nil
+}
 
 // DailyConfig 是日频适配器的输入参数。
 type DailyConfig struct {
@@ -62,16 +98,35 @@ type weightPoint struct {
 // 日期 ≥ as_of 的 bar 起算）；晚于该标的后续信号的 as_of 时被覆盖。权重 ∈ [0,1]，
 // 视为组合层面的目标占比。
 func RunDaily(bars []market.MarketBar, signals []cengine.SignalWeight, cfg DailyConfig) (DailyResult, error) {
+	series, err := parseSignals(signals)
+	if err != nil {
+		return DailyResult{}, err
+	}
+	return runDaily(context.Background(), bars, staticSource{series: series}, cfg)
+}
+
+// RunDailyWithSource 用逐日信号源推进事件内核（K3 切片 A）。
+//
+// 与 RunDaily 走同一段推进实现，唯一差别是「每天的目标权重从哪来」：信号源
+// 每个交易日被调用一次（按日期升序），拿到当日收盘估值后的组合快照。
+// src 为 nil 直接拒绝——没有信号源时只会静默跑成一条现金曲线。
+func RunDailyWithSource(ctx context.Context, bars []market.MarketBar, src SignalSource, cfg DailyConfig) (DailyResult, error) {
+	if src == nil {
+		return DailyResult{}, fmt.Errorf("event: RunDailyWithSource 需要非 nil 的信号源")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return runDaily(ctx, bars, src, cfg)
+}
+
+// runDaily 是两条入口共用的推进实现。
+func runDaily(ctx context.Context, bars []market.MarketBar, src SignalSource, cfg DailyConfig) (DailyResult, error) {
 	if cfg.InitialCapital <= 0 {
 		return DailyResult{}, fmt.Errorf("event: initial_capital 必须 > 0，得到 %v", cfg.InitialCapital)
 	}
 	feesCfg := cfg.Fees
 	feesCfg.ApplyDefaults()
-
-	series, err := parseSignals(signals)
-	if err != nil {
-		return DailyResult{}, err
-	}
 
 	ordered := append([]market.MarketBar(nil), bars...)
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -107,7 +162,18 @@ func RunDaily(bars []market.MarketBar, signals []cengine.SignalWeight, cfg Daily
 		}
 
 		_, totalValue := port.MarkToMarket(lastPrice)
-		active := activeWeights(series, dayTime)
+
+		snap := portfolioSnapshot(dayTime, port, closePrices, totalValue)
+		active, err := src.SignalsFor(ctx, snap)
+		if err != nil {
+			return DailyResult{}, fmt.Errorf("event: %s 取信号失败: %w", dayTime.UTC().Format("2006-01-02"), err)
+		}
+		if active == nil {
+			active = map[string]float64{}
+		}
+		if err := validateWeights(active); err != nil {
+			return DailyResult{}, err
+		}
 
 		matcher := NewMatcher(FillConfig{
 			PriceLimit:      cfg.Fill.PriceLimit,
@@ -312,4 +378,40 @@ func copyPrices(in map[string]float64) map[string]float64 {
 		out[k] = v
 	}
 	return out
+}
+
+// portfolioSnapshot 构造当日决策前的组合快照（深拷贝，信号源改动不回流）。
+func portfolioSnapshot(day time.Time, port *Portfolio, closePrices map[string]float64, totalValue float64) PortfolioSnapshot {
+	positions := make(map[string]float64, len(port.holds))
+	for _, sym := range port.Symbols() {
+		positions[sym] = port.Qty(sym)
+	}
+	return PortfolioSnapshot{
+		Date:       day,
+		Cash:       port.Cash(),
+		TotalValue: totalValue,
+		Positions:  positions,
+		Prices:     copyPrices(closePrices),
+	}
+}
+
+// validateWeights 校验目标权重：symbol 非空、权重 ∈ [0,1] 且非 NaN/Inf。
+//
+// 按 symbol 升序校验，错误消息与 map 迭代序无关（同一输入两次 run 报同一条）。
+func validateWeights(weights map[string]float64) error {
+	symbols := make([]string, 0, len(weights))
+	for sym := range weights {
+		symbols = append(symbols, sym)
+	}
+	sort.Strings(symbols)
+	for _, sym := range symbols {
+		w := weights[sym]
+		if sym == "" {
+			return fmt.Errorf("event: 信号源的权重表含空 symbol")
+		}
+		if math.IsNaN(w) || math.IsInf(w, 0) || w < 0 || w > 1 {
+			return fmt.Errorf("event: 信号源 symbol=%q 的 weight=%v 不在 [0,1]", sym, w)
+		}
+	}
+	return nil
 }
