@@ -2083,6 +2083,15 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
 - **破坏验证（独立 worktree `%TEMP%\wt-model-skip`，2/2 红后逐字节还原）**：M1 删 `decideModelAtRunStart` 的「空票池跳过」分支 ⇒ `TestDecideModelAtRunStartSkipsEmptyStockPool` 红（「空票池不得产生推理调用，实际 1 次」）；M2 `serving.ServingID` 不回填 ⇒ `TestLoadModelHostFallsBackToBaseline` 红（「serving_id 必填」）。还原后 `pkg/bootstrap/model.go` SHA256 = `545BDC4799C790078BCACEBC21DC19BA7328FFD2A2CE7F5B1FF0A788C2101BDF`、`pkg/backtest/model_decider.go` SHA256 = `1791D07928EC0C696F0465A6A8BC219A36D6812099D3273C827E7D17B6385138`（与改坏前一致），复跑绿，worktree 已删除。
 - **未做 / 未验证**：未上真栈（无隔离栈 + 无模型制品，交接条件不变）；未跑 CI；未跨仓联调；真启用 `model.enabled=true` 的部署仍需一个真实制品（今天只有基线可执行，启动日志会 WARN 说明）。
 
+### X-QA-HOMELAB-FOLLOWUPS · QA 集群（Ubuntu + k3s，GitOps/Terraform）收尾项 [P2] ⏸ 2026-12-11
+
+- **① 目标**：把 homelab QA 环境（`192.168.0.102` 单节点 k3s、`rx-dev-s/k8s-gitops` + `rx-dev-s/homelab-terraform`）当前**已知但未收口**的运维与验证缺口逐项记账，每项都有可机械判定的完成条件；不把「零件齐了」当成「通电路了」。
+- **② 上下文**：QA 栈已跑通（11 个工作负载 Running，同步 / 异步回测 200，`e2e/tests` 9/9 PASS）。以下缺口都是 2026-12-11 试点中观察到的真实状态，不是推测：① `GITOPS_PAT` 是带过期时间的 PAT，过期后 8 个仓的 `deploy-qa.yml` 会在「Update Manifest and Push」步失败，而镜像其实已推成功（症状是清单停在旧 tag，容易误判成 ArgoCD 坏了）；② `homelab-terraform` 用 `local` backend，state 在 `/home/ruoxi/tf-state/homelab.tfstate`，无锁（靠 workflow `concurrency` 串行）、无备份；③ PostgreSQL 数据只在 `postgres-0` 的 local-path PVC 上，单节点、无备份；④ `QA_E2E_ADMIN_TOKEN`（role=admin）长期驻留在 `qa-app-secrets`；⑤ ai-service 只验过 `/healthz`，四族 AI 路由（core 纯反代）未做业务级验证；⑥ analytics 只验过 `/healthz`，对已完成 run 的指标读取链路未做业务级验证；⑦ UI（`tellurion-ui`）的 nginx 把 `/api` 反代到 `analysis-service:8085`，集群里该名字必须可解析（现有 Service 名是 `analysis-service-svc`），且同源链路未验收。
+- **③ 要求**：① 建立 PAT 到期提醒，或换 Deploy Key / GitHub App 这类不随个人账号过期的凭证；且 `GITOPS_PAT` 失效时 CI 必须**显式红**，不能「镜像推成功、清单没改」；② 给 tfstate 加定期备份（含一次恢复演练记录）；③ 给 postgres 加定时 `pg_dump`（落到非 PVC 路径或外部存储），含一次恢复演练；④ 决定 `QA_E2E_ADMIN_TOKEN` 去留——要么改为跑 e2e 时临时 mint（不进长期 secret），要么在风险登记里明确接受；⑤ ai-service 至少一条真实路由的端到端判据（请求 → 上游反代 → 响应形状）；⑥ analytics 对已完成 run 的指标读取与 core 同源核对；⑦ UI 部署后补「nginx `/api` → `analysis-service:8085`」同源链路验收（页面 200 + 一次真实 `/api` 调用 200）。
+- **④ 约束与非目标（不做什么）**：不改 QA 的 GitOps 形态（ArgoCD 仍是唯一同步入口，禁止手工 `kubectl edit/patch`）；不新建第二套 registry / 第二份清单真相；不为收尾引入付费服务；不写「只跑一次、坏了没人知道」的备份脚本——每项都必须有可判定的检查。
+- **⑤ 验收（可机械执行）**：① 让 `GITOPS_PAT` 失效后跑一次 `deploy-qa.yml`，期望「Update Manifest」步红且日志点名 token 失效（或换凭证后连跑 3 次绿）；② `ls /home/ruoxi/tf-state/backups/` 有按日文件，且从备份 `terraform plan` 无 drift；③ `pg_dump` 产物存在且 `pg_restore --list` 能读出表；④ `kubectl -n qa get secret qa-app-secrets -o jsonpath='{.data}'` 不再含长期 admin token，或风险条目有明确接受记录；⑤/⑥/⑦ 各一条真实 HTTP 判据（200 + 关键字段），**不是** healthz。
+- **⑥ 边界**：本单只登记与收口 QA homelab 的运维 / 验证缺口；业务功能缺陷、core / agent 代码改动、跨仓契约变更不在本单（各自立单）。
+
 ## 维护本文件
 
 - 新增 task 必须按 [AGENTS.md §8.5](../AGENTS.md) 写全六字段；**六字段里必须显式引用冻结契约的路径与节号**（本代 wave-0 的冻结文本在 `docs/design/qt-decoupling/p0-round2-review.md` §8、`p0-remediation-design.md`、`adr-029-amendment-host-api-v2.md`）。
