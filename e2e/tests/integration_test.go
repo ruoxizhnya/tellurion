@@ -135,6 +135,15 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	if st.authRequired {
+		// 提供了 token 却仍被拒：这不是「形态不匹配」，而是 token 无效 / 角色或能力
+		// 不足 / 与服务的 JWT_SECRET 不是同一把。必须红，不能 skip 成「通过」。
+		if os.Getenv("E2E_SERVICE_TOKEN") != "" {
+			fmt.Fprintln(os.Stderr,
+				"e2e: FAIL — 已设置 E2E_SERVICE_TOKEN，但 /api/strategies 或执行端点仍返回 401/403。\n"+
+					"     token 无效、角色/能力不足，或与服务端的 JWT_SECRET 不一致。\n"+
+					"     读面（strategies / ohlcv / execution）走角色策略，service 身份会被拒，需要 admin 角色的 token。")
+			os.Exit(1)
+		}
 		fmt.Fprintln(os.Stderr,
 			"e2e: 未验证任何东西 —— analysis 在跑，但要求鉴权，而本套件不带 token（0 条用例执行）。\n"+
 				"     这是环境形态不匹配，不是通过：这份结果不构成证据。\n"+
