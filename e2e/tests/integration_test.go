@@ -16,11 +16,42 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	baseURL        = "http://localhost:8085"
-	dataServiceURL = "http://localhost:8081"
-	timeout        = 30 * time.Second
+const timeout = 30 * time.Second
+
+// 地址默认指向本地 compose；集群形态下用环境变量覆盖
+//   E2E_BASE_URL         —— analysis-service（Ingress 或 port-forward）
+//   E2E_DATA_SERVICE_URL —— data-service
+//
+// 集群里 analysis 用真 JWT，与本地 open-access 栈是两种形态。E2E_SERVICE_TOKEN
+// 提供时，下面会把 token 挂到 http.DefaultTransport 上，让**所有**请求自动带
+// Authorization —— 包括 &http.Client{}（Transport 为 nil 时回落到默认 Transport）
+// 和 http.Get（用 DefaultClient）。因此不必逐个改 20 多个调用点。
+var (
+	baseURL        = envOr("E2E_BASE_URL", "http://localhost:8085")
+	dataServiceURL = envOr("E2E_DATA_SERVICE_URL", "http://localhost:8081")
 )
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// authTransport 给每个出站请求补一个 Bearer token（调用点已显式设置时不覆盖）。
+type authTransport struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("Authorization") != "" {
+		return t.base.RoundTrip(req)
+	}
+	r := req.Clone(req.Context())
+	r.Header.Set("Authorization", "Bearer "+t.token)
+	return t.base.RoundTrip(r)
+}
 
 // ============================================================
 // Integration Test Suite for Quant Trading System
@@ -53,6 +84,13 @@ func TestMain(m *testing.M) {
 		fmt.Println("e2e: 本套件未验证任何东西 —— E2E_FORCE_SKIP=1（0 条用例执行），" +
 			"这个结果不构成任何证据")
 		os.Exit(0)
+	}
+
+	// 提供 service token 时，所有请求（含探针）自动带 Authorization。这样集群
+	// 的真 JWT 形态也能跑，不会被下面的 authRequired 误判成「形态不匹配」而整体
+	// skip —— 反而能在真鉴权栈上验证「不带 token 会被拒 / 带 token 能过」。
+	if tok := os.Getenv("E2E_SERVICE_TOKEN"); tok != "" {
+		http.DefaultTransport = &authTransport{base: http.DefaultTransport, token: tok}
 	}
 
 	// TP-G0-02（2026-12-09）：活栈 e2e 改为**显式 opt-in**。
