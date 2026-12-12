@@ -72,7 +72,12 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     - 判据：`go test ./pkg/backtest ./cmd/analysis/wiring -run
       'TestRunScopedWASMArtifact|TestFetchWASMArtifact|TestStrategyHostWASMArtifact|TestExportedWASMProvider'`；
       破坏验证（独立 worktree：摘优先级 / 摘 hash 校验 / 摘 wasm 分支 / 摘 EndRun）四条腿均变红。
-    - **已知边界**：① `cmd/worker` 的异步 run 路径仍只过闸、不取件（不经回测 handler）；
+    - **已知边界**：① `cmd/worker` 的异步 run 路径**已接取件**（2026-12-12，本单
+      C4c）：`Executor.StrategyResolve` 返回身份 + `AssetSpec`，`ArtifactFetcher`
+      取回制品并按 run 作用域注入 ctx；取件失败 / wasm 缺取件器均 fail-closed
+      （判据 `TestExecutor_FetchesWASMArtifactIntoRunContext` /
+      `TestExecutor_WASMFetchFailureFailsClosed` / `TestExecutor_WASMWithoutFetcherFailsClosed`，
+      破坏验证：摘注入 / 吞取件错误两条腿变红）；
       ② 取件不做跨请求缓存（重复 run 重新下载）；③ 事件内核只支持多头，
       wasm 发负权重会被 `validateTargetWeight` 拒（与内核口径一致，不静默取绝对值）。
   - **C5 · 端到端（✅ 2026-12-10，真栈 `tellurion-next`）**：真 TinyGo 0.34.0 编译 ABI v2 模板

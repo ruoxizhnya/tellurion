@@ -180,8 +180,38 @@ func run() error {
 		// 失败留痕：failed 行没有载荷，走结果面的直接写口（见 recordFailure）。
 		Face:    resultFaceStore{store: store},
 		Timeout: *runTimeout,
-		StrategyGate: func(ctx context.Context, rawRef string) (*backtest.StrategyAssetIdentity, error) {
-			return wiring.CheckStrategyRef(ctx, strategyAssetGate, rawRef)
+		StrategyResolve: func(ctx context.Context, rawRef string) (*backtest.StrategyAssetIdentity, orchestrationworker.AssetSpec, error) {
+			identity, resolution, err := wiring.CheckStrategyRefResolved(ctx, strategyAssetGate, rawRef)
+			if err != nil {
+				return nil, orchestrationworker.AssetSpec{}, err
+			}
+			if identity == nil {
+				return nil, orchestrationworker.AssetSpec{}, nil
+			}
+			return identity, orchestrationworker.AssetSpec{
+				Carrier:    resolution.Carrier,
+				ABIVersion: resolution.ABIVersion,
+				Scope:      resolution.Scope,
+				Toolchain:  resolution.Toolchain,
+				SizeBytes:  resolution.SizeBytes,
+			}, nil
+		},
+		// C4/C6：异步车道与 HTTP 入口同口径取件 —— 只过闸不取件，带
+		// strategy_ref 的 run 会拿不到制品却「看起来跑完了」。
+		ArtifactFetcher: func(ctx context.Context, id backtest.StrategyAssetIdentity, spec orchestrationworker.AssetSpec) (*backtest.WASMArtifact, error) {
+			if strategyAssetGate == nil {
+				return nil, errors.New("strategy asset gate is not configured")
+			}
+			return strategyAssetGate.FetchWASMArtifact(ctx, id, wiring.StrategyAssetResolution{
+				StrategyID:   id.StrategyID,
+				VersionHash:  id.VersionHash,
+				ArtifactHash: id.ArtifactHash,
+				Carrier:      spec.Carrier,
+				ABIVersion:   spec.ABIVersion,
+				Scope:        spec.Scope,
+				Toolchain:    spec.Toolchain,
+				SizeBytes:    spec.SizeBytes,
+			})
 		},
 		Publisher: publisher,
 		Log:       logger,

@@ -58,12 +58,33 @@ type Executor struct {
 	// Face 是结果面的直接写口，只用于**失败留痕**（Sink 只接
 	// completed / invalid 的载荷）。见 recordFailure。
 	Face ResultFaceStore
-	// StrategyGate 在真正执行前校验 strategy_ref（QT-32 K11）：非空引用必须
-	// 过资产服务的 promoted + 审批留痕闸门。返回的 identity 放进 ctx，供引擎
-	// 的 provenance 记录资产服务签发的两个 hash。nil + 非空引用 = 拒绝
-	// （fail-closed）；内置策略路径不解析、不联网。
-	StrategyGate func(ctx context.Context, rawRef string) (*backtest.StrategyAssetIdentity, error)
-	Log          zerolog.Logger
+	// StrategyResolve 在真正执行前校验 strategy_ref（QT-32 K11）：非空引用必须
+	// 过资产服务的 promoted + 审批留痕闸门，并返回取件所需的载体规格。返回的
+	// identity 放进 ctx，供引擎的 provenance 记录资产服务签发的两个 hash。
+	// nil + 非空引用 = 拒绝（fail-closed）；内置策略路径不解析、不联网。
+	StrategyResolve func(ctx context.Context, rawRef string) (*backtest.StrategyAssetIdentity, AssetSpec, error)
+	// ArtifactFetcher 在过闸后取回 wasm 制品（CORE-AI-GEN-WASM-CARRIER C4 的
+	// run 作用域注入）。非 wasm 载体应返回 (nil, nil)。需要制品而未装配本字段
+	// = 拒绝（fail-closed），不允许「过闸就算跑」。
+	ArtifactFetcher func(ctx context.Context, id backtest.StrategyAssetIdentity, spec AssetSpec) (*backtest.WASMArtifact, error)
+	Log             zerolog.Logger
+}
+
+// strategyAssetCarrierWASM 是唯一需要 worker 取回字节的载体（与资产服务
+// 的 carrier 枚举一致；dsl/builtin 由运行时按名字解析，没有制品）。
+const strategyAssetCarrierWASM = "wasm"
+
+// AssetSpec 是取件所需的 resolve 视图。
+//
+// 单独定义而不是 import `cmd/analysis/wiring`：执行器住在 internal，不能反向
+// 依赖 cmd 层；字段与 wiring.StrategyAssetResolution 的取件子集一一对应，
+// 由装配方（cmd/worker）负责搬运。
+type AssetSpec struct {
+	Carrier    string
+	ABIVersion string
+	Scope      string
+	Toolchain  string
+	SizeBytes  int64
 }
 
 // —— V-40.P3 执行期口径核对（I-V40.P3）——
@@ -170,12 +191,12 @@ func (e *Executor) Execute(ctx context.Context, req contracts.BacktestRequest) (
 	// QT-32 K11：非空 strategy_ref 必须先过资产服务的 promote 闸门。拒绝
 	// 折成 failed（与内核未注册同一条路），不进入引擎、不落结果。
 	if strings.TrimSpace(req.StrategyRef) != "" {
-		if e.StrategyGate == nil {
+		if e.StrategyResolve == nil {
 			msg := "strategy_ref requires the strategy asset gate, but this worker has none configured"
 			e.recordFailure(ctx, req.RunID, msg)
 			return Outcome{ResultStatus: string(contracts.StatusFailed), Error: msg}, nil
 		}
-		identity, gateErr := e.StrategyGate(ctx, req.StrategyRef)
+		identity, spec, gateErr := e.StrategyResolve(ctx, req.StrategyRef)
 		if gateErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return Outcome{}, ctxErr
@@ -192,6 +213,40 @@ func (e *Executor) Execute(ctx context.Context, req contracts.BacktestRequest) (
 				Str("artifact_hash", identity.ArtifactHash).
 				Msg("strategy_ref passed the asset promote gate")
 			ctx = backtest.WithStrategyAssetIdentity(ctx, *identity)
+
+			// C4/C6：wasm 载体在过闸后取回字节，按 run 作用域注入 ctx。
+			// 与 HTTP 入口同口径 —— 异步车道不能只过闸不取件，否则带
+			// strategy_ref 的 run 会拿不到制品却「看起来跑完了」。
+			if spec.Carrier == strategyAssetCarrierWASM {
+				if e.ArtifactFetcher == nil {
+					msg := "strategy_ref resolves to a wasm artifact, but this worker has no artifact fetcher configured"
+					e.recordFailure(ctx, req.RunID, msg)
+					return Outcome{ResultStatus: string(contracts.StatusFailed), Error: msg}, nil
+				}
+				artifact, fetchErr := e.ArtifactFetcher(ctx, *identity, spec)
+				if fetchErr != nil {
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return Outcome{}, ctxErr
+					}
+					msg := "strategy artifact fetch: " + fetchErr.Error()
+					e.recordFailure(ctx, req.RunID, msg)
+					return Outcome{ResultStatus: string(contracts.StatusFailed), Error: msg}, nil
+				}
+				if artifact != nil {
+					// Name 必须等于本次请求的策略名：引擎入口会再校验一次，
+					// 名字不符的制品不会被悄悄拿去跑另一个策略。
+					artifact.Name = req.Strategy
+					ctx = backtest.WithWASMArtifact(ctx, *artifact)
+					e.Log.Info().
+						Str("run_id", req.RunID).
+						Str("artifact_hash", identity.ArtifactHash).
+						Str("abi_version", spec.ABIVersion).
+						Str("scope", spec.Scope).
+						Str("toolchain", spec.Toolchain).
+						Int("artifact_bytes", len(artifact.Bytes)).
+						Msg("wasm artifact fetched and bound to this run")
+				}
+			}
 		}
 	}
 

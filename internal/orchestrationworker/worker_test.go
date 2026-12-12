@@ -152,12 +152,16 @@ type fakeRunner struct {
 	block    bool
 	got      contracts.BacktestRequest
 	identity *backtest.StrategyAssetIdentity
+	artifact *backtest.WASMArtifact
 }
 
 func (f *fakeRunner) RunBacktest(ctx context.Context, req contracts.BacktestRequest) (*contracts.BacktestResponse, error) {
 	f.got = req
 	if id, ok := backtest.StrategyAssetIdentityFrom(ctx); ok {
 		f.identity = &id
+	}
+	if a, ok := backtest.WASMArtifactFrom(ctx); ok {
+		f.artifact = &a
 	}
 	if f.block {
 		<-ctx.Done()
@@ -211,8 +215,8 @@ func TestExecutor_StrategyRefWithoutGateFailsClosed(t *testing.T) {
 func TestExecutor_StrategyGateRejectionFailsRun(t *testing.T) {
 	runner := &fakeRunner{resp: &contracts.BacktestResponse{ID: "bt-1", Status: contracts.StatusCompleted}}
 	exec := newExecutor(runner, &fakeSink{})
-	exec.StrategyGate = func(context.Context, string) (*backtest.StrategyAssetIdentity, error) {
-		return nil, errors.New("strategy_not_promoted: want promoted")
+	exec.StrategyResolve = func(context.Context, string) (*backtest.StrategyAssetIdentity, AssetSpec, error) {
+		return nil, AssetSpec{}, errors.New("strategy_not_promoted: want promoted")
 	}
 	out, err := exec.Execute(context.Background(), contracts.BacktestRequest{
 		Strategy:    "m",
@@ -240,8 +244,8 @@ func TestExecutor_StrategyGateIdentityReachesRunner(t *testing.T) {
 		VersionHash:  strings.Repeat("a", 64),
 		ArtifactHash: strings.Repeat("b", 64),
 	}
-	exec.StrategyGate = func(context.Context, string) (*backtest.StrategyAssetIdentity, error) {
-		return &want, nil
+	exec.StrategyResolve = func(context.Context, string) (*backtest.StrategyAssetIdentity, AssetSpec, error) {
+		return &want, AssetSpec{Carrier: "dsl"}, nil
 	}
 	out, err := exec.Execute(context.Background(), contracts.BacktestRequest{
 		Strategy:    "m",
@@ -256,6 +260,108 @@ func TestExecutor_StrategyGateIdentityReachesRunner(t *testing.T) {
 	}
 	if runner.identity == nil || *runner.identity != want {
 		t.Fatalf("runner identity = %+v, want %+v", runner.identity, want)
+	}
+}
+
+// C4/C6：wasm 载体过闸后必须取回制品并按 run 作用域交给引擎。
+func TestExecutor_FetchesWASMArtifactIntoRunContext(t *testing.T) {
+	runner := &fakeRunner{resp: &contracts.BacktestResponse{ID: "bt-1", Status: contracts.StatusCompleted}}
+	exec := newExecutor(runner, &fakeSink{})
+	want := backtest.StrategyAssetIdentity{
+		RefInput:     "st_ai@" + strings.Repeat("a", 64),
+		StrategyID:   "st_ai",
+		VersionHash:  strings.Repeat("a", 64),
+		ArtifactHash: strings.Repeat("b", 64),
+	}
+	exec.StrategyResolve = func(context.Context, string) (*backtest.StrategyAssetIdentity, AssetSpec, error) {
+		return &want, AssetSpec{Carrier: "wasm", ABIVersion: "on_bar/2", Scope: "market", Toolchain: "tinygo 0.34.0"}, nil
+	}
+	exec.ArtifactFetcher = func(_ context.Context, id backtest.StrategyAssetIdentity, spec AssetSpec) (*backtest.WASMArtifact, error) {
+		if id != want {
+			t.Fatalf("fetcher identity = %+v, want %+v", id, want)
+		}
+		if spec.ABIVersion != "on_bar/2" {
+			t.Fatalf("fetcher spec abi = %q", spec.ABIVersion)
+		}
+		return &backtest.WASMArtifact{Bytes: []byte{0x00, 0x61, 0x73, 0x6d}}, nil
+	}
+
+	out, err := exec.Execute(context.Background(), contracts.BacktestRequest{
+		Strategy:    "c6-compiled-momentum",
+		RunID:       "run-wasm-fetch",
+		StrategyRef: want.RefInput,
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out.ResultStatus != contracts.StatusCompleted {
+		t.Fatalf("outcome = %+v, want completed", out)
+	}
+	if runner.artifact == nil {
+		t.Fatal("wasm artifact was not bound to the run context")
+	}
+	if runner.artifact.Name != "c6-compiled-momentum" {
+		t.Fatalf("artifact name = %q, want the request strategy name", runner.artifact.Name)
+	}
+	if string(runner.artifact.Bytes) != "\x00asm" {
+		t.Fatalf("artifact bytes = %v", runner.artifact.Bytes)
+	}
+}
+
+// C4/C6：取件失败必须 fail-closed —— 不进入引擎、结果面留 failed。
+func TestExecutor_WASMFetchFailureFailsClosed(t *testing.T) {
+	runner := &fakeRunner{resp: &contracts.BacktestResponse{ID: "bt-1", Status: contracts.StatusCompleted}}
+	face := &fakeFace{}
+	exec := newExecutor(runner, &fakeSink{})
+	exec.Face = face
+	exec.StrategyResolve = func(context.Context, string) (*backtest.StrategyAssetIdentity, AssetSpec, error) {
+		return &backtest.StrategyAssetIdentity{
+			StrategyID: "st_ai", VersionHash: strings.Repeat("a", 64), ArtifactHash: strings.Repeat("b", 64),
+		}, AssetSpec{Carrier: "wasm"}, nil
+	}
+	exec.ArtifactFetcher = func(context.Context, backtest.StrategyAssetIdentity, AssetSpec) (*backtest.WASMArtifact, error) {
+		return nil, errors.New("strategy_artifact_hash_mismatch: want bbbb")
+	}
+
+	out, err := exec.Execute(context.Background(), contracts.BacktestRequest{
+		Strategy: "m", RunID: "run-wasm-fetch-fail", StrategyRef: "st_ai@" + strings.Repeat("a", 64),
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out.ResultStatus != string(contracts.StatusFailed) || !strings.Contains(out.Error, "strategy artifact fetch") {
+		t.Fatalf("outcome = %+v, want failed with fetch reason", out)
+	}
+	if runner.got.RunID != "" {
+		t.Fatal("runner must not be called when the artifact fetch fails")
+	}
+	if len(face.rows) != 1 || face.rows[0].runID != "run-wasm-fetch-fail" ||
+		face.rows[0].status != string(contracts.StatusFailed) {
+		t.Fatalf("failed rows = %v, want one failed row for the run", face.rows)
+	}
+}
+
+// C4/C6：resolve 说是 wasm 却没装配取件器 ⇒ 拒绝，而不是「过闸就算跑」。
+func TestExecutor_WASMWithoutFetcherFailsClosed(t *testing.T) {
+	runner := &fakeRunner{resp: &contracts.BacktestResponse{ID: "bt-1", Status: contracts.StatusCompleted}}
+	exec := newExecutor(runner, &fakeSink{})
+	exec.StrategyResolve = func(context.Context, string) (*backtest.StrategyAssetIdentity, AssetSpec, error) {
+		return &backtest.StrategyAssetIdentity{
+			StrategyID: "st_ai", VersionHash: strings.Repeat("a", 64), ArtifactHash: strings.Repeat("b", 64),
+		}, AssetSpec{Carrier: "wasm"}, nil
+	}
+
+	out, err := exec.Execute(context.Background(), contracts.BacktestRequest{
+		Strategy: "m", RunID: "run-wasm-no-fetcher", StrategyRef: "st_ai@" + strings.Repeat("a", 64),
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out.ResultStatus != string(contracts.StatusFailed) || !strings.Contains(out.Error, "no artifact fetcher") {
+		t.Fatalf("outcome = %+v, want failed naming the missing fetcher", out)
+	}
+	if runner.got.RunID != "" {
+		t.Fatal("runner must not be called without an artifact fetcher")
 	}
 }
 

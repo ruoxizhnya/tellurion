@@ -93,7 +93,7 @@ Browser (Vue SPA，tellurion-ui 仓 :5173 dev / nginx :8080)
 | broker | 8091 | `tellurion-broker` 仓 | 执行网关（ADR-036 G0），本地默认栈以 **mock 通道** 起；analysis 装配期必读 `GET /version` 的 `channel`，不一致即拒起 |
 | ai-service | 8086 | `tellurion-agent` 仓（**本仓无 `cmd/ai`**） | Hermes AI 实验员（L3 编排层，源码不在本仓） |
 | paperday runner | 8092（`-addr` 可覆盖；默认 `:8086` 与 ai-service 冲突故 compose 显式 8092） | `cmd/paperday` | 前瞻 Paper 最小日循环（V3 M2 T8，buy-and-hold v1 无成交无调仓）；orchestration T7 经 `CORE_PAPER_URL` 调 `POST /api/paper/run-day`，wire 见 orchestration `docs/api-schema.md` §13，v1 语义与边界见 SPEC.md §7。已进 `--profile full`（2026-12-09，V3A-09 ④），权益落 `quant.paper_equity` |
-| orchestration worker | 无监听 | `cmd/worker` | 用 core 引擎领 `tellurion-orchestration` 的 run（出站 `ORCHESTRATION_URL` 或 `-orchestration-url`，**两者都空即拒绝启动**）；结果落 `backtest_jobs`，三 hash 回传仍未落 |
+| orchestration worker | 无监听 | `cmd/worker` | 用 core 引擎领 `tellurion-orchestration` 的 run（出站 `ORCHESTRATION_URL` 或 `-orchestration-url`，**两者都空即拒绝启动**）；结果落 `backtest_jobs`，三 hash 回传仍未落。带 `strategy_ref` 的异步 run 与 HTTP 入口同口径：过 promote 闸门后取回 wasm 制品并按 run 作用域注入（C4c，2026-12-12） |
 
 > **orchestration worker（2026-10-25，QT-44 core 腿）**：`cmd/worker` 不是常驻 HTTP 服务，也不在默认 profile 里（要起用 `--profile orchestration-worker`）；按部署需要可起多个副本。它与 orchestration 只经 HTTP 交互，本仓不 import 对方的代码；`internal/orchestrationworker` 的 run_spec 解析 / 执行 / 上报循环见 `docs/TASKS.md` 的 QT-44 指针记录。
 >
