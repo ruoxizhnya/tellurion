@@ -21,6 +21,10 @@ services:
     image: tellurion-agent:buildsandbox
     command: ["-addr", "0.0.0.0:8095", "-work-root", "/work"]
     read_only: true
+    # 沙箱进程内的 RLIMIT_AS 放宽到 4 GiB（Go 编译器要吃虚拟地址空间），真实
+    # 内存由容器收敛在这里。
+    mem_limit: 2g
+    memswap_limit: 2g
     tmpfs:
       - /tmp
     cap_drop:
@@ -43,9 +47,9 @@ services:
   ai-service:
     environment:
       COPILOT_BUILD_SANDBOX_URL: http://ai-build-sandbox:8095
-      COPILOT_WORKING_DIR: /work/copilot
       COPILOT_WASM_WORKING_DIR: /work/copilot-wasm
-      TMPDIR: /work/tmp
+      # 作业目录由 copilot 的 MkdirTemp 建在 TMPDIR 下；父目录必须存在且与沙箱同路径。
+      TMPDIR: /work
     volumes:
       - copilot-work:/work
       - ../tellurion-agent/config/copilot-wasm:/work/copilot-wasm:ro
