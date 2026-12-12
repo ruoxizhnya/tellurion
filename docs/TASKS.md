@@ -201,6 +201,18 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     - **③ 构建沙箱（容器级）**：nerdctl `internal` 网络 + `read_only` + `cap_drop ALL` 跑
       `go build` exit 0、产物 1,821,780 B 落共享卷；越界/畸形 4 条负向全 400；出网
       `Network is unreachable`。
+    - **③ generate 端到端（真栈，同一会话补跑）**：`POST /api/copilot/generate`（真 LLM
+      provider，走 `AI_API_URL/AI_API_KEY`）→ 202 job `007be9a9…3ba7`；LLM 产出 →
+      staticcheck 过 → **沙箱构建 exit 0** → 资产登记 `strategy_id=st_195cd28b…` /
+      `version_hash=27567d89…`，`strategy.strategy_artifacts.status=built`（993 B）→ 终态停在
+      promote 人工闸门（`sandbox_rejected`，`blocked_reason=promote_gate`，按 QT-32 设计）。
+      `ai.generation_chain` attempt 0 `build_state=passed`（source 1518 B）。共享卷同路径
+      验证：沙箱 `POST /v1/exec` exit 0，ai-service 侧 `ls /work/verify` 见 `out.wasm`
+      （1,851,573 B）。**本腿暴露并当批修掉两个真缺陷**（agent `f9f0f53` / `af29efd`）：
+      ① `wasmBuildEnv` 曾转发整个 `os.Environ()`，容器里的 `HOSTNAME` / DB 口令 / LLM key
+      撞沙箱 env 白名单（400，且 chain 的 `build_error` 被空 stderr 吞成空串）；
+      ② 沙箱把调用方 PATH 交给子进程，构建报 `go: exec: line 6: go: not found`
+      （PATH/HOME/TMPDIR 现由沙箱自持）。负向：带 `HOSTNAME=` 仍 400，白名单 9 条拒绝腿不变。
   - **⑤ 30 票 × 2 年压测（2026-12-12 实测，票池受数据面限制）**：
     - 池 = 数据面**全部可用标的 20 只**：`market.ohlcv_daily_qfq` 共 22 个 symbol，其中 19 只覆盖
       2024-01-02～2025-12-31 各 485 根（另 `600519.SH` 仅 22 根、`600000.SH` 仅 59 根且断档）；
@@ -211,12 +223,9 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     - 事件内核（`kernel=event_kernel`）：job `645baf41…c2d5` **completed**，168 笔，
       `total_return=0.5027`，1.15s，RSS 56.4 MiB；两腿均无 5xx。
     - 判据「事件内核耗时 < 批量内核 5×」成立（1.15s vs 191.8s）。
-  - **未完成（环境阻塞，如实登记，不得写成通过）**：
-    1. **③ 的 `POST /api/copilot/generate` 端到端腿未跑**：本机无任何 LLM 凭证
-       （`config/ai-service.yaml` 不含 provider 真值，env 也没有），生成侧产不出码。已有证据止于
-       「沙箱容器真跑 + 远端执行器单测 + 越界/出网全拒」。重开条件 = 配好 LLM provider 后按
-       `deploy/compose/copilot-sandbox.override.yml` 起 ai-service，断言 generate 产物落在
-       `/work/<job>/`。
+  - **未完成（环境阻塞，如实登记，不得写成通过）**：④ / ① / ② / ③ 五条真栈腿已全部跑通；
+    唯一偏差是 ⑤ 的票池与年份受数据面限制（20 票 × 2024–2025，见上），重开条件 =
+    data-service 补齐 2023 年与 30 票池后按 plan §6.2 复跑同一脚本。
 
 
 ### CORE-V3-TESTPLAN-COVERAGE · G2/G6–G11 用例补齐与计划 v0.2.0 [P0] ✅ 2026-12-09
