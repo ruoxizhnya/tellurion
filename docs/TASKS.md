@@ -56,8 +56,16 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     `entry` 缺省与 `config/ai-service.yaml` 同步改 `on_bar` —— 否则制品「导出存在、宿主找不到」。
     边界不变：生产镜像无 Go 工具链（`AGENT-COPILOT-WORKING-DIR` ⛔），C2 只保证 CI/dev 的
     本地门与编译门同形状。
-  - **C3 · strategy 编译门形状诊断（⬜）**：build job 对「缺 entry 导出 / 非白名单 import」给出可读错误码；
-    可选 draft 编译端点供生成循环快速反馈（不必先落定义）。
+  - **C3 · strategy 编译门形状诊断（✅ 2026-12-12，draft 端点除外）**：build job 终态
+    `error_code` 现在区分 `entry_export_missing`（编译成功但入口不在导出表里）、
+    `toolchain_failed`（工具链非零退出 / 产物缺失）与既有的 `imports_not_allowed`
+    （服务端 Verify 的 wire code，编译器原样透传）；`compile_failed` 仍是兜底。
+    实现：`internal/asset` 自写 wasm export section 解析（不引新依赖）并接进 `Verify`；
+    `compile.Runner` 失败同时包 `ErrToolchainFailed`；`compilerjob.ServiceRejection`
+    透传服务端 wire code。判据：`TestWasmExports_*`、`TestVerify_EntryExportMissing`、
+    `TestErrorCodeFor`（toolchain / entry / 透传三行）。
+    **draft 编译端点未做**（登记为后续）：现路径由 agent 先落定义再 build，已能拿到
+    上述归因；draft 需要给 `cmd/compiler` 加「不登记、只写 report」的模式，另立单。
   - **C4 · core 取件 + 宿主接线（✅ 2026-12-10，C4a + C4b）**：
     - **C4a 批量内核**：`wiring` 的 resolve 视图补齐 `abi_version/scope/toolchain`；新增
       `CheckStrategyRefResolved` / `GateResolved`（复用同一次 resolve）与 `FetchWASMArtifact`
