@@ -33,8 +33,8 @@ truth:
   tasks: docs/TASKS.md
 
 status: evergreen
-last-verified: 2026-11-11
-verified-by: 2026-11-11 实读 README / AGENTS / ARCHITECTURE / SPEC / openapi.yaml / docker-compose.yml / go.mod；端口、端点数量、表数量均未写入
+last-verified: 2026-12-12
+verified-by: 2026-12-12 按 ADR-038 回填因子派生表归属、把探针统一口径改为「全部有进程的仓」，并按 13 仓名单复核；其余字段沿用 2026-11-11 实读；端口、端点数量、表数量均未写入
 ---
 
 # 服务卡：tellurion
@@ -87,7 +87,7 @@ verified-by: 2026-11-11 实读 README / AGENTS / ARCHITECTURE / SPEC / openapi.y
 - **常驻进程**：`cmd/analysis`（唯一 HTTP 监听）；`cmd/worker` 是编排 worker，无监听；`cmd/dualrun` / `cmd/recon` 是一次性对齐与对账工具，不是服务。
 - **存活/就绪语义**：
   - `GET /healthz`：进程存活，**不碰库**，库抖不触发重启。本仓规范探针名
-    （X-PROBE-CANONICAL-HEALTHZ，12 仓统一）；`GET /health` 与
+    （X-PROBE-CANONICAL-HEALTHZ，全部有进程的仓统一；devkit 无进程，不适用）；`GET /health` 与
     `GET /api/health` 是兼容期内的 deprecated 别名，响应体同构并带
     `Deprecation: true` 头，下一周期删除。
   - `GET /readyz`：DB 可 ping **且**启动 DDL 的关键表存在；任一不满足即 503。
@@ -101,7 +101,7 @@ verified-by: 2026-11-11 实读 README / AGENTS / ARCHITECTURE / SPEC / openapi.y
 | 跨仓 DTO / 契约 | 形状归 `tellurion-contracts`；本仓只消费，`pkg/domain` 仅保留 core-only 形状 | `tellurion-contracts:docs/API.md` |
 | 对外 HTTP | 主业务 API + AI 四族反代 + 数据面转发 | `docs/openapi.yaml` |
 
-> **未裁事项**：`factor_returns` / `ic_analysis` 的归属（写者与读面）尚未裁决，见 `tellurion-docs:docs/design/ddd-boundary-review-2026-11-11.md` C3/D1；本卡不替它定 owner。`factor_cache` 已按 ADR-037 定为 core 的分析读模型，不是第二写者。
+> **已裁（2026-11-11，ADR-038）**：`factor_returns` / `ic_analysis` 归 core（本仓），写者与读面都在本仓，卡片不再标注待裁；`factor_cache` 已按 ADR-037 定为 core 的分析读模型，不是第二写者。见 `tellurion-docs:docs/adr/adr-038-factor-derived-tables-ownership.md`。
 
 ## 6. 坏了怎么办
 
