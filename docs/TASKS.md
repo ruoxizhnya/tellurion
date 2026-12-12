@@ -175,17 +175,48 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     一次性库注入 DSN 跑 `go test ./... -count=1 -race`，末行 `PASS: 总量 76.8% ≥ 67.0%，
     包级阈值全部达标`（含 `pkg/backtest` ≥77）。strategy / agent 全量 `go test ./...` 均 0 失败
     （agent `-p 1`）。
+  - **真栈腿（2026-12-12，Rancher Desktop containerd + nerdctl；Docker Desktop 引擎本机不可用）**：
+    栈 = `strategy-realtest` 容器（`tellurion-strategy:compiler`，127.0.0.1:18090，DSN
+    `tellurion_strategy_realtest`，JWT 全闸 + `STRATEGY_COMPILER_ASSET_TOKEN`）+ 宿主 risk `:18089`
+    （内存档、出厂四条 global 规则 active，`risk_rules_hash=84a95d7d…`）+ orchestration `:18088`
+    （新库 `tellurion_orch_realtest`）+ data-service `:8081`（`DATA_MARKET_SCHEMA=market`、
+    `DATA_TIMESCALE_VERIFY=off` 本地研究形态）+ core worker（`-kernels go,event_kernel`）。
+    - **① 全闸 build**：无 token 的 `POST /api/strategies` / `POST /internal/.../artifacts` → 401
+      `unauthenticated`；带 token create 201 → source 200 → build 202 → `state=succeeded`
+      `artifact_hash=e9272e3d…07f4`（703 B）→ validate 200 → promote 200（`X-Actor`）→ resolve
+      `status=promoted`；promote 缺 `X-Actor` → 400 `actor_required`。编译回写 401 的修复
+      （strategy `c26d6fb`）由本腿复验证：`STRATEGY_COMPILER_ASSET_TOKEN` 经
+      `compilerclient` 的 `os.Environ()` 到子进程，回写登记不再 401。
+    - **② 三码实测**：draft 合法源 200（exports 含 `on_bar`）；缺入口 → 400
+      `entry_export_missing`；`wasi_snapshot_preview1` 导入 → 400 `imports_not_allowed`
+      （strategy `6d52785`：编译器拒绝按服务端 wire 码归因，此前落 `compile_failed`）；
+      语法错 → 400 `toolchain_failed`；draft 无 token → 401；draft 前后
+      `strategy.strategy_definitions` 计数 19→19（不落定义）。
+    - **④ 异步 run 真栈**：`POST /api/runs/jobs`（`strategy_ref=st_c5408c27…@0c9f202c…`，3 票 ×
+      2024H1）→ job `ad74e848…0fd2` **completed**；worker 日志三连
+      `strategy_ref passed the asset promote gate` → `wasm artifact fetched and bound to this run`
+      （`artifact_bytes=703`、`abi_version=on_bar/2`、`scope=market`）→ 引擎 `Starting backtest`；
+      `run.backtest_results` 落 19 笔、`total_return=0.0270`。负向腿：data-service 不在时同一
+      spec 落 `failed`（`[DATA_QUALITY] trading calendar not synced`），fail-closed 不静默跑空。
+    - **③ 构建沙箱（容器级）**：nerdctl `internal` 网络 + `read_only` + `cap_drop ALL` 跑
+      `go build` exit 0、产物 1,821,780 B 落共享卷；越界/畸形 4 条负向全 400；出网
+      `Network is unreachable`。
+  - **⑤ 30 票 × 2 年压测（2026-12-12 实测，票池受数据面限制）**：
+    - 池 = 数据面**全部可用标的 20 只**：`market.ohlcv_daily_qfq` 共 22 个 symbol，其中 19 只覆盖
+      2024-01-02～2025-12-31 各 485 根（另 `600519.SH` 仅 22 根、`600000.SH` 仅 59 根且断档）；
+      区间 = 2024-01-02～2025-12-31（2 年）。**库里没有 2023 年数据**，计划的「2023–2024 × 30 票」
+      做不到——按 plan §6.2「缺就如实登记」处理，不伪造票池、不把 20 票写成 30 票。
+    - 批量内核（`kernel=go`）：job `cac6356c…e435` **completed**，222 笔，`total_return=0.1627`，
+      提交→终态 191.8s（服务端 `created_at→completed_at` 191.3s），worker RSS 40.4 MiB。
+    - 事件内核（`kernel=event_kernel`）：job `645baf41…c2d5` **completed**，168 笔，
+      `total_return=0.5027`，1.15s，RSS 56.4 MiB；两腿均无 5xx。
+    - 判据「事件内核耗时 < 批量内核 5×」成立（1.15s vs 191.8s）。
   - **未完成（环境阻塞，如实登记，不得写成通过）**：
-    1. **真栈腿**（worker 异步 run、JWT 全闸 build、沙箱容器）**未跑**：Docker Desktop 引擎在本次
-       会话不可用（`com.docker.service` 为 Stopped，启动 Docker Desktop 后仍无
-       `dockerDesktopLinuxEngine` 管道）。复跑前提 = 引擎恢复，命令见
-       `deploy/compose/strategy-compiler.override.yml` 与 `copilot-sandbox.override.yml` 头注释。
-    2. **30 票 × 2 年压测未跑且当前数据面不支持**：库里 `market.ohlcv_daily_qfq` 在
-       2023-01-01～2024-12-31 只有 **22 个 symbol、且全部落在 2024-01-02～2024-12-31，
-       0 个 symbol 有 ≥400 根 bar**（实测查询）。需要 data-service 先补 2023 与更宽票池，
-       再按 `REMAINING-CAPABILITY-CLOSEOUT-plan.md` §6.2 复跑。
-    3. **draft 编译端点已补做**（2026-12-12）：`POST /api/strategies/drafts/build`，
-       不落定义、同步返回形状结论；判据与破坏验证见 C3 条目。
+    1. **③ 的 `POST /api/copilot/generate` 端到端腿未跑**：本机无任何 LLM 凭证
+       （`config/ai-service.yaml` 不含 provider 真值，env 也没有），生成侧产不出码。已有证据止于
+       「沙箱容器真跑 + 远端执行器单测 + 越界/出网全拒」。重开条件 = 配好 LLM provider 后按
+       `deploy/compose/copilot-sandbox.override.yml` 起 ai-service，断言 generate 产物落在
+       `/work/<job>/`。
 
 
 ### CORE-V3-TESTPLAN-COVERAGE · G2/G6–G11 用例补齐与计划 v0.2.0 [P0] ✅ 2026-12-09
