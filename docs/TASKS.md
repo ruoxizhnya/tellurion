@@ -10,7 +10,7 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
 >
 > 状态：`⬜ 待做` / `🔶 进行中` / `⛔ 阻塞（有未解除前置）` / `⏸ 挂起（外部依赖或已裁决暂不实施；**不计入开放项**，重开须另立单并满足该条「重开条件」）` / `❌ 作废（主任裁决不做或前提证伪；**不计完成、不计入开放项**，留裁决记录）` / `✅ 完成（附日期，随即移入归档）`
 
-> **挂起计数（判据维护，勿手改）**：§一 8 · §二 0 · §三 0 · §四 0 · §五 0 · §六 4 · §七 2 · §八 0 · §九 0 · 合计 14
+> **挂起计数（判据维护，勿手改）**：§一 8 · §二 0 · §三 0 · §四 0 · §五 0 · §六 4 · §七 2 · §八 0 · §九 1 · 合计 15
 > 口径 = 各分区内 `### ` 条目标题含 `⏸` 的条数；判据 = `internal/repoguard/tasks_census_test.go`，手改数字一位即红并点名差在哪几条。下方 2026-11-12 的「18 条」是历史审计快照，不作现状读。
 
 > **台账口径订正（2026-11-12 复核查出）**：
@@ -158,6 +158,27 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
 - **验收**：同一份生成源码在「生成侧校验」与「资产服务编译」两处得到同一可编译结论；
   `carrier` 与源码形状一致；「形状错配 ⇒ 注册即拒且零请求」已有判据（C1）。
 - **边界**：跨 `core` / `tellurion-agent` / `tellurion-strategy` 三仓；施工期按仓拆单。
+- **剩余能力收口（2026-12-12，④ / ① token / ② C3 / ③ 沙箱 / ⑤ 验证）**：
+  - **代码与单测腿全部落地**：④ worker 取件（core）、① compiler token（strategy + core 文档）、
+    ② C3 归因码（strategy）、③ 构建沙箱（agent + core override）。
+    判据：core `TestExecutor_FetchesWASMArtifactIntoRunContext` 等 3 条、strategy
+    `TestStatusReporter_SendsServiceToken`、`TestWasmExports_*` / `TestVerify_EntryExportMissing`、
+    `TestErrorCodeFor`、agent `TestValidate_Whitelist` / `TestRemoteBuildExecutor_*`；
+    每条护栏都在独立 worktree 做过「改坏 ⇒ 红」。
+  - **core 全量 + DB 腿 + 覆盖率门（2026-12-12 实测）**：`go run ./tools/ci/testrun` 通过——
+    一次性库注入 DSN 跑 `go test ./... -count=1 -race`，末行 `PASS: 总量 76.8% ≥ 67.0%，
+    包级阈值全部达标`（含 `pkg/backtest` ≥77）。strategy / agent 全量 `go test ./...` 均 0 失败
+    （agent `-p 1`）。
+  - **未完成（环境阻塞，如实登记，不得写成通过）**：
+    1. **真栈腿**（worker 异步 run、JWT 全闸 build、沙箱容器）**未跑**：Docker Desktop 引擎在本次
+       会话不可用（`com.docker.service` 为 Stopped，启动 Docker Desktop 后仍无
+       `dockerDesktopLinuxEngine` 管道）。复跑前提 = 引擎恢复，命令见
+       `deploy/compose/strategy-compiler.override.yml` 与 `copilot-sandbox.override.yml` 头注释。
+    2. **30 票 × 2 年压测未跑且当前数据面不支持**：库里 `market.ohlcv_daily_qfq` 在
+       2023-01-01～2024-12-31 只有 **22 个 symbol、且全部落在 2024-01-02～2024-12-31，
+       0 个 symbol 有 ≥400 根 bar**（实测查询）。需要 data-service 先补 2023 与更宽票池，
+       再按 `REMAINING-CAPABILITY-CLOSEOUT-plan.md` §6.2 复跑。
+    3. **draft 编译端点未做**：C3 的可选子项，重开条件见 C3 条目。
 
 
 ### CORE-V3-TESTPLAN-COVERAGE · G2/G6–G11 用例补齐与计划 v0.2.0 [P0] ✅ 2026-12-09

@@ -19,8 +19,9 @@ import (
 const timeout = 30 * time.Second
 
 // 地址默认指向本地 compose；集群形态下用环境变量覆盖
-//   E2E_BASE_URL         —— analysis-service（Ingress 或 port-forward）
-//   E2E_DATA_SERVICE_URL —— data-service
+//
+//	E2E_BASE_URL         —— analysis-service（Ingress 或 port-forward）
+//	E2E_DATA_SERVICE_URL —— data-service
 //
 // 集群里 analysis 用真 JWT，与本地 open-access 栈是两种形态。E2E_SERVICE_TOKEN
 // 提供时，下面会把 token 挂到 http.DefaultTransport 上，让**所有**请求自动带
