@@ -1,0 +1,62 @@
+# Copilot 构建沙箱（CORE-AI-GEN-WASM-CARRIER 阶段 4）
+#
+# 用法：
+#   docker compose -f docker-compose.yml \
+#     -f deploy/compose/copilot-sandbox.override.yml --profile full up -d
+#
+# 作用：把 Copilot 的 `go build` 腿从 ai-service 进程内挪到独立容器。
+#   - 沙箱：无出网（internal 网络）、根文件系统只读、cap_drop ALL、
+#     no-new-privileges、只挂作业卷 /work；
+#   - ai-service：挂同一个作业卷并把 TMPDIR 指进去（copilot 用 MkdirTemp 建作业
+#     目录，两边必须同路径可见，这是协议成立的前提）。
+#
+# 注意：沙箱仍以 uid 0 运行。作业目录由 ai-service 以 root 创建且是 0700，
+# 降权到别的 uid 会读不到源码；改用「只读根 + 无出网 + 全部 capability 丢弃 +
+# 命令白名单 + 30s/1GiB 限额」收敛风险。这个偏差登记在 agent docs/TASKS.md。
+services:
+  ai-build-sandbox:
+    build:
+      context: ../tellurion-agent
+      dockerfile: Dockerfile.buildsandbox
+    image: tellurion-agent:buildsandbox
+    command: ["-addr", "0.0.0.0:8095", "-work-root", "/work"]
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - copilot-work:/work
+      # wasm ABI 预检的模块目录（只有 go.mod，只读挂载即可）。
+      - ../tellurion-agent/config/copilot-wasm:/work/copilot-wasm:ro
+    networks:
+      - copilot-internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8095/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  ai-service:
+    environment:
+      COPILOT_BUILD_SANDBOX_URL: http://ai-build-sandbox:8095
+      COPILOT_WORKING_DIR: /work/copilot
+      COPILOT_WASM_WORKING_DIR: /work/copilot-wasm
+      TMPDIR: /work/tmp
+    volumes:
+      - copilot-work:/work
+      - ../tellurion-agent/config/copilot-wasm:/work/copilot-wasm:ro
+    networks:
+      - default
+      - copilot-internal
+
+volumes:
+  copilot-work:
+
+networks:
+  copilot-internal:
+    driver: bridge
+    internal: true
