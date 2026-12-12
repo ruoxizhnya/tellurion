@@ -40,12 +40,14 @@ require github.com/ruoxizhnya/tellurion v0.0.0
 
 ---
 
-## 1. 十二个仓（**上限 / 当前规划**——不是承诺终态；现有 4 + 待建 2 + 触发式 6）
+## 1. 十三个仓（**上限 / 当前规划**——不是承诺终态；现有 4 + 待建 2 + 触发式 6 + 开发侧资产 1）
 
 > ⚠️ 口径澄清（refactor-plan-review M5）：「12 仓」是**上限/当前规划**，X 线 6 仓升格起进程前必须先完成与 **ADR-027 §2** 的对账（`service-extraction-plan.md` 自述「六候选是能力边界清单，不是最终服务拓扑」），对账结论落本文件；对账可能触发改判（data A/B 二分、reduction-service、分析并入他服务等）。硬前置已登记在 `tellurion:docs/TASKS.md` X 线公共前置。
 >
 > **✅ 对账已做（2026-10-21），结论见 §1.2**；三条由此新开的待裁项落在 §3.1（U6/U7/U8）。
 > 顺带订正本条原话的一处口径错：ADR-027 的服务数是 **3 → 5**，「7」是 **compose 容器数**，不是服务数——原文把那 7 个列明了：**回测 / data / ai / 策略 / reduction / PG / Redis**（§「代价 / 限制」）。写成「5→7」会让下一个人以为还要再加两个服务，也会漏掉里面**含两个基建容器**。
+>
+> **2026-12-12 补记第 13 仓 `tellurion-devkit`**：开发侧 AI 资产仓（agent 技能 / 编排清单 / 跨仓探针），**不是运行时服务**、不参与任何业务仓的 `go build`、不被任何仓 require；module path 用单段短名（没人该 import 它），只 require `tellurion-contracts` 的纯形状包。它不进 ADR-027 的服务拓扑，也不进 X 阶梯；仓名口径自此为 **13 仓**，下游清单（`tellurion-docs:tools/check_repo_docs.py` 的 `REPOS`、REPO-MAP、SERVICE-INDEX、服务卡）已同步。
 
 | # | 状态 | GitHub 仓 | module path | 职责 |
 |---|---|---|---|---|
@@ -61,6 +63,7 @@ require github.com/ruoxizhnya/tellurion v0.0.0
 | 10 | **触发式** · 本地占位已建 | `ruoxizhnya/tellurion-analytics` | `tellurion-analytics` | X4 分析（`cmd/analysis` + 归因 / 基准纯函数） |
 | 11 | **触发式** · 本地占位已建 | `ruoxizhnya/tellurion-orchestration` | `tellurion-orchestration` | X5 编排 / worker（`pkg/backtest/batch` + `walkforward`）；**`cmd/dualrun` 不属本仓**（留 core，见 §3） |
 | 12 | **触发式** · 本地占位已建 | `ruoxizhnya/tellurion-broker` | `tellurion-broker` | X6 交易网关（`pkg/live` + 实盘侧） |
+| 13 | **2026-12 新增** · 已建 | `ruoxizhnya/tellurion-devkit` | `tellurion-devkit` | 开发侧 AI 资产：agent 执行技能 / 编排清单 / 跨仓缺口探针；**非运行时服务**，不参与任何业务仓构建 |
 
 **触发条件不变**（ADR-027 / D20 口径）：需要独立伸缩或独立部署，且只走高 / 低频路径；逐 bar、逐笔、风控裁决**永驻 core 进程内**。**未触发不建仓**。
 
@@ -170,7 +173,7 @@ git commit -m "chore: 改名到 tellurion" && git push -u origin main
 | U3 | `strategy_state` 迁 `run` 之后，core 侧的持久化义务 | **✅ 已裁（2026-10-21 H5）**：`strategy_state` 不迁 `run`——归 strategy-runtime 模块（K0 冻结契约），core 继续写 `quant.strategy_state` | ~~core 需要新增 `RunStateStore` port（Save/Load），实现由 orchestration 提供~~ **作废** | **U3 作废**：无 port 欠账，`X5a` 不再以它为前置（见 `tellurion:docs/design/system-spec-review-2026-10-21.md` H5） |
 | U4 | `eventstore` / `msgbus`（`audit` schema）是否出仓 | 留 core，无出仓计划 | 倾向**永不出仓**：事件存储是引擎与总线的底座，拆出去等于把热路径变成远程调用 | 若出仓，`audit.message_log` 的写入会被卷进网络抖动 |
 | U5 | `testenv` / `testutil`（测试脚手架） | 留 core | 倾向**留 core**（服务仓各自造，或多仓共享时再进 `kit`） | 进 `kit` 会让 `kit` 沾上测试依赖（`testing` 包） |
-| U6 | **reduction-service 的仓位**（M5 对账 R1） | ADR-027 §2.6.2 判它是**第五个服务**（唯一物理拆出的数据上下文），但 12 仓表里没有它 | 倾向**先作 `tellurion-data` 内的独立包**，做文本降维时再升格；**代价**：§2.6.2 的「资源特征不同 / 失败可隔离」拿不到，且 ADR-027 的五服务拓扑在文档上缺一角 | 若升格 = 第 13 个仓，要同步改 §0/§1 的「12 仓」口径与 ADR-027 §2.6.4 |
+| U6 | **reduction-service 的仓位**（M5 对账 R1） | ADR-027 §2.6.2 判它是**第五个服务**（唯一物理拆出的数据上下文），但 12 仓表里没有它 | 倾向**先作 `tellurion-data` 内的独立包**，做文本降维时再升格；**代价**：§2.6.2 的「资源特征不同 / 失败可隔离」拿不到，且 ADR-027 的五服务拓扑在文档上缺一角 | 若升格 = 第 13 个仓，要同步改 §0/§1 的「12 仓」口径与 ADR-027 §2.6.4（**2026-12-12 订正**：第 13 仓已是 `tellurion-devkit`，本条若升格将是第 14 个仓，口径改写仍落本文件 §1） |
 | U7 | **compliance / alert 的归属**（M5 对账 R4） | `tellurion-risk:AGENTS.md` §1 已把它们列进该仓「今天的实现」；ADR-027 §2.4 判 compliance「并入 ai-service 或留回测服务，**不单列**」 | 倾向**拆开**：六个检测器留 core 进程内（§2.1 簇① 的 `alertLoop`），通道编排 + 报送出仓 risk；**代价**：risk 仓 AGENTS §1 那句要改写，QT-42 ④ 的「不重复造」才成立 | QT-42 的「聚合监控」半边（⑥ 推给后续切片）现在无法定验收——它取决于这一条 |
 | U8 | **`factor_hypothesis` 的 owner**（M5 对账 R6） | 三方相反：ADR-027 §4 B 类 = ai-service；SPEC-R-02（2026-10-21 ✅）= tellurion-data；QT-17 ⑥ = 「按 QT-40」 | 倾向**归 `ai.*`**（它是 ADR-023 的实验日志，不是仪器域数据）；**代价**：SPEC-R-02 结案表出订正条 + `tellurion-data:docs/db-schema.md` §1.3 撤认领行 | 影响 QT-40 X1d 的 schema 归属清单，与 QT-17 的 `ai.*` 表名单（二者会各自把它写进自己的迁移） |
 
