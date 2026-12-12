@@ -64,8 +64,14 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     `compile.Runner` 失败同时包 `ErrToolchainFailed`；`compilerjob.ServiceRejection`
     透传服务端 wire code。判据：`TestWasmExports_*`、`TestVerify_EntryExportMissing`、
     `TestErrorCodeFor`（toolchain / entry / 透传三行）。
-    **draft 编译端点未做**（登记为后续）：现路径由 agent 先落定义再 build，已能拿到
-    上述归因；draft 需要给 `cmd/compiler` 加「不登记、只写 report」的模式，另立单。
+    **draft 编译端点（2026-12-12 补做）**：`POST /api/strategies/drafts/build`，service-only。
+    请求 `{carrier, abi_version, entry, source, toolchain?}`，同步返回
+    `{artifact_hash, size_bytes, imports, exports, compile_log, toolchain}`；形状错误按
+    400 + `error_code` 返回；不写 `strategy_build_jobs`、不登记 artifact、不落定义。
+    实现为 `cmd/compiler -draft -report` 模式 + `compilerclient.CompileDraft`（复用同一
+    exec 模型，不把 tinygo 塞进 assetservice 进程）。判据：`TestRunDraft_*`（3 条）、
+    `TestCompileDraft_*`（3 条）、`TestDraftBuild_*`（2 条）、`TestServedPolicyIsServiceOnly`
+    的条目数更新；破坏验证：摘掉 `RunDraft` 里的 Verify ⇒ 入口用例红。
   - **C4 · core 取件 + 宿主接线（✅ 2026-12-10，C4a + C4b）**：
     - **C4a 批量内核**：`wiring` 的 resolve 视图补齐 `abi_version/scope/toolchain`；新增
       `CheckStrategyRefResolved` / `GateResolved`（复用同一次 resolve）与 `FetchWASMArtifact`
@@ -178,7 +184,8 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
        2023-01-01～2024-12-31 只有 **22 个 symbol、且全部落在 2024-01-02～2024-12-31，
        0 个 symbol 有 ≥400 根 bar**（实测查询）。需要 data-service 先补 2023 与更宽票池，
        再按 `REMAINING-CAPABILITY-CLOSEOUT-plan.md` §6.2 复跑。
-    3. **draft 编译端点未做**：C3 的可选子项，重开条件见 C3 条目。
+    3. **draft 编译端点已补做**（2026-12-12）：`POST /api/strategies/drafts/build`，
+       不落定义、同步返回形状结论；判据与破坏验证见 C3 条目。
 
 
 ### CORE-V3-TESTPLAN-COVERAGE · G2/G6–G11 用例补齐与计划 v0.2.0 [P0] ✅ 2026-12-09
