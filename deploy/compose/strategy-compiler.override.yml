@@ -14,6 +14,8 @@
 #   internal/asset.SubmitBuild），不是 `tinygo`。
 # - `-compiler-env` 只给「变量名」，值从 assetservice 进程环境取
 #   （internal/compile#filteredEnv）。容器以 nobody 运行，HOME/TMPDIR 必须可写。
+# - JWT 全闸部署：给 strategy 注入 STRATEGY_COMPILER_ASSET_TOKEN（service token），
+#   compilerclient 以 os.Environ() 启动 cmd/compiler，变量随之可达；无 secret 部署留空。
 services:
   strategy:
     build:

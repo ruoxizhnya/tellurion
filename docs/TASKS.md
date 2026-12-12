@@ -140,9 +140,11 @@ verified-by: 2026-12-09 V3 测试计划覆盖补齐轮（G2/G6–G11 共 29 条�
     - **agent 侧活栈腿**：`tellurion-agent:pkg/ai/client/live_register_test.go`
       （`STRATEGY_ASSET_LIVE_URL` 为空即 skip）真栈 PASS：
       `strategy_id=st_19d090d1…66c6`，`artifact_hash=0c93dc8b…3a9`，1.03s。
-    - **仍未解（如实登记）**：JWT 全闸态下 `cmd/compiler` 回写 `/internal/*` 不带 service token
-      会 401（`compilerclient` 无 token 传递口）⇒ 该形态下 build 会失败；本单只跑通「无 secret
-      的第三态 / 显式放开」这一档，token 传递另立单。
+    - **JWT 全闸下的编译回写（2026-12-12 已解）**：`cmd/compiler` 回写 `/internal/*` 现在
+      从环境变量 `STRATEGY_COMPILER_ASSET_TOKEN` 取 service token（只走 env，不进 argv），
+      判据 `TestStatusReporter_SendsServiceToken` / `TestStatusReporter_NoTokenNoHeader`；
+      全闸部署需给 assetservice 注入该变量（`compilerclient` 以 `os.Environ()` 传给子进程），
+      并在 core 侧配 `strategy_asset.resolve_token`。无 secret 部署留空，行为逐字节不变。
 - **约束与非目标**：不改 ADR-024「不原生执行」结论；不为让校验通过放宽沙箱白名单；`carrier` 变更须三仓同步
   （core 文档 / agent 提示词与 `config/ai-service.yaml` / strategy 编译面）。
 - **验收**：同一份生成源码在「生成侧校验」与「资产服务编译」两处得到同一可编译结论；
